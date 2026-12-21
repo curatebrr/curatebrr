@@ -19,3 +19,13 @@ Read `Store.GroupSettings` with configured key and anchor presence, then call `s
 - Each outside source needs its own ready state. A configured key alone grants no permission to load artwork. Check each returned URL and each subsequent lookup separately when applying these settings.
 
 `Store.SaveGroupSettings` accepts a snapshot and complete choices in one transaction. Re-read after a conflict. Changes to options and uses advance the affected group revisions without changing connection identity, credential revision or Arr generation. Source choices are independent of those revisions. Read current source permission at the point of use.
+
+## Running work after a choice
+
+Read `Store.Runtime` at the start of work. Check the group, connection and option again before each upstream operation. Health is separate from setup. Connection tests and account links stay available. Existing access checks run first. A disabled feature route returns 404. The route table test rejects a new API operation without a classification.
+
+Requests and Refreshes share Radarr and Sonarr inventory. One can stop without resetting the other's cursor. When both stop, the next active poll restores current inventory before reading history. Each source and destination has its own pause intervals. Late history updates inventory without scheduling a refresh for a gap. Webhooks without an upstream timestamp use the time they reached curatebrr.
+
+A pause keeps earlier pending and held work. On resume, dispatch checks current files or the Lidarr identity supplied by the webhook. A path-only music event keeps its original folder intent. A superseded target closes without a scan. A call already sent can finish and its receipt still counts. As with ordinary dispatch, a crash between remote acceptance and the local receipt can repeat a write. Turning confirmation off leaves a Sent receipt without scheduling another pass. Report-only comparison never queues repairs.
+
+Playback can stream without recording. A recording gap invalidates open samples. Resumed history and Tautulli imports skip plays overlapping a gap, including earlier gaps across restarts. Stored history remains available when recording is enabled again.

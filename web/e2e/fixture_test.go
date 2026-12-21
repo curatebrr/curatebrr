@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -37,6 +39,34 @@ func TestUIFixture(t *testing.T) {
 	db, err := store.Open(t.Context(), filepath.Join(config.Directory, "curatebrr.db"), store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
+	if config.Mode == "runtime" {
+		mask, err := strconv.Atoi(config.Folder)
+		require.NoError(t, err)
+		snap, err := db.GroupSettings(t.Context(), groups.Providers{})
+		require.NoError(t, err)
+		next := groups.Defaults()
+		for bit, g := range []groups.Group{groups.Requests, groups.Playback, groups.Refreshes} {
+			choice := next.Groups[g]
+			choice.Enabled = mask&(1<<bit) != 0
+			clear(choice.Options)
+			for o := range snap.Settings.Groups[g].Options {
+				choice.Options[o] = false
+			}
+			next.Groups[g] = choice
+		}
+		for id, c := range snap.Connections {
+			switch c.Kind {
+			case "radarr":
+				next.Connections[id] = groups.Uses{Requests: true, Refreshes: true}
+			case "silo":
+				next.Connections[id] = groups.Uses{Playback: true, Refreshes: true}
+			default:
+				next.Connections[id] = groups.Uses{}
+			}
+		}
+		require.NoError(t, db.SaveGroupSettings(t.Context(), snap, next))
+		return
+	}
 	if config.Mode == "tautulli" {
 		connections, err := db.Connections(t.Context())
 		require.NoError(t, err)

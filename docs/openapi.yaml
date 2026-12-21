@@ -15,6 +15,14 @@ info:
     require an enabled requester's own session and reject API keys. Missing or
     expired sessions return 401. The wrong role returns 403.
 
+    Once group choices are saved, an operation whose group or required
+    option is off or lacks setup returns 404 after the existing access check.
+    Connection setup, account management, sign-out and settings preview
+    remain available. Shared reads include only connections in use.
+    Event streams recheck readiness before sending and can close when
+    subscriptions change. An unchosen install keeps its existing routes.
+    The preview operation never saves a choice.
+
     Jellyfin and Emby profile routes reject API keys. Owners and enabled
     requesters link only their own profiles under /auth/profiles. A fresh
     proof of the exact installation and profile can sign in the linked local
