@@ -41,7 +41,7 @@ Each model action is one indivisible step in the code: one SQLite transaction, o
 | `SaveGroupSettings`, `savePauses` and the gates in `internal/dispatch/groups.go` | `Pause`, `Resume`, `phase` |
 | `store.queueFolder` (`internal/store/refresh.go`), inside the arr event transaction | `ArrActivity` |
 | `Service.schedule` folder loop, `covered`, `revisionOf` (`internal/dispatch/dispatch.go`) | `ScheduleFolder`, `Covered`, `Reserved` |
-| `refreshServer`: first `RefreshTargets` observed-vector check (`internal/store/confirmation.go`), `ErrRefreshChanged` | `FirstCheck`, `Observed` |
+| `refreshServer`: first `RefreshTargets` observed-vector check through `matchesPending` (`internal/store/confirmation.go`), `ErrRefreshChanged` | `FirstCheck`, `Observed` |
 | `refreshServer`: `s.gate.Available` | `GateCheck` |
 | `refreshServer`: `HoldPendingRefresh` when unavailable, paused or unable to verify older work | `HoldUnavailable`, `HoldFailed`, `HoldIfObserved` |
 | `refreshServer`: `s.db.HeldRefresh` | `ReadHeld` |
@@ -155,7 +155,7 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 ## Not verified
 
-- Eligibility, per-connection intervals and whether an Arr still owes a target. The model starts with eligible activity for one folder and keeps its obligations valid. It treats a pause as affecting that entire queue. Go tests cover late events, overlapping uses, stale targets, shared polling and connection selection. The Pause configuration excludes retry creation and credential edits, which have separate coverage below.
+- Eligibility, per-connection intervals and whether an Arr still owes a target. The model starts with eligible activity for one folder and keeps its obligations valid. It treats a pause as affecting that entire queue. Before the model starts, the scheduler selects the active sources. `matchesPending` checks those sources in the target or hold transaction while leaving an unrelated paused source untouched. Go tests cover shared folders, late events, overlapping uses, stale targets, shared polling and connection selection. The Pause configuration excludes retry creation and credential edits, which have separate coverage below.
 
 - Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
 
@@ -176,7 +176,7 @@ The model includes pauses before a send and while replies are outstanding. A set
 
 Sync commit: `root`
 
-Sync fingerprint: f837e64786451c2962b10d973aad6a479f82f11b5f7a05121f646016eee4f0f9
+Sync fingerprint: 5e25bd02fe2a3aee41eb73f17a96171f83dbc2c3e15f40d382d1a79c7c2b277c
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 
