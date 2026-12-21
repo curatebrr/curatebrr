@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { Users } from "lucide-react"
 import { useState } from "react"
@@ -257,6 +258,7 @@ function PermissionSwitch({
 }
 
 function HouseholdDefaults() {
+  const f = useFeatures()
   const sources = useQuery(householdSources)
   const servers = useQuery(connectionOptions)
   useSessionGuard(sources.error)
@@ -265,7 +267,9 @@ function HouseholdDefaults() {
     <section className="household-row household-stack" aria-labelledby="source-heading">
       <div>
         <h3 id="source-heading">Household defaults</h3>
-        <p className="small muted">Choose where to look up titles. Request rules can send a title to another server.</p>
+        <p className="small muted">
+          Choose where to look up titles. {f.rules && "Request rules can send a title to another server."}
+        </p>
       </div>
       <QueryStatus
         pending={sources.isPending || servers.isPending}
@@ -278,6 +282,7 @@ function HouseholdDefaults() {
       {sources.isSuccess && servers.isSuccess && (
         <div className="household-pair">
           {kinds.map(({ kind, label, server }) => {
+            if (!f[kind]) return null
             const saved = sources.data[kind]
             return (
               <SourceField
@@ -285,7 +290,7 @@ function HouseholdDefaults() {
                 kind={kind}
                 label={label}
                 saved={saved}
-                servers={servers.data.filter(item => item.kind === server)}
+                servers={servers.data.filter(item => item.kind === server && f.allows("requests", item.id))}
               />
             )
           })}

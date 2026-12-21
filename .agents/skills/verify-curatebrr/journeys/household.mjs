@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { editGroups, check as checkbox, saveGroups } from './settings.mjs'
 import { proxyAuth } from '../scripts/swizzin.mjs'
 
 const fixture = fileURLToPath(new URL('../scripts/request-watch-seed.py', import.meta.url))
@@ -117,6 +118,21 @@ export default async function ({ page, capture, navigate, origin, appURL, api, u
     await submit(p, fresh.title)
     await shot(p, 'pending-' + i, 'Separate pending requests with no retry actions')
     assert.deepEqual(writes(), [])
+  }
+  await navigate('Connections')
+  for (const [requests, discover, landing] of [[true, false, 'Search'], [false, false, 'Requests are paused'], [true, true, 'Discover']]) {
+    const dialog = await editGroups(page)
+    await checkbox(dialog, 'Requests').setChecked(requests)
+    if (requests) await checkbox(dialog, 'Discover').setChecked(discover)
+    await saveGroups(page, dialog)
+    for (const p of readers) {
+      await p.goto(appURL + '/activity')
+      await heading(p, landing)
+      assert.equal(p.url(), appURL + '/household')
+      if (!discover) assert.equal(await button(p, 'Discover').count(), 0)
+      if (!requests) assert.equal(await p.locator('search, .private-list').count(), 0)
+      await shot(p, 'landing-' + Number(requests) + Number(discover) + '-' + p.viewportSize().width, landing)
+    }
   }
   await navigate('Requests')
   await page.getByText('5 pending').waitFor()

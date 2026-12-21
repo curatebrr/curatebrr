@@ -23,7 +23,7 @@ Connections lists every saved Plex, Silo, Jellyfin, Emby, Radarr, Sonarr, Lidarr
 
 ## Path mappings
 
-Start with `node $V start --empty`, run `node $V doctor`, then `node $V drive portable-storage`. The journey creates the owner, switches between Plex and Silo and saves Silo with both mapping fields blank. It reopens the editor after each save to check a custom mapping and an explicit clear at 390px and 1440px. The connection API must agree and Silo must receive no scan.
+Start with `node $V start --empty`, run `node $V doctor`, then `node $V drive portable-storage`. The journey creates the owner, chooses Playback alone, enables Path mapping for Playback, switches between Plex and Silo and saves Silo with both mapping fields blank. It reopens the editor after each save to check a custom mapping and an explicit clear at 390px and 1440px. The connection API must agree and Silo must receive no scan.
 
 ## Driving it with verify.mjs
 

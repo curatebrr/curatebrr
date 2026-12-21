@@ -1,5 +1,6 @@
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
+import type { Group, Settings, Uses } from "@/lib/groups"
 import { apiRequest } from "@/lib/ui-api"
 
 export const connectionKinds = [
@@ -71,8 +72,54 @@ export type ConnectionInput = {
   webhookUsername?: string
   webhookPassword?: string
   plexPin?: PlexPIN
+  uses?: Uses
+  groupVersion?: string
 }
 export const connectionOptions = queryOptions({
   queryKey: ["ui", "connections"],
   queryFn: async () => z.array(connectionSchema).parse(await (await apiRequest("/api/connections")).json()),
 })
+
+export const groupNames = { requests: "Requests", playback: "Playback", refreshes: "Refreshes" }
+export const groupKeys: Group[] = ["requests", "playback", "refreshes"]
+
+export function supportedGroups(kind: Connection["kind"]): Group[] {
+  switch (kind) {
+    case "radarr":
+    case "sonarr":
+    case "lidarr":
+      return ["requests", "refreshes"]
+    case "tautulli":
+      return ["playback"]
+    default:
+      return groupKeys
+  }
+}
+
+export function newUses(kind: Connection["kind"], settings: Settings): Uses {
+  const supported = supportedGroups(kind)
+  const uses: Uses = { requests: false, playback: false, refreshes: false, recentlyAdded: false, paused: false }
+  for (const key of supported) uses[key] = settings.groups[key].enabled
+  uses.recentlyAdded =
+    (kind === "plex" || kind === "silo") &&
+    groupKeys.some(key => uses[key] && settings.groups[key].options.recentlyAdded)
+  return uses
+}
+
+export function availableKind(kind: Connection["kind"], settings: Settings) {
+  const { requests, playback, refreshes } = settings.groups
+  switch (kind) {
+    case "radarr":
+    case "sonarr":
+    case "lidarr":
+      return requests.enabled || refreshes.enabled
+    case "tautulli":
+      return playback.enabled && playback.options.recording && playback.options.tautulli
+    case "discord":
+      return groupKeys.some(key => settings.groups[key].enabled && settings.groups[key].options.discord)
+    case "plex":
+      return requests.enabled || playback.enabled || refreshes.enabled
+    default:
+      return true
+  }
+}

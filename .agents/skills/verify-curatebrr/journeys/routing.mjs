@@ -86,11 +86,12 @@ export default async function ({ page, context, appURL, capture, navigate, api, 
   assert.deepEqual(await read("/api/requests/rules"), [], "Start a fresh seeded instance with --tmdb")
   const seed = async (kind, name, path) => {
     const response = await api("POST", "/api/connections", {
-      kind, name, url: upstream.origin + path, credential: `fixture-${kind}-key`,
+      uses: { requests: true }, kind, name, url: upstream.origin + path, credential: `fixture-${kind}-key`,
     })
     assert.equal(response.status, 201, response.text)
     return response.json
   }
+  upstream.route("GET /musicbrainz/ws/2/release-group", 200, { "release-groups": [] })
   const movies = await seed("radarr", "Cinema", "/radarr-cinema")
   const shows = await seed("sonarr", "Anime TV", "/sonarr-anime")
   for (const name of ["calendar", "artist/lookup", "album/lookup", "artist", "album"]) {

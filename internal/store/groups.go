@@ -4,6 +4,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"maps"
@@ -15,12 +16,12 @@ import (
 // Until Chosen, Settings describes the upgrade candidate and existing behavior continues.
 type GroupSnapshot struct {
 	Origin       string
+	Version      string
+	SetupPending bool
 	Chosen       bool
 	Settings     groups.Settings
 	Revisions    map[groups.Group]int64
 	Connections  map[string]groups.Connection
-	savedSources map[groups.Source]bool
-	savedUses    map[string]groups.Uses
 }
 
 // FreshSchema reports whether this Open started without an applied migration.
@@ -56,7 +57,7 @@ func groupRows(ctx context.Context, tx *sql.Tx, query string, read func(*sql.Row
 
 func (s *Store) groupSettings(ctx context.Context, tx *sql.Tx, p groups.Providers) (GroupSnapshot, error) {
 	snap := GroupSnapshot{Revisions: make(map[groups.Group]int64), Connections: make(map[string]groups.Connection)}
-	if err := tx.QueryRowContext(ctx, "SELECT origin FROM install_origin WHERE singleton = 1").Scan(&snap.Origin); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT origin, settings_version, setup_pending FROM install_origin WHERE singleton = 1").Scan(&snap.Origin, &snap.Version, &snap.SetupPending); err != nil {
 		return snap, err
 	}
 	settings := groups.Settings{Groups: make(map[groups.Group]groups.Choice), Sources: make(map[groups.Source]bool), Connections: make(map[string]groups.Uses)}
@@ -123,6 +124,9 @@ func (s *Store) groupSettings(ctx context.Context, tx *sql.Tx, p groups.Provider
 		}
 		snap.Connections[id] = c
 		allowed := groups.Supported(c.Kind)
+		if !snap.Chosen {
+			u = allowed
+		}
 		u.Requests = u.Requests && allowed.Requests
 		u.Playback = u.Playback && allowed.Playback
 		u.Refreshes = u.Refreshes && allowed.Refreshes
@@ -134,15 +138,37 @@ func (s *Store) groupSettings(ctx context.Context, tx *sql.Tx, p groups.Provider
 		return snap, err
 	}
 	snap.Settings = settings
-	if snap.Chosen {
-		snap.savedSources = maps.Clone(settings.Sources)
-		snap.savedUses = maps.Clone(settings.Connections)
-	}
 	return snap, settings.Validate(snap.Connections)
 }
 
-// ErrGroupsChanged indicates another writer changed the settings.
-var ErrGroupsChanged = errors.New("group settings changed")
+// WithGroupActivation initializes the server's choices before the store becomes visible to workers.
+func WithGroupActivation(p groups.Providers) Option {
+	return func(s *Store) { s.providers = p; s.activateGroups = true }
+}
+
+func (s *Store) upgradeGroups(ctx context.Context) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackConnection(tx, &err)
+	old, err := s.groupSettings(ctx, tx, s.providers)
+	if err != nil {
+		return err
+	}
+	if !old.Chosen {
+		if err := s.writeGroups(ctx, tx, old, old.Settings, false); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Group settings write errors distinguish stale edits from invalid choices.
+var (
+	ErrGroupsChanged        = errors.New("group settings changed")
+	ErrInvalidGroupSettings = errors.New("invalid group settings")
+)
 
 // SaveGroupSettings commits a full selection without replacing connection identities.
 func (s *Store) SaveGroupSettings(ctx context.Context, expected GroupSnapshot, next groups.Settings) (err error) {
@@ -155,17 +181,29 @@ func (s *Store) SaveGroupSettings(ctx context.Context, expected GroupSnapshot, n
 	if err != nil {
 		return err
 	}
-	if !maps.Equal(old.Revisions, expected.Revisions) || !maps.Equal(old.Connections, expected.Connections) ||
-		!maps.Equal(old.savedSources, expected.savedSources) || !maps.Equal(old.savedUses, expected.savedUses) {
+	if expected.Version != old.Version {
 		return ErrGroupsChanged
 	}
 	if err := next.Validate(old.Connections); err != nil {
+		return errors.Join(ErrInvalidGroupSettings, err)
+	}
+	if err := s.writeGroups(ctx, tx, old, next, false); err != nil {
 		return err
 	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.signalRefresh()
+	return nil
+}
+
+func (s *Store) writeGroups(ctx context.Context, tx *sql.Tx, old GroupSnapshot, next groups.Settings, pending bool) error {
+	changed := old.SetupPending != pending || !maps.Equal(old.Settings.Sources, next.Sources) || !maps.Equal(old.Settings.Connections, next.Connections)
 	for g, choice := range next.Groups {
 		if old.Chosen && !old.Settings.Changed(next, g) {
 			continue
 		}
+		changed = true
 		_, err := tx.ExecContext(ctx, `INSERT INTO feature_groups (name,enabled,revision) VALUES (?,?,?)
             ON CONFLICT(name) DO UPDATE SET enabled=excluded.enabled,revision=excluded.revision`, g, choice.Enabled, old.Revisions[g]+1)
 		if err != nil {
@@ -195,12 +233,72 @@ func (s *Store) SaveGroupSettings(ctx context.Context, expected GroupSnapshot, n
 			return err
 		}
 	}
-	if err := s.savePauses(ctx, tx); err != nil {
+	if !changed {
+		return nil
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE install_origin SET settings_version=?, setup_pending=? WHERE singleton=1", rand.Text(), pending); err != nil {
 		return err
 	}
-	if err := tx.Commit(); err != nil {
+	return s.savePauses(ctx, tx, GroupSnapshot{Settings: next, Connections: old.Connections})
+}
+
+func (s *Store) saveConnectionGroups(ctx context.Context, tx *sql.Tx, old GroupSnapshot) error {
+	if _, err := tx.ExecContext(ctx, "UPDATE install_origin SET settings_version=? WHERE singleton=1", rand.Text()); err != nil {
 		return err
 	}
-	s.signalRefresh()
-	return nil
+	if !old.Chosen {
+		return nil
+	}
+	after, err := s.groupSettings(ctx, tx, s.providers)
+	if err != nil {
+		return err
+	}
+	for g := range after.Settings.Groups {
+		if old.Settings.Changed(after.Settings, g) {
+			if _, err := tx.ExecContext(ctx, "UPDATE feature_groups SET revision=revision+1 WHERE name=?", g); err != nil {
+				return err
+			}
+		}
+	}
+	return s.savePauses(ctx, tx, after)
+}
+
+// GroupView is the owner's local configuration without provider or connection secrets.
+type GroupView struct {
+	Active       bool                   `json:"active"`
+	Chosen       bool                   `json:"chosen"`
+	Origin       string                 `json:"origin"`
+	Settings     groups.Settings        `json:"settings"`
+	Revisions    map[groups.Group]int64 `json:"revisions"`
+	Resolved     groups.Resolution      `json:"resolved"`
+	SetupPending bool                   `json:"setupPending"`
+	Version      string                 `json:"version"`
+	Kinds        map[string]string      `json:"kinds"`
+}
+
+// View resolves the selection and its prerequisites from the same read.
+func (snap GroupSnapshot) View(p groups.Providers) GroupView {
+	kinds := make(map[string]string, len(snap.Connections))
+	for id, c := range snap.Connections {
+		kinds[id] = c.Kind
+	}
+	return GroupView{
+		Active: snap.Chosen, Chosen: snap.Chosen, Origin: snap.Origin,
+		Settings: snap.Settings, Revisions: snap.Revisions, Resolved: snap.Settings.Resolve(snap.Connections, p),
+		SetupPending: snap.SetupPending, Version: snap.Version, Kinds: kinds,
+	}
+}
+
+// OwnerGroups uses the running server's provider configuration.
+func (s *Store) OwnerGroups(ctx context.Context) (GroupView, error) {
+	snap, err := s.GroupSettings(ctx, s.providers)
+	if err != nil {
+		return GroupView{}, err
+	}
+	return snap.View(s.providers), nil
+}
+
+// BrowserSources returns the permissions in this view without a second settings read.
+func (v GroupView) BrowserSources() string {
+	return groups.SourceAccess{Resolution: v.Resolved, Legacy: !v.Chosen}.BrowserSources(false)
 }

@@ -18,6 +18,8 @@ async function visit(status: string, tv = false, removed = false) {
     if (path === "/api/household/sign-out") return new Response(null, { status: 204 })
     if (path === "/auth/status" && calls.includes("/api/household/sign-out"))
       return Response.json({ authenticated: false, setupRequired: false })
+    if (path === "/api/household/screens")
+      return Response.json({ paused: false, discover: true, downloads: true, movies: !tv, tv })
     if (path === "/auth/status")
       return Response.json({
         authenticated: true,

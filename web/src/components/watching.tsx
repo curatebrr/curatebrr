@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link, useLocation, useNavigate, useRouter, useSearch } from "@tanstack/react-router"
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
@@ -35,6 +36,7 @@ function streamNotice({ id, title, connectionId }: MissingStream, report?: Strea
 }
 
 export function WatchingScreen() {
+  const { recording } = useFeatures()
   const router = useRouter()
   const search = useSearch({ from: "/watching" })
   const navigate = useNavigate({ from: "/watching" })
@@ -152,16 +154,20 @@ export function WatchingScreen() {
       <Heading
         title="Playing"
         description={
-          providers
-            ? `For ${providers}, only the connected profile and selected libraries appear. A play counts as completed at 90% verified progress.${
-                jellyfin ? " Jellyfin play duration can be partial or unknown." : ""
-              }${emby ? " Emby reports reliable positions only while paused. Play duration stays unknown." : ""}`
-            : "Current streams and recorded plays."
+          !recording
+            ? "Current streams."
+            : providers
+              ? `For ${providers}, only the connected profile and selected libraries appear. A play counts as completed at 90% verified progress.${
+                  jellyfin ? " Jellyfin play duration can be partial or unknown." : ""
+                }${emby ? " Emby reports reliable positions only while paused. Play duration stays unknown." : ""}`
+              : "Current streams and recorded plays."
         }
       >
-        <Link className="btn" to="/watching" search={search} state={true} replace={!!stream} hash="history-heading">
-          History ↓
-        </Link>
+        {recording && (
+          <Link className="btn" to="/watching" search={search} state={true} replace={!!stream} hash="history-heading">
+            History ↓
+          </Link>
+        )}
       </Heading>
       <div className="watching-main">
         {missing && !stream && (
@@ -196,7 +202,7 @@ export function WatchingScreen() {
           onViewerPlays={viewerPlays}
         />
       )}
-      <PlayHistory filters={filters} onChange={change} />
+      {recording && <PlayHistory filters={filters} onChange={change} />}
     </div>
   )
 }

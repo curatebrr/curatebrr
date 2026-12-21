@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import "./activity.css"
 import { EventBatch } from "@/components/event-batch"
 import { activityGroups, eventGroups } from "@/lib/event-groups"
@@ -12,6 +13,7 @@ import { TitleLink } from "@/components/title-link"
 import { Heading, Modal, QueryStatus, StateBadge } from "@/components/ui-common"
 
 export function EventLog({ id, onClose, receipt = false }: { id: string; onClose: () => void; receipt?: boolean }) {
+  const f = useFeatures()
   const query = useQuery(eventOptions(id))
   return (
     <Modal
@@ -44,11 +46,13 @@ export function EventLog({ id, onClose, receipt = false }: { id: string; onClose
             ))}
           </ol>
           {query.data.events.length === 0 && <p className="empty">No events recorded for this title.</p>}
-          <div className="notice neutral">
-            {receipt
-              ? "Lidarr triggers refreshes only. History, confirmation, backfill and mismatches are deferred."
-              : "Event log only. Expected and observed files are shown on Mismatches."}
-          </div>
+          {(receipt || f.mismatches) && (
+            <div className="notice neutral">
+              {receipt
+                ? "Lidarr reports the import through its webhook."
+                : "Event log only. Expected and observed files are shown on Mismatches."}
+            </div>
+          )}
         </>
       )}
     </Modal>
@@ -64,10 +68,24 @@ function localDay(row: ActivityRow) {
 }
 
 export function ActivityScreen() {
+  const f = useFeatures()
+  const states = activityStates.filter(state =>
+    state === "Confirmed"
+      ? f.confirmation
+      : state === "Retried"
+        ? f.retries
+        : state === "Mismatch"
+          ? f.mismatches
+          : true
+  )
   const search = useSearch({ from: "/activity" })
   const navigate = useNavigate({ from: "/activity" })
   const [filtering, startFilter] = useTransition()
-  const filters = { arr: search.arr ?? "", server: search.server ?? "", state: search.state ?? "" }
+  const filters = {
+    arr: search.arr ?? "",
+    server: search.server ?? "",
+    state: states.find(state => state === search.state) ?? "",
+  }
   function setFilter(key: Exclude<keyof typeof search, "page">, value?: string) {
     startFilter(() =>
       navigate({
@@ -159,10 +177,16 @@ export function ActivityScreen() {
         <>
           <div className="stats">
             {[
-              { label: "Confirmed today (UTC)", count: data.summary.confirmedToday },
-              { label: "Awaiting confirmation", count: data.summary.awaitingConfirmation },
+              ...(f.confirmation
+                ? [
+                    { label: "Confirmed today (UTC)", count: data.summary.confirmedToday },
+                    { label: "Awaiting confirmation", count: data.summary.awaitingConfirmation },
+                  ]
+                : []),
               { label: "Held refreshes", count: data.summary.held, to: "/servers" },
-              { label: "Open mismatches", count: data.summary.mismatches, to: "/mismatches" },
+              ...(f.mismatches
+                ? [{ label: "Open mismatches", count: data.summary.mismatches, to: "/mismatches" }]
+                : []),
             ].map(({ label, count, to }) => {
               const content = (
                 <>
@@ -224,7 +248,7 @@ export function ActivityScreen() {
                   onChange={event => setFilter("state", event.target.value)}
                 >
                   <option value="">All states</option>
-                  {activityStates.map(state => (
+                  {states.map(state => (
                     <option key={state}>{state}</option>
                   ))}
                 </select>
@@ -281,14 +305,16 @@ export function ActivityScreen() {
                   ›
                 </button>
               </div>
-              <button
-                className="btn mismatch-filter"
-                type="button"
-                aria-pressed={filters.state === "Mismatch"}
-                onClick={() => setFilter("state", filters.state === "Mismatch" ? "" : "Mismatch")}
-              >
-                Mismatch events
-              </button>
+              {f.mismatches && (
+                <button
+                  className="btn mismatch-filter"
+                  type="button"
+                  aria-pressed={filters.state === "Mismatch"}
+                  onClick={() => setFilter("state", filters.state === "Mismatch" ? "" : "Mismatch")}
+                >
+                  Mismatch events
+                </button>
+              )}
             </div>
             <div className="event-toolbar">
               <span role="status">
@@ -332,8 +358,8 @@ export function ActivityScreen() {
             {paging}
             {!query.isPlaceholderData && items.length === 0 && <p className="empty">No events match these filters.</p>}
             <div className="cardfoot">
-              Several events can share one confirmation. Local times · Consecutive imports and upgrades can share a row
-              within a minute. Expand for individual logs.
+              {f.confirmation && "Several events can share one confirmation. "}Local times · Consecutive imports and
+              upgrades can share a row within a minute. Expand for individual logs.
             </div>
           </section>
         </>
@@ -406,7 +432,7 @@ function ActivityEntry({ rows, onOpen }: { rows: ActivityRow[]; onOpen: (event: 
         <AppLogo kind={row.sourceKind} />
         <span>
           {row.arr}
-          {row.sourceKind === "lidarr" && " · Trigger only"}
+          {row.sourceKind === "lidarr" && " · Webhook"}
         </span>
       </span>
       <div className="state">

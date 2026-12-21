@@ -1,3 +1,5 @@
+import { useTitleSources } from "@/lib/request-title"
+import { useFeatures } from "@/lib/groups"
 import { useOutsideSources } from "@/lib/outside-sources"
 import { Poster } from "@/components/poster"
 import { ConfirmDestination, RequestDestination } from "@/components/request-destination"
@@ -30,10 +32,11 @@ import { APIRequestError } from "@/lib/ui-api"
 import { useSessionGuard } from "@/lib/ui-hooks"
 
 export function ArtistStatus({ artist }: { artist: Artist }) {
+  const { musicAvailability } = useTitleSources()
   return (
     <section className="detail-section">
       <h3>Current status</h3>
-      <MusicEvidence status={artist.libraryStatus} />
+      {musicAvailability && <MusicEvidence status={artist.libraryStatus} />}
       <div className="service-row">
         <strong className="app-label">
           <AppLogo kind="lidarr" />
@@ -116,6 +119,7 @@ export function MusicEvidence({ status }: { status?: MusicStatus | null }) {
   )
 }
 export function ArtistCard({ artist, connectionId }: { artist: Artist; connectionId?: string }) {
+  const { musicAvailability } = useTitleSources()
   return (
     <article className="catalog-card">
       <TitleLink
@@ -128,11 +132,13 @@ export function ArtistCard({ artist, connectionId }: { artist: Artist; connectio
           musicUrl={artistArt(artist.foreignArtistId, artist.artistName)}
           data={{ title: artist.artistName, posterUrl: artist.posterUrl }}
         >
-          <span className="badge poster-status">{artist.libraryStatus?.status || "Unknown"}</span>
+          {musicAvailability && (
+            <span className="badge poster-status">{artist.libraryStatus?.status || "Unknown"}</span>
+          )}
         </Poster>
       </TitleLink>
       <h3>{artist.artistName}</h3>
-      <p className="media-evidence">Plex: {artist.libraryStatus?.status || "Unknown"}</p>
+      {musicAvailability && <p className="media-evidence">Plex: {artist.libraryStatus?.status || "Unknown"}</p>}
     </article>
   )
 }
@@ -147,6 +153,7 @@ export function ArtistMonitorDialog({
   lidarrs: Connection[]
   onClose: () => void
 }) {
+  const features = useFeatures()
   const dialog = useId()
   const client = useQueryClient()
   const [settings, setSettings] = useState<RequestSettings>({})
@@ -216,7 +223,7 @@ export function ArtistMonitorDialog({
               <AppLogo kind="lidarr" />
               <strong>{connection?.name ?? "Destination unavailable"}</strong>
             </p>
-            <p className="small">{route.reason}</p>
+            {(features.rules || settings.overrideConnectionId) && <p className="small">{route.reason}</p>}
           </div>
         )}
         {route?.problem && (
@@ -394,18 +401,22 @@ function observedTrackTotal(status?: MusicStatus | null) {
 }
 
 export function ArtistPage() {
+  const features = useFeatures()
+  const { uses, musicAvailability } = useTitleSources()
+  const refresh = uses("lidarr", "refreshes")
   const { allows } = useOutsideSources()
   const { foreignArtistId = "" } = useParams({ strict: false })
   const search = useSearch({ strict: false })
-  const registry = useQuery(connectionOptions)
-  const list = useQuery(requestList())
+  const registry = useQuery({ ...connectionOptions, enabled: features.artist })
+  const list = useQuery({ ...requestList(), enabled: features.artist })
   const records =
     list.data?.filter(
       record =>
+        features.allows("requests", record.connectionId) &&
         (record.kind === "artist" || record.kind === "release") &&
         record.artistMbid.toLowerCase() === foreignArtistId.toLowerCase()
     ) ?? []
-  const lidarrs = registry.data?.filter(c => c.kind === "lidarr") ?? []
+  const lidarrs = registry.data?.filter(c => c.kind === "lidarr" && features.allows("requests", c.id)) ?? []
   const record = shownRequest(records, search.requestId, search.connectionId)
   const [monitorSource, setMonitorSource] = useState<string>()
   const connection =
@@ -425,7 +436,7 @@ export function ArtistPage() {
     document.title = `${name} · curatebrr`
   }, [name])
   const ref: TitleRef = { kind: "artist", foreignArtistId }
-  const status = artist?.libraryStatus
+  const status = musicAvailability ? artist?.libraryStatus : undefined
   const facts = status &&
     coverageRead(status) && [
       `${status.observedAlbums} observed ${status.observedAlbums === 1 ? "album" : "albums"}`,
@@ -458,14 +469,9 @@ export function ArtistPage() {
               Monitor artist
             </button>
           )}
-          {registry.data && !connection && (
-            <p className="small muted">
-              Connect Lidarr in <Link to="/connections">Connections</Link> to monitor this artist.
-            </p>
-          )}
         </header>
         <div className="title-body">
-          <QueryStatus pending={registry.isPending} error={registry.error} retry={registry.refetch} />
+          <QueryStatus pending={registry.isLoading} error={registry.error} retry={registry.refetch} />
           <QueryStatus pending={lookup.isFetching && !lookup.data} error={lookup.error} retry={lookup.refetch} />
           {lookup.data && !artist && (
             <p className="notice neutral" role="status">
@@ -476,9 +482,11 @@ export function ArtistPage() {
           <div className="title-blocks">
             <QueryStatus pending={false} error={list.error} retry={list.refetch} />
             {record && <ArtistRequestBlock record={record} records={records} foreignArtistId={foreignArtistId} />}
-            <RefreshBlock title={ref} />
-            <Watched title={{ ...ref, artistName }} total={observedTrackTotal(status)} />
-            <EventLogBlock title={ref} />
+            {refresh && <RefreshBlock title={ref} />}
+            {features.artist && features.recording && (
+              <Watched title={{ ...ref, artistName }} total={observedTrackTotal(status)} />
+            )}
+            {refresh && <EventLogBlock title={ref} />}
           </div>
         </div>
         {allows("musicBrainz") && (

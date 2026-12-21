@@ -1,3 +1,4 @@
+import { useFeatures, useGroups, readGroups } from "@/lib/groups"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useLocation, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router"
@@ -49,7 +50,7 @@ function storePeriod(period: Period) {
   }
 }
 
-const pages = [
+const destinations = [
   { path: "/", name: "Home", icon: House, tab: true },
   { path: "/discover", name: "Discover", icon: Compass, tab: true },
   { path: "/search", name: "Search", icon: Search },
@@ -63,7 +64,7 @@ const pages = [
   { path: "/connections", name: "Connections", icon: LinkIcon, group: true },
   { path: "/account", name: "Account", icon: User },
 ] as const
-const tabs = pages.filter(page => "tab" in page && page.tab)
+
 export type WorkspaceScreen =
   | "home"
   | "activity"
@@ -152,6 +153,9 @@ function LiveUpdates({ setReady }: { setReady: (ready: boolean) => void }) {
       void client.invalidateQueries({ queryKey: ["streams"] })
       void client.invalidateQueries({ queryKey: ["plays"] })
       void client.invalidateQueries({ queryKey: ["stats"] })
+    })
+    source.addEventListener("groups", () => {
+      void readGroups(client).catch(() => window.location.reload())
     })
     source.onmessage = () => {
       if (initialMessage) {
@@ -245,24 +249,57 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
   const [period, setPeriod] = useState(storedPeriod)
   const loading = useRouterState({ select: state => state.isLoading })
   const destination = useRouterState({ select: state => state.location.pathname })
+  const f = useFeatures()
+  const groups = useGroups()
+  const visible = {
+    home: f.home,
+    discover: f.discover,
+    search: f.requests,
+    requests: f.requests,
+    watching: f.playback,
+    stats: f.recording,
+    viewers: f.recording,
+    activity: f.refreshes,
+    mismatches: f.mismatches,
+    servers: f.servers,
+    connections: true,
+    account: true,
+    movie: f.shared,
+    tv: f.shared,
+    artist: f.shared,
+    missing: true,
+  }
+  const pages = destinations.filter(page =>
+    page.path === "/"
+      ? f.home && (f.landing === "/" || f.recentlyAdded)
+      : visible[page.path.slice(1) as WorkspaceScreen]
+  )
+  const tabs = pages.filter(
+    page => "tab" in page || (page.path === "/watching" && !f.recording) || (page.path === "/connections" && !f.shared)
+  )
   const opening = pages.find(page => page.path === destination)
   const watching = useSearch({ from: "/watching", shouldThrow: false })
   const statsSearch = screen === "home" && period === "7d" ? { period } : {}
   const owner = useQuery(ownerOptions)
   const [ready, setReady] = useState(() => screen !== "home" || typeof EventSource === "undefined")
-  const mismatches = useQuery({ ...mismatchOptions, enabled: ready })
-  const servers = useQuery({ ...serverOptions, enabled: ready })
-  const streams = useQuery(streamsOptions)
+  const mismatches = useQuery({ ...mismatchOptions, enabled: ready && f.mismatches })
+  const servers = useQuery({ ...serverOptions, enabled: ready && f.refreshes })
+  const streams = useQuery({ ...streamsOptions, enabled: f.playback })
   const streamCount = streams.data ? streams.data.count : streams.error ? null : undefined
-  const mismatchCount = mismatches.data?.items.length ?? 0
-  const heldCount = servers.data?.items.reduce((total, server) => total + server.heldCount, 0) ?? 0
+  const mismatchCount = f.mismatches ? (mismatches.data?.items.length ?? 0) : 0
+  const heldCount = f.refreshes
+    ? (servers.data?.items.reduce(
+        (total, server) => total + (f.allows("refreshes", server.id) ? server.heldCount : 0),
+        0
+      ) ?? 0)
+    : 0
   const unknown = {
-    "/mismatches": !mismatches.data && !!mismatches.error,
-    "/servers": !servers.data && !!servers.error,
+    "/mismatches": f.mismatches && !mismatches.data && !!mismatches.error,
+    "/servers": f.refreshes && !servers.data && !!servers.error,
   }
   const needsAttention = mismatchCount > 0 || heldCount > 0 || unknown["/mismatches"] || unknown["/servers"]
   const moreActive = pages.some(
-    page => !("tab" in page) && page.path === `/${screen}` && page.path !== "/search" && page.path !== "/watching"
+    page => !tabs.includes(page) && page.path === `/${screen}` && page.path !== "/search" && page.path !== "/watching"
   )
   useSessionGuard(owner.error || mismatches.error || servers.error)
   useEffect(() => {
@@ -323,7 +360,10 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
     menuButton.current?.focus()
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
     event.preventDefault()
-    void navigate({ to, search: to === "/stats" ? statsSearch : {} }).then(() => {
+    void navigate({
+      to,
+      search: to === "/stats" ? statsSearch : to === "/" && f.landing !== "/" ? { added: "all" } : {},
+    }).then(() => {
       if (to !== "/search" && !document.querySelector(".workspace.menu-open"))
         document.querySelector<HTMLButtonElement>(".tabbar>button")?.focus()
     })
@@ -374,7 +414,7 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
       <Link
         key={page.path}
         to={page.path}
-        search={page.path === "/stats" ? statsSearch : {}}
+        search={page.path === "/stats" ? statsSearch : page.path === "/" && f.landing !== "/" ? { added: "all" } : {}}
         title={`${page.name}${attention}`}
         aria-label={`${page.name}${attention}`}
         onClick={event => closeMenu(event, page.path)}
@@ -482,82 +522,91 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
           <span className="compact-brand">
             <Library className="icon" aria-label="curatebrr" />
           </span>
-          <Link to="/search" className="phone-search" aria-label="Search">
-            <Search className="icon" /> Search
-          </Link>
-          {screen === "search" ? (
-            <span className="search-location">
-              <Search className="icon" /> Catalog search
-            </span>
-          ) : (
-            <form
-              className="quick-search"
-              key={screen}
-              aria-label="Catalog search"
-              onSubmit={event => {
-                event.preventDefault()
-                const term = new FormData(event.currentTarget).get("term")?.toString().trim()
-                if (term) void navigate({ to: "/search", search: { term } })
-              }}
-            >
-              <Search className="icon" />
-              <input
-                type="search"
-                name="term"
-                aria-label="Quick search"
-                placeholder="Search movies, TV and artists"
-                required
-              />
-            </form>
+          {f.requests && (
+            <Link to="/search" className="phone-search" aria-label="Search">
+              <Search className="icon" /> Search
+            </Link>
           )}
-          <Link
-            className="phone-alerts"
-            data-attention={mismatchCount > 0 || unknown["/mismatches"]}
-            title="Mismatches"
-            to="/mismatches"
-            aria-label={
-              unknown["/mismatches"]
-                ? "Open mismatches, count unavailable"
-                : `Open file differences${mismatches.data ? `, ${mismatchCount} open` : ""}`
-            }
-          >
-            <AlertTriangle className="icon" />
-            <span>{mismatches.data ? mismatchCount : unknown["/mismatches"] ? "?" : "…"}</span>
-          </Link>
-          <div className="right">
-            <LiveUpdates setReady={setReady} />
+          {f.requests &&
+            (screen === "search" ? (
+              <span className="search-location">
+                <Search className="icon" /> Catalog search
+              </span>
+            ) : (
+              <form
+                className="quick-search"
+                key={screen}
+                aria-label="Catalog search"
+                onSubmit={event => {
+                  event.preventDefault()
+                  const term = new FormData(event.currentTarget).get("term")?.toString().trim()
+                  if (term) void navigate({ to: "/search", search: { term } })
+                }}
+              >
+                <Search className="icon" />
+                <input
+                  type="search"
+                  name="term"
+                  aria-label="Quick search"
+                  placeholder={f.movie && f.tv && f.artist ? "Search movies, TV and artists" : "Search titles"}
+                  required
+                />
+              </form>
+            ))}
+          {f.mismatches && (
             <Link
-              className="history-link"
-              activeOptions={{ includeSearch: false, includeHash: true }}
-              to="/watching"
-              search={
-                watching
-                  ? () => ({
-                      ...watching,
-                      stream: window.matchMedia?.("(max-width: 1099px)").matches ? undefined : watching.stream,
-                    })
-                  : {}
+              className="phone-alerts"
+              data-attention={mismatchCount > 0 || unknown["/mismatches"]}
+              title="Mismatches"
+              to="/mismatches"
+              aria-label={
+                unknown["/mismatches"]
+                  ? "Open mismatches, count unavailable"
+                  : `Open file differences${mismatches.data ? `, ${mismatchCount} open` : ""}`
               }
-              state={watching ? true : {}}
-              replace={!!watching?.stream}
-              hash="history-heading"
-              aria-label="Open play history"
             >
-              History
+              <AlertTriangle className="icon" />
+              <span>{mismatches.data ? mismatchCount : unknown["/mismatches"] ? "?" : "…"}</span>
             </Link>
-            <Link
-              className="monitor-link"
-              activeOptions={{ includeSearch: false, includeHash: true }}
-              to="/watching"
-              aria-label="View current streams"
-            >
-              <MonitorPlay className="icon" />
-              {streamCount === 0
-                ? "Playing"
-                : streamCount == null
-                  ? "Streams"
-                  : `${streamCount} ${streamCount === 1 ? "stream" : "streams"}`}
-            </Link>
+          )}
+          <div className="right">
+            {f.shared && <LiveUpdates key={groups?.version} setReady={setReady} />}
+            {f.recording && (
+              <Link
+                className="history-link"
+                activeOptions={{ includeSearch: false, includeHash: true }}
+                to="/watching"
+                search={
+                  watching
+                    ? () => ({
+                        ...watching,
+                        stream: window.matchMedia?.("(max-width: 1099px)").matches ? undefined : watching.stream,
+                      })
+                    : {}
+                }
+                state={watching ? true : {}}
+                replace={!!watching?.stream}
+                hash="history-heading"
+                aria-label="Open play history"
+              >
+                History
+              </Link>
+            )}
+            {f.playback && (
+              <Link
+                className="monitor-link"
+                activeOptions={{ includeSearch: false, includeHash: true }}
+                to="/watching"
+                aria-label="View current streams"
+              >
+                <MonitorPlay className="icon" />
+                {streamCount === 0
+                  ? "Playing"
+                  : streamCount == null
+                    ? "Streams"
+                    : `${streamCount} ${streamCount === 1 ? "stream" : "streams"}`}
+              </Link>
+            )}
           </div>
         </header>
         <div className="reading-pane" data-scroll-restoration-id="workspace">
@@ -572,22 +621,33 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
               </div>
             )}
             {action.feedback}
-            {screen === "missing" ? (
+            {!visible[screen] ? (
+              <section className="search-intro">
+                <h1>Turned off</h1>
+                <p>This page is unavailable with your current settings.</p>
+                <Link className="btn primary" to="/connections">
+                  Connections
+                </Link>
+              </section>
+            ) : screen === "missing" ? (
               <section className="search-intro">
                 <h1>Page not found</h1>
-                <p>This link may be outdated. Open Home or search for a title.</p>
+                <p>This link may be outdated.</p>
                 <div className="actions">
                   <Link className="btn primary" to="/">
-                    Return home
+                    {f.landing === "/" ? "Return home" : "Continue"}
                   </Link>
-                  <Link className="btn" to="/search">
-                    Search titles
-                  </Link>
+                  {f.requests && (
+                    <Link className="btn" to="/search">
+                      Search titles
+                    </Link>
+                  )}
                 </div>
               </section>
             ) : (
               (children ?? (
                 <HomeScreen
+                  key={groups?.version}
                   discoveryReady={ready}
                   period={period}
                   onPeriodChange={next => {
@@ -598,16 +658,24 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
               ))
             )}
           </main>
-          <footer className="workspace-footer">
-            <TMDBAttribution />
-          </footer>
+          {f.shared && (
+            <footer className="workspace-footer">
+              <TMDBAttribution />
+            </footer>
+          )}
         </div>
-        <nav className="tabbar" aria-label="Primary">
+        <nav
+          style={{ gridTemplateColumns: `repeat(${tabs.length + 1}, minmax(0,1fr))` }}
+          className="tabbar"
+          aria-label="Primary"
+        >
           {tabs.map(page => (
             <Link
               key={page.path}
               to={page.path}
-              search={page.path === "/stats" ? statsSearch : {}}
+              search={
+                page.path === "/stats" ? statsSearch : page.path === "/" && f.landing !== "/" ? { added: "all" } : {}
+              }
               aria-label={page.name}
               activeOptions={{ exact: true, includeSearch: false }}
               activeProps={{ className: "active", "aria-current": "page" }}

@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { HouseholdAccounts } from "@/components/household-admin"
 import { useSessionGuard } from "@/lib/ui-hooks"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
@@ -11,6 +12,7 @@ import { LinkedAccounts } from "@/components/linked-accounts"
 import { AuthRequestError, isUnauthorized, ownerOptions, signOut } from "@/lib/auth"
 
 export function AccountScreen() {
+  const { household } = useFeatures()
   const owner = useQuery(ownerOptions)
   const navigate = useNavigate()
   const queryClient = useQueryClient()
@@ -113,7 +115,7 @@ export function AccountScreen() {
         </section>
         <LinkedAccounts />
         {owner.data && <ProfileLinks key={owner.data.username} username={owner.data.username} />}
-        <HouseholdAccounts />
+        {household && <HouseholdAccounts />}
       </div>
       {keyDialog && <APIKeyDialog rotate={keyDialog.rotate} onGenerated={generated} onClose={closeKeyDialog} />}
     </>

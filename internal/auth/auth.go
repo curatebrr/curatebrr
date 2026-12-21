@@ -264,7 +264,7 @@ func (s *service) ProtectedRoutes() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/me", func(w http.ResponseWriter, r *http.Request) {
 		user := r.Context().Value(userContextKey{}).(store.User)
-		respond(w, http.StatusOK, map[string]any{"username": user.Username, "apiKeySet": user.APIKeySet})
+		s.ownerResponse(w, r, map[string]any{"username": user.Username, "apiKeySet": user.APIKeySet})
 	})
 	r.Post("/api-key", s.rotateKey)
 	r.Post("/sign-out", s.signOut)
@@ -287,13 +287,38 @@ func (s *service) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err == nil && user.Role == store.RoleRequester && s.requesterBrowser(r) {
+		access, err := s.db.OutsideSources(r.Context())
+		if err != nil {
+			failure(w, http.StatusInternalServerError, "Screen settings unavailable")
+			return
+		}
+		if value := access.BrowserSources(true); value != "" {
+			w.Header().Set("Curatebrr-Sources", value)
+		}
 		respond(w, http.StatusOK, map[string]any{
 			"authenticated": true, "setupRequired": false,
 			"requester": map[string]any{"username": user.Username, "movies": user.Permissions.Movies, "tv": user.Permissions.TV},
 		})
 		return
 	}
-	respond(w, http.StatusOK, map[string]bool{"setupRequired": !exists, "authenticated": err == nil && user.IsOwner()})
+	if err == nil && user.IsOwner() {
+		s.ownerResponse(w, r, map[string]any{"setupRequired": !exists, "authenticated": true})
+		return
+	}
+	respond(w, http.StatusOK, map[string]bool{"setupRequired": !exists, "authenticated": false})
+}
+
+func (s *service) ownerResponse(w http.ResponseWriter, r *http.Request, body map[string]any) {
+	view, err := s.db.OwnerGroups(r.Context())
+	if err != nil {
+		failure(w, http.StatusInternalServerError, "Group settings unavailable")
+		return
+	}
+	if view.Chosen {
+		body["groups"] = view
+		w.Header().Set("Curatebrr-Sources", view.BrowserSources())
+	}
+	respond(w, http.StatusOK, body)
 }
 
 type credentials struct {

@@ -137,7 +137,7 @@ test("Activity filters request server state, links each title to its page and op
   expect(await screen.findByText("Storage unavailable")).toBeTruthy()
 })
 
-test("a renamed Lidarr source still opens its refresh receipt and explains deferred music history", async () => {
+test("a renamed Lidarr source still opens its refresh receipt without implying a file confirmation", async () => {
   serve(path =>
     path.startsWith("/api/ui/activity?")
       ? {
@@ -153,7 +153,7 @@ test("a renamed Lidarr source still opens its refresh receipt and explains defer
               server: "Plex Music",
               state: "Sent",
               occurredAt: "2026-11-05T10:20:00Z",
-              note: "Refresh only. Music confirmation is deferred.",
+              note: "Targeted album refresh sent.",
             },
           ],
           arrs: ["Music imports"],
@@ -177,8 +177,8 @@ test("a renamed Lidarr source still opens its refresh receipt and explains defer
   )
   fireEvent.click(await screen.findByRole("button", { name: "Refresh receipt for Random Access Memories" }))
   const receipt = within(await screen.findByRole("dialog", { name: "Refresh receipt" }))
-  expect(await receipt.findByText(/^Lidarr triggers refreshes only\./)).toBeTruthy()
-  expect(screen.getByText("Music imports · Trigger only")).toBeTruthy()
+  expect(await receipt.findByText(/^Lidarr reports the import through its webhook\./)).toBeTruthy()
+  expect(screen.getByText("Music imports · Webhook")).toBeTruthy()
 })
 
 test("mismatches refresh one title and Check now requests a compare", async () => {
@@ -437,6 +437,7 @@ test("held work can be sent only for a healthy server", async () => {
   await router.load()
   const buttons = await screen.findAllByRole("button", { name: "Send held refreshes now" })
   expect(buttons).toHaveLength(3)
+  expect(screen.getAllByText(/Check file path and size/)).toHaveLength(4)
   expect(buttons[1]).toHaveProperty("disabled", true)
   expect(buttons[2]).toHaveProperty("disabled", true)
   expect(screen.getByText(/^1 held folder is not ready to send yet\./)).toBeTruthy()

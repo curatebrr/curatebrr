@@ -53,7 +53,7 @@ export default async function ({ page, capture, navigate, api, upstream, assert,
   assert.equal(await log.evaluate(el => document.activeElement === el), true, "focus returns to the row button")
   await page.getByRole("button", { name: "Refresh receipt for Random Access Memories", exact: true }).click()
   const receipt = page.getByRole("dialog", { name: "Refresh receipt", exact: true })
-  await receipt.getByText("Lidarr triggers refreshes only", { exact: false }).waitFor()
+  await receipt.getByText("Lidarr reports the import through its webhook", { exact: false }).waitFor()
   await receipt.getByText("Refresh sent", { exact: true }).waitFor()
   await capture("activity-receipt-390", "Lidarr refresh receipt", receipt)
   await page.keyboard.press("Escape")

@@ -31,7 +31,7 @@ Preconditions:
 - **State filter.** Each of `Waiting`, `Held`, `Sent`, `Sent to new location`, `Left to Silo's daily scan`, `Confirmed`, `Retried`, `Mismatch` on `State` leaves only rows whose `.badge` text equals it.
 - **Empty.** `Arr` = `Music imports` with a video state shows `No events match these filters.`
 - **Event log.** Click button `Event log for The Bear`. Dialog `Event log` has heading `The Bear`. Escape returns focus to the button.
-- **Lidarr receipt.** Click `Refresh receipt for Random Access Memories`. Dialog `Refresh receipt` contains `Lidarr triggers refreshes only` and a `Refresh sent` entry whose `time[datetime]` equals the event from `GET /api/activity/<id>/events`.
+- **Lidarr receipt.** Click `Refresh receipt for Random Access Memories`. Dialog `Refresh receipt` contains `Lidarr reports the import through its webhook` and a `Refresh sent` entry whose `time[datetime]` equals the event from `GET /api/activity/<id>/events`.
 
 ## Gotchas
 

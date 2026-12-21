@@ -1032,7 +1032,8 @@ async function navigate(name) {
     )
     assert.equal(
       await navigation
-        .getByRole("link", { name: "Home", exact: true })
+        .getByRole("link")
+        .first()
         .evaluate(element => element === document.activeElement),
       true,
       "Opening the phone drawer moves keyboard focus to navigation"
@@ -1859,6 +1860,7 @@ async function exercise() {
     "movie and TV lookup, independent defaults and overrides, selected-season gap search, All current and future seasons, durable URL records and persistent newest-first full list through the real UI"
   )
 
+  const activeConnections = await savedConnections()
   const readRows = [
     {
       ...allRecord,
@@ -1871,13 +1873,18 @@ async function exercise() {
       arrUrl: `${upstreamOrigin}/sonarr/series/signal-lost`,
       mediaServers: [
         {
-          connectionId: "read-silo",
+          connectionId: activeConnections.find(item => item.kind === "silo").id,
           name: "Silo",
           kind: "silo",
           status: "matched",
           nativeUrl: `${upstreamOrigin}/silo/item/series-tvdb-1234`,
         },
-        { connectionId: "read-plex", name: "Plex", kind: "plex", status: "pending" },
+        {
+          connectionId: activeConnections.find(item => item.kind === "plex").id,
+          name: "Plex",
+          kind: "plex",
+          status: "pending",
+        },
       ],
     },
     {
@@ -1890,7 +1897,7 @@ async function exercise() {
       arrUrl: `${upstreamOrigin}/radarr/movie/moon-17431`,
       mediaServers: [
         {
-          connectionId: "read-silo",
+          connectionId: activeConnections.find(item => item.kind === "silo").id,
           name: "Silo",
           kind: "silo",
           status: "confirmed",
@@ -1921,7 +1928,7 @@ async function exercise() {
         artistName: "Mara Vale",
         monitored: true,
       },
-      connectionId: "lidarr-fixture",
+      connectionId: activeConnections.find(item => item.kind === "lidarr").id,
       ownerId: movieRecord.ownerId,
       qualityProfileId: 4,
       rootFolderPath: "/music",
@@ -1944,7 +1951,7 @@ async function exercise() {
         year: 2026,
         source: "lidarr",
       },
-      connectionId: "lidarr-fixture",
+      connectionId: activeConnections.find(item => item.kind === "lidarr").id,
       ownerId: movieRecord.ownerId,
       qualityProfileId: 4,
       rootFolderPath: "/music",
@@ -2522,10 +2529,10 @@ async function exercise() {
       .getByRole("button", { name: "Refresh receipt for Random Access Memories", exact: true })
       .click({ timeout: WAIT_MS })
   )
-  await step("wait for: Lidarr triggers refreshes only", () =>
+  await step("wait for: Lidarr reports the import through its webhook", () =>
     page
       .getByRole("dialog", { name: "Refresh receipt", exact: true })
-      .getByText(/Lidarr triggers refreshes only/)
+      .getByText(/Lidarr reports the import through its webhook/)
       .waitFor({ timeout: WAIT_MS })
   )
   const musicReceipt = page
@@ -2926,19 +2933,7 @@ async function exercise() {
   await capture("16-library-selection-none-phone", "Real libraries with no selected libraries, which is valid")
   const addedSilo = await saveNew("Added Silo", editor)
   assert.deepEqual(addedSilo.selectedLibraries, [])
-  await step("wait for: Server", () =>
-    observer
-      .getByLabel("Server", { exact: true })
-      .getByRole("option", { name: "Added Silo", exact: true })
-      .waitFor({ timeout: WAIT_MS, state: "attached" })
-  )
-  passed("SSE updates another open Activity view after a saved connection without a page reload")
-  await closePage(observer, "observer")
-  // A newly added media server must start a compare even with no libraries selected.
-  await until(
-    () => outboundCount(request => request.path === "/radarr/api/v3/movie") > inventoryBeforeAdd,
-    "Adding a server must read arr inventory for its first compare"
-  )
+  assert.equal(await observer.getByRole("option", { name: "Added Silo", exact: true }).count(), 0)
   assert.equal(scans().length, scansBeforeAdd)
   assert.equal(
     outboundCount(request => request.path === "/silo/api/v2/catalog"),
@@ -2988,6 +2983,19 @@ async function exercise() {
     "PUT"
   )
   assert.equal(updated.status(), 200)
+  await step("wait for: Server", () =>
+    observer
+      .getByLabel("Server", { exact: true })
+      .getByRole("option", { name: "Added Silo", exact: true })
+      .waitFor({ timeout: WAIT_MS, state: "attached" })
+  )
+  passed("SSE updates another open Activity view after a saved connection without a page reload")
+  await closePage(observer, "observer")
+  await until(
+    () => outboundCount(request => request.path === "/radarr/api/v3/movie") > inventoryBeforeAdd,
+    "Selecting a library must read arr inventory for its first compare"
+  )
+
   assert.equal(Object.hasOwn(updated.request().postDataJSON(), "credential"), false)
   assert.equal(
     (await savedConnections()).find(connection => connection.id === addedSilo.id).profileId,
@@ -3630,14 +3638,14 @@ async function exercise() {
     )
   }
   await capture("21-connections-empty-phone", "Both connection groups show their empty states after confirmed removals")
-  for (const name of ["Activity", "Mismatches", "Media servers"]) {
-    await navigate(name)
-    await capture(
-      `22-${name.toLowerCase().replaceAll(" ", "-")}-empty-phone`,
-      `${name} shows a truthful empty state after all connections are removed`
-    )
+  await page.locator(".nav a[href='/activity']").waitFor({ state: "detached", timeout: WAIT_MS })
+  for (const path of ["activity", "mismatches", "servers"]) {
+    assert.equal(await page.locator(`.nav a[href='/${path}']`).count(), 0)
+    await page.goto(`${origin}/${path}`, { waitUntil: "domcontentloaded" })
+    await page.getByRole("heading", { name: "Turned off" }).waitFor({ timeout: WAIT_MS })
+    await capture(`22-${path}-empty-phone`, "Disabled bookmark leads back to Connections")
   }
-  passed("confirmed removal of every connection kind persists and all four screens handle empty data")
+  passed("Removing the last connection hides unusable screens and keeps Account accessible")
   await navigate("Account")
   const signedOut = await responseAfter(
     () => page.locator(".account").getByRole("button", { name: "Sign out", exact: true }).click({ timeout: WAIT_MS }),

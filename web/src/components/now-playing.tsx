@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useOutsideSources } from "@/lib/outside-sources"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, Loader, Pause, Play as PlayIcon, X } from "lucide-react"
@@ -191,6 +192,7 @@ export function StreamDetail({
   onViewerPlays: (viewerId: number) => void
 }) {
   const title = titleParts(stream)
+  const { recording } = useFeatures()
   const ref = useRef<HTMLElement>(null)
   const position = streamPosition(stream, now)
   useEffect(() => {
@@ -270,12 +272,16 @@ export function StreamDetail({
           {stream.streamLocation === "local" ? "Local" : stream.streamLocation === "remote" ? "Remote" : "Unknown"}
           {stream.clientIp && <span className="watch-meta mono">{stream.clientIp}</span>}
         </Field>
-        <Field label="Recorded by">
-          {stream.recordedBy === "recorder" ? "curatebrr Plex recorder" : `${serverLabels[stream.serverKind]} sessions`}
-          <span className="watch-meta">
-            {isObserved(stream.recordedBy) ? "Saved when first seen" : "Becomes a play when the stream ends"}
-          </span>
-        </Field>
+        {recording && (
+          <Field label="Recorded by">
+            {stream.recordedBy === "recorder"
+              ? "curatebrr Plex recorder"
+              : `${serverLabels[stream.serverKind]} sessions`}
+            <span className="watch-meta">
+              {isObserved(stream.recordedBy) ? "Saved when first seen" : "Becomes a play when the stream ends"}
+            </span>
+          </Field>
+        )}
       </dl>
       <div className="watch-actions">
         {title.link && (
@@ -283,7 +289,7 @@ export function StreamDetail({
             {title.linkOn === "detail" ? "Open artist page" : "Open title page"}
           </TitleLink>
         )}
-        {stream.viewerId !== null && (
+        {recording && stream.viewerId !== null && (
           <button type="button" className="btn" onClick={() => onViewerPlays(stream.viewerId as number)}>
             Plays by {stream.viewerName}
           </button>

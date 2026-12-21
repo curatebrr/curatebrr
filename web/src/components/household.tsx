@@ -1,3 +1,4 @@
+import { watchGroups } from "@/lib/groups"
 import { Poster } from "@/components/poster"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useNavigate, useRouter } from "@tanstack/react-router"
@@ -9,6 +10,8 @@ import { TMDBAttribution } from "@/components/tmdb-attribution"
 import { announceSessionChange, AuthRequestError, type RequesterSession } from "@/lib/auth"
 import {
   householdCatalog,
+  householdScreens,
+  type HouseholdScreens,
   householdHistory,
   householdTitle,
   requestTitle,
@@ -220,8 +223,39 @@ function RequestForm({
 }
 
 export function Household({ requester }: { requester: RequesterSession }) {
-  const { username, movies, tv } = requester
-  const [tab, setTab] = useState<Tab>("Discover")
+  const client = useQueryClient()
+  const queryKey = ["screens", requester.username]
+  const screens = useQuery({
+    queryKey,
+    queryFn: async ({ signal }) => {
+      const next = await householdScreens(signal)
+      const previous = client.getQueryData<HouseholdScreens>(queryKey)
+      if (!signal.aborted && previous && JSON.stringify(previous) !== JSON.stringify(next)) {
+        client.removeQueries({ queryKey: ["household", requester.username] })
+      }
+      return next
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  useAccessCheck(screens.error)
+  const refresh = screens.refetch
+  useEffect(() => watchGroups(() => void refresh()), [refresh])
+  if (screens.error)
+    return (
+      <div className="household">
+        <button type="button" onClick={() => void refresh()}>
+          Requests unavailable. Try again
+        </button>
+      </div>
+    )
+  if (!screens.data) return <div role="status">Loading requests…</div>
+  return <PrivateWorkspace key={JSON.stringify(screens.data)} requester={requester} screens={screens.data} />
+}
+function PrivateWorkspace({ requester, screens }: { requester: RequesterSession; screens: HouseholdScreens }) {
+  const { username } = requester
+  const { movies, tv, paused, discover, downloads } = screens
+  const [tab, setTab] = useState<Tab>(discover ? "Discover" : "Search")
   const [term, setTerm] = useState("")
   const [search, setSearch] = useState("")
   const [chosen, choose] = useState<HouseholdTitle>()
@@ -231,15 +265,15 @@ export function Household({ requester }: { requester: RequesterSession }) {
   const client = useQueryClient()
   const navigate = useNavigate()
   const router = useRouter()
-  const history = useQuery(householdHistory(username))
+  const history = useQuery({ ...householdHistory(username), enabled: !paused })
   useAccessCheck(history.error ?? error)
   const rows = history.isError ? undefined : history.data?.filter(row => (row.kind === "movie" ? movies : tv))
   const available = rows?.filter(row => row.status === "available")
   const input = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    document.title = `${tab} · curatebrr`
+    document.title = `${paused ? "Requests are paused" : tab} · curatebrr`
     if (tab === "Search") input.current?.focus()
-  }, [tab])
+  }, [tab, paused])
   useEffect(() => {
     const check = () => {
       if (!document.hidden) void router.invalidate()
@@ -282,26 +316,30 @@ export function Household({ requester }: { requester: RequesterSession }) {
           </button>
         </div>
       </header>
-      <nav aria-label="Household navigation">
-        {(Object.keys(tabs) as Tab[]).map(name => {
-          const Icon = tabs[name]
-          return (
-            <button
-              type="button"
-              key={name}
-              aria-current={name === tab ? "page" : undefined}
-              onClick={() => open(name)}
-            >
-              <Icon className="icon" />
-              {name}
-            </button>
-          )
-        })}
-      </nav>
+      {!paused && (
+        <nav aria-label="Household navigation">
+          {(Object.keys(tabs) as Tab[])
+            .filter(name => name !== "Discover" || discover)
+            .map(name => {
+              const Icon = tabs[name]
+              return (
+                <button
+                  type="button"
+                  key={name}
+                  aria-current={name === tab ? "page" : undefined}
+                  onClick={() => open(name)}
+                >
+                  <Icon className="icon" />
+                  {name}
+                </button>
+              )
+            })}
+        </nav>
+      )}
       <main className="catalog-workspace">
-        <h1>{tab}</h1>
+        <h1>{paused ? "Requests are paused" : tab}</h1>
         {!!error && <p role="alert">Sign-out failed. This account is still signed in.</p>}
-        {tab === "My requests" ? (
+        {paused ? null : tab === "My requests" ? (
           history.isPending ? (
             <p role="status">Loading requests…</p>
           ) : !rows ? (
@@ -341,7 +379,7 @@ export function Household({ requester }: { requester: RequesterSession }) {
                 </button>
               </form>
             </search>
-            {tab === "Discover" && !!available?.length && (
+            {downloads && (tab === "Discover" || (!discover && !term)) && !!available?.length && (
               <section className="result-group" aria-label="New downloads">
                 <h2>New downloads</h2>
                 <PrivateList rows={available.slice(0, 1)} />

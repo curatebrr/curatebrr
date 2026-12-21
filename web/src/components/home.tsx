@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useOutsideSources } from "@/lib/outside-sources"
 import { Poster } from "@/components/poster"
 import { queryOptions, useQuery } from "@tanstack/react-query"
@@ -23,7 +24,7 @@ import {
   TitleName,
 } from "@/components/watch-states"
 import { Segmented } from "@/components/segmented"
-import { discoverOptions, upcomingArt, type Discovery, type UpcomingAlbum } from "@/lib/discover"
+import { visibleDiscovery, discoverOptions, upcomingArt, type Discovery, type UpcomingAlbum } from "@/lib/discover"
 import { hours, statsOptions, untimedNote } from "@/lib/stats"
 import { apiRequest } from "@/lib/ui-api"
 import { displayTime, relativeTime } from "@/lib/ui-format"
@@ -76,7 +77,8 @@ function StreamTile({ stream, now }: { stream: Stream; now: number }) {
   const title = titleParts(stream)
   const [failedUrl, setFailedUrl] = useState<string>()
   const { image } = useOutsideSources()
-  const poster = stream.posterUrl !== failedUrl ? image(stream.posterUrl) : undefined
+  const url = image(stream.posterUrl)
+  const poster = url !== failedUrl ? url : undefined
   return (
     <article className="home-tile" aria-label={`${title.name}, ${stream.viewerName}`}>
       <div className={`home-stage art-${artTone(title.name)}${poster ? " has-art" : ""}`}>
@@ -556,12 +558,17 @@ function Shelf({ children, label }: { children: ReactNode; label: string }) {
 }
 
 function RecentlyAdded() {
+  const { landing } = useFeatures()
   const filter = useSearch({ from: "/" }).added ?? "all"
   const navigate = useNavigate({ from: "/" })
   const [changing, startChange] = useTransition()
   const setFilter = (next: Addition["mediaType"] | "all") =>
     startChange(() =>
-      navigate({ search: { added: next === "all" ? undefined : next }, replace: true, resetScroll: false })
+      navigate({
+        search: { added: next === "all" && landing === "/" ? undefined : next },
+        replace: true,
+        resetScroll: false,
+      })
     )
   const query = useQuery({ ...additionsOptions(filter), refetchOnMount: false })
   useSessionGuard(query.error)
@@ -624,13 +631,24 @@ function laneNotes(discovery: Discovery, empty: boolean) {
 }
 
 function NewAndTrending({ ready }: { ready: boolean }) {
-  const query = useQuery({ ...discoverOptions, enabled: ready })
+  const f = useFeatures()
+  const video = f.movie && f.tv ? "movies and TV" : f.movie ? "movies" : "TV"
+  const kinds = [
+    f.tv && f.videoDiscovery && "TV",
+    f.movie && f.videoDiscovery && "movies",
+    f.albumDiscovery && "upcoming albums",
+  ].filter(Boolean)
+  const query = useQuery({ ...discoverOptions, enabled: ready, select: data => visibleDiscovery(data, f) })
   useSessionGuard(query.error)
   const items = query.data && picks(query.data)
   const notes = query.data ? laneNotes(query.data, !items?.length) : []
   return (
     <section className="home-row" aria-labelledby="home-new">
-      <RowHead id="home-new" title="New and trending" note="TV, movies and upcoming albums">
+      <RowHead
+        id="home-new"
+        title="New and trending"
+        note={kinds.length === 3 ? "TV, movies and upcoming albums" : kinds.join(" and ")}
+      >
         <Link className="home-more" to="/discover">
           More in Discover
           <Chevron />
@@ -642,7 +660,7 @@ function NewAndTrending({ ready }: { ready: boolean }) {
         <FailedNotice retry={query.refetch}>Discovery could not be read.</FailedNotice>
       ) : items.length === 0 && query.data.status === "unavailable" ? (
         <p className="notice neutral" role="status">
-          Discovery unavailable for movies and TV. <Link to="/search">Search movies and TV</Link>
+          Discovery unavailable for {video}. <Link to="/search">Search {video}</Link>
         </p>
       ) : items.length === 0 ? (
         <QuietLine>Nothing new or trending to show right now.</QuietLine>
@@ -777,7 +795,8 @@ function RecentlyPlayed() {
 }
 
 export function HomeScreen({ discoveryReady, ...choice }: PeriodChoice & { discoveryReady: boolean }) {
-  const streams = useQuery(streamsOptions)
+  const f = useFeatures()
+  const streams = useQuery({ ...streamsOptions, enabled: f.playback })
   const noServer = streams.data?.servers.length === 0
   const [wide] = useState(() => window.matchMedia?.("(min-width: 1200px)"))
   const [desktop, setDesktop] = useState(wide?.matches ?? false)
@@ -788,19 +807,26 @@ export function HomeScreen({ discoveryReady, ...choice }: PeriodChoice & { disco
   }, [wide])
   return (
     <section className="catalog-workspace home">
-      <Heading title="Home" description="What is playing, what the household played, and what is new.">
-        <Link className="home-more" to="/watching" hash="history-heading">
-          History <Chevron />
-        </Link>
+      <Heading
+        title="Home"
+        description={f.recording && f.discover ? "What is playing, what the household played, and what is new." : ""}
+      >
+        {f.recording && (
+          <Link className="home-more" to="/watching" hash="history-heading">
+            History <Chevron />
+          </Link>
+        )}
       </Heading>
-      {!desktop && <NowPlaying />}
-      {!noServer && <RecentlyAdded />}
-      {!noServer && <Plays {...choice} />}
-      <NewAndTrending ready={discoveryReady} />
-      <div className="home-playback">
-        {desktop && <NowPlaying limit={2} />}
-        {!noServer && <RecentlyPlayed />}
-      </div>
+      {f.playback && !desktop && <NowPlaying />}
+      {f.recentlyAdded && (!noServer || !f.playback) && <RecentlyAdded />}
+      {f.recording && !noServer && <Plays {...choice} />}
+      {f.discover && <NewAndTrending ready={discoveryReady} />}
+      {f.playback && (desktop || f.recording) && (
+        <div className="home-playback">
+          {desktop && <NowPlaying limit={2} />}
+          {f.recording && !noServer && <RecentlyPlayed />}
+        </div>
+      )}
     </section>
   )
 }

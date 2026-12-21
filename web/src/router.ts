@@ -1,4 +1,13 @@
-import { QueryClient } from "@tanstack/react-query"
+import {
+  installGroups,
+  features,
+  groupKey,
+  GroupContext,
+  type GroupResponse,
+  readGroups,
+  watchGroups,
+} from "@/lib/groups"
+import { QueryClient, skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   createRootRouteWithContext,
   createRoute,
@@ -29,6 +38,7 @@ const rootRoute = createRootRouteWithContext<{
 }>()({
   component: AppLayout,
   beforeLoad: async ({ context, location }) => {
+    const previous = context.queryClient.getQueryData<GroupResponse>(groupKey)
     const read = context.readStatus()
     const status = await read.status
     if (status.authenticated && status.requester) {
@@ -44,7 +54,13 @@ const rootRoute = createRootRouteWithContext<{
     if (status.authenticated && ["/setup", "/sign-in"].includes(location.pathname)) {
       throw redirect({ href: signInReturnTo(new URLSearchParams(location.searchStr).get("returnTo")), replace: true })
     }
-    return { startup: read.startup }
+    const current = context.queryClient.getQueryData<GroupResponse>(groupKey)
+    const groups = current !== previous ? current : status.groups
+    if (groups) installGroups(context.queryClient, groups)
+    const access = features(groups)
+    if (groups && !groups.setupPending && location.pathname === "/" && !location.searchStr && access.landing !== "/")
+      throw redirect({ to: access.landing, replace: true })
+    return { startup: read.startup, groups }
   },
   pendingComponent: () => createElement(AuthLayout, { title: "Checking sign-in", description: "Please wait." }),
   errorComponent: () =>
@@ -72,31 +88,62 @@ function HouseholdPage() {
   return requester
     ? createElement(
         Suspense,
-        { fallback: createElement("div", { className: "boot", role: "status" }, "Opening Discover…") },
+        { fallback: createElement("div", { className: "boot", role: "status" }, "Opening requests…") },
         createElement(SignedInView, null, createElement(Household, { key: requester.username, requester }))
       )
     : null
 }
 
+const GroupChooser = lazy(async () => ({ default: (await import("@/components/groups")).GroupChooser }))
+function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
+  const client = useQueryClient()
+  const { data } = useQuery<GroupResponse>({ queryKey: groupKey, queryFn: skipToken })
+  const [failed, setFailed] = useState(false)
+  useLayoutEffect(() => {
+    if (!data) return
+    const sync = () =>
+      void readGroups(client).then(
+        () => setFailed(false),
+        () => setFailed(true)
+      )
+    return watchGroups(sync)
+  }, [client, data])
+  return createElement(
+    GroupContext.Provider,
+    { value: data },
+    failed
+      ? createElement(
+          "button",
+          { type: "button", className: "btn", onClick: () => window.location.reload() },
+          "Settings unavailable. Reload"
+        )
+      : data?.setupPending
+        ? createElement(Suspense, null, createElement(GroupChooser))
+        : createElement(
+            Workspace,
+            { screen },
+            screen === "home"
+              ? undefined
+              : createElement(Outlet, { key: screen === "connections" ? screen : data?.version })
+          )
+  )
+}
 function AppLayout() {
   const screen = useMatches({ select: matches => matches.at(-1)?.staticData.screen })
   if (!screen) return createElement(Outlet)
-  return createElement(
-    SignedInView,
-    null,
-    createElement(Workspace, { screen }, screen === "home" ? undefined : createElement(Outlet))
-  )
+  return createElement(SignedInView, null, createElement(OwnerPage, { screen }))
 }
 
 const indexRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: "/",
-  validateSearch: (search: Record<string, unknown>): { added?: "movie" | "episode" | "album" } => ({
-    added: oneOf(["movie", "episode", "album"] as const, search.added),
+  validateSearch: (search: Record<string, unknown>): { added?: "all" | "movie" | "episode" | "album" } => ({
+    added: oneOf(["all", "movie", "episode", "album"] as const, search.added),
   }),
   staticData: { screen: "home" },
   loaderDeps: ({ search }) => ({ added: search.added }),
   loader: ({ context, deps }) => {
+    if ("groups" in context && (context.groups?.setupPending || !features(context.groups).recentlyAdded)) return
     const options = additionsOptions(deps.added ?? "all")
     if ("startup" in context && context.startup && context.queryClient.getQueryState(options.queryKey)) return
     void context.queryClient.prefetchQuery(options)
@@ -233,7 +280,11 @@ const requestsRoute = createRoute({
     requestId: typeof search.requestId === "string" ? search.requestId : undefined,
   }),
   beforeLoad: async ({ context, search }) => {
-    if (!search.requestId) return
+    if (
+      !search.requestId ||
+      ("groups" in context && (context.groups?.setupPending || !features(context.groups).requests))
+    )
+      return
     const { recordTitleRef, requestRecord } = await import("@/lib/requests")
     let record: RequestRecord
     try {

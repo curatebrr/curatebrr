@@ -30,6 +30,7 @@ func comparison(r store.Runtime) bool   { return r.Option(groups.Refreshes, grou
 func mismatches(r store.Runtime) bool   { return confirmation(r) || comparison(r) }
 
 var requirements = map[string]requirement{
+	"/household/screens":                always,
 	"/household/sign-out":               always,
 	"/household/search":                 household,
 	"/household/title":                  household,

@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Users } from "lucide-react"
 import { useState } from "react"
@@ -18,6 +19,7 @@ import { useAction } from "@/lib/ui-hooks"
 
 /** The Account page's Plex and Silo links: link one by signing in to it, or unlink it. */
 export function LinkedAccounts() {
+  const { recording } = useFeatures()
   const accounts = useQuery(linkedAccountsOptions)
   const client = useQueryClient()
   const [approving, setApproving] = useState<AccountKind | null>(null)
@@ -53,8 +55,9 @@ export function LinkedAccounts() {
             Linked accounts
           </h2>
           <p className="subtitle">
-            Sign in to Plex or Silo to link your own account. Play stats then count your plays on both as one person,
-            and a linked Plex account can sign you in. curatebrr keeps no Plex or Silo token.
+            Sign in to Plex or Silo to link your own account.{" "}
+            {recording && "Play stats then count your plays on both as one person. "} A linked Plex account can sign you
+            in. curatebrr keeps no Plex or Silo token.
           </p>
         </div>
       </div>

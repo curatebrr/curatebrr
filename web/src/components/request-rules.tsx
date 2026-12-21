@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { ArrowDown, ArrowUp } from "lucide-react"
 import { useRef, useState } from "react"
@@ -21,6 +22,7 @@ const emptyTarget = {
 type Row = { key: string; rule: RequestRule }
 
 export function RequestRules({ onBack }: { onBack: () => void }) {
+  const features = useFeatures()
   const client = useQueryClient()
   const rules = useQuery(requestRules)
   const registry = useQuery(connectionOptions)
@@ -53,7 +55,12 @@ export function RequestRules({ onBack }: { onBack: () => void }) {
     edit(next)
   }
   function add() {
-    const rule: RequestRule = { ...emptyTarget, name: "", kind: "movie", originalLanguage: "" }
+    const rule: RequestRule = {
+      ...emptyTarget,
+      name: "",
+      kind: features.movie ? "movie" : features.tv ? "tv" : "music",
+      originalLanguage: "",
+    }
     edit([...rows, { key: `new-${nextKey.current++}`, rule }])
   }
   function reload() {
@@ -124,7 +131,7 @@ export function RequestRules({ onBack }: { onBack: () => void }) {
                 <RuleFields
                   rule={rule}
                   changed={rule.arrGeneration !== undefined && changed.has(rule.connectionId)}
-                  connections={registry.data ?? []}
+                  connections={registry.data.filter(item => features.allows("requests", item.id))}
                   change={fields =>
                     edit(rows.map(row => (row.key === key ? { key, rule: { ...rule, ...fields } } : row)))
                   }
@@ -183,6 +190,7 @@ function RuleFields({
   connections: Connection[]
   change: (fields: Partial<RequestRule>) => void
 }) {
+  const features = useFeatures()
   const tv = rule.kind === "tv"
   const music = rule.kind === "music"
   const arr = music ? "Lidarr" : tv ? "Sonarr" : "Radarr"
@@ -211,9 +219,14 @@ function RuleFields({
               })
             }
           >
-            <option value="movie">Movie</option>
-            <option value="tv">TV series</option>
-            <option value="music">Music</option>
+            {features.movie && <option value="movie">Movie</option>}
+            {features.tv && <option value="tv">TV series</option>}
+            {features.artist && <option value="music">Music</option>}
+            {!(music ? features.artist : tv ? features.tv : features.movie) && (
+              <option value={rule.kind} disabled>
+                {arr} unavailable
+              </option>
+            )}
           </select>
         </label>
         <label className="field">
@@ -224,7 +237,7 @@ function RuleFields({
             onChange={event => change({ choice: event.target.value || undefined })}
           />
         </label>
-        {!music && (
+        {!music && (features.tmdb || rule.originalLanguage) && (
           <label className="field">
             Original language
             <input
@@ -280,7 +293,7 @@ function RuleFields({
           />
         )}
       </div>
-      {connectionId && (
+      {features.tags && connectionId && (
         <TagPicker
           key={connectionId}
           connectionId={connectionId}

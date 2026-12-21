@@ -4,6 +4,17 @@ curatebrr keeps the media servers, Plex and Silo, and the arrs that feed them in
 
 ## Language
 
+### Groups
+
+**Group**
+Requests, Playback or Refreshes. The owner chooses groups independently and can turn individual options on or off.
+
+**Use**
+Permission for one connection to participate in a group or in Recently added. Pause suspends work for the connection without clearing its uses.
+
+**Needs setup**
+A selected feature lacks a required connection or setting. A temporary outage leaves the selection and navigation intact.
+
 ### Access
 
 **Owner**

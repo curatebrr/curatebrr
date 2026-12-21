@@ -30,7 +30,7 @@ export default async function ({ page, origin, appURL, api, upstream, assert, un
     if (emby) pauseEmby = () => route("/Sessions", [row])
     const running = { ...row, PlayState: { IsPaused: false, PositionTicks: 900_000_000 } }
     route("/Sessions", [running, { ...row, UserId: "e".repeat(32), DeviceId: "hidden", UserName: "Invisible" }])
-    const body = { kind, name, url: upstream.origin + "/" + kind, credential: (emby ? profile + ":" : "") + "fixture", selectedLibraries: [] }
+    const body = { kind, name, url: upstream.origin + "/" + kind, credential: (emby ? profile + ":" : "") + "fixture", selectedLibraries: [], uses: { playback: true } }
     const libraries = await api("POST", "/api/connections/libraries", body)
     assert.equal(libraries.status, 200, libraries.text)
     body.selectedLibraries.push(libraries.json[0].id)
@@ -112,7 +112,7 @@ export default async function ({ page, origin, appURL, api, upstream, assert, un
     }
     const privatePage = await guest.newPage()
     await privatePage.goto(appURL + "/watching")
-    await privatePage.getByRole("heading", { name: "Discover", exact: true }).waitFor()
+    await privatePage.getByRole("heading", { name: "Search", exact: true }).waitFor()
     assert.doesNotMatch(await privatePage.locator("body").innerText(), /Morgan|Midnight|Sunrise|Jellyfin|Emby|Playing/)
   } finally {
     await guest.close()

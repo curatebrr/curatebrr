@@ -187,7 +187,7 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	readEvent()
 	db.NotifyUI()
 	readEvent()
-	// An already-open owner stream must stop before emitting the settings wake.
+
 	snap, err := db.GroupSettings(ctx, groups.Providers{})
 	require.NoError(t, err)
 	for g, choice := range snap.Settings.Groups {
@@ -195,9 +195,13 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 		snap.Settings.Groups[g] = choice
 	}
 	require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
+	var lines []string
 	for scanner.Scan() {
-		require.Empty(t, scanner.Text())
+		if scanner.Text() != "" {
+			lines = append(lines, scanner.Text())
+		}
 	}
+	require.Equal(t, []string{"event: groups", "data: {}"}, lines)
 	require.NoError(t, scanner.Err())
 	require.Equal(t, http.StatusNotFound, request("GET", "/api/events").Code)
 	require.Equal(t, http.StatusNotFound, request("POST", "/api/servers/"+server.ID+"/send-held").Code)

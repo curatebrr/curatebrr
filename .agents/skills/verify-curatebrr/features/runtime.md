@@ -1,6 +1,6 @@
 # Feature groups at runtime
 
-Owners can preview choices without activating them. This journey uses the store in a disposable instance to exercise saved choices before the setup screen ships.
+Owners can pause work without losing pending requests or refreshes.
 
 ## Sub-features
 
@@ -10,7 +10,7 @@ Owners can preview choices without activating them. This journey uses the store 
 
 ## How to get to it (user POV)
 
-Sign in and open Connections. An unchosen installation continues to behave as before. The settings API offers a preview only. In the journey, a fixture saves choices through the same store transaction that setup will use.
+Sign in and open Connections. Use Manage groups to change the active groups. The journey prepares mixed uses through the owner API, then saves combinations through the UI.
 
 ## Driving it with verify.mjs
 
@@ -29,4 +29,4 @@ trap - EXIT
 
 ## Gotchas
 
-The journey builds the existing Go fixture writer once so all three delayed calls can overlap a settings save. It changes only the disposable database and stub routes. The browser keeps the same signed-in session over restart. Check the report and upstream log for one POST each to the movie and scan paths. The separate [upgrade journey](groups.md) checks unchosen behavior through the previous UI.
+The journey builds the existing Go fixture writer once for delayed history. It changes only the disposable database and stub routes. The browser keeps the same signed-in session over restart. Check the report and upstream log for one POST each to the movie and scan paths. The separate [upgrade journey](groups.md) checks preservation of existing connections.

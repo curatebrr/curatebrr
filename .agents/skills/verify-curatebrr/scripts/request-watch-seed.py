@@ -9,9 +9,14 @@ root = Path(__file__).resolve().parents[4]
 instance = json.loads((root / '.evidence/verify/instance.json').read_text())
 assert instance['seeded'] and instance['origin'].startswith('http://127.0.0.1:')
 db = sqlite3.connect(Path(instance['scratch']) / 'curatebrr.db')
+servers = dict(db.execute("""SELECT c.kind,COALESCE(w.server_id,c.id) FROM connections c
+    LEFT JOIN watch_sync w ON w.connection_id=c.id WHERE c.kind IN ('silo','plex')"""))
 mode = sys.argv[1]
 at = '2026-12-04T12:00:00Z'
 if mode in ('seed', 'perf'):
+    db.execute("""INSERT INTO watch_sync(connection_id,server_id,last_status,updated_at)
+        SELECT id,id,'ok',? FROM connections WHERE kind IN ('silo','plex')
+        ON CONFLICT(connection_id) DO UPDATE SET server_id=COALESCE(watch_sync.server_id,excluded.server_id)""", (at,))
     owner = db.execute("SELECT id FROM users WHERE role='owner'").fetchone()[0]
     radarr = db.execute("SELECT id,arr_generation FROM connections WHERE kind='radarr'").fetchone()
     sonarr = db.execute("SELECT id,arr_generation FROM connections WHERE kind='sonarr'").fetchone()
@@ -23,7 +28,7 @@ if mode in ('seed', 'perf'):
     db.execute("UPDATE arr_titles SET external_id='tmdb:157336' WHERE name='Interstellar'")
     db.execute("UPDATE arr_titles SET external_id='tvdb:393189' WHERE name='Andor'")
     for i, name, kind in [(1, 'Soren', 'silo'), (2, 'Alex', 'plex')]:
-        db.execute('INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?)', (i, kind, 'w7-' + kind, str(i), name, at, at))
+        db.execute('INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES(?,?,?,?,?,?,?)', (i, kind, servers[kind], str(i), name, at, at))
     if mode == 'perf':
         for i in range(1, 100):
             movie_record = dict(id=0, tmdbId=900000 + i, title=f'W7 movie {i}', year=2026)
@@ -31,7 +36,7 @@ if mode in ('seed', 'perf'):
             db.execute('INSERT INTO requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)', (f'w7-movie-{i}', owner, *radarr, 900000 + i, 1, '/server/library/Movies', json.dumps(movie_record), 'accepted', '', '', at, at))
             db.execute('INSERT INTO series_requests VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)', (f'w7-series-{i}', owner, *sonarr, 800000 + i, 1, '/server/library/TV Shows', json.dumps(series_record), '[1]', 0, progress, 1, '[]', 'accepted', '', '', at, at))
         db.executemany('INSERT INTO watch_plays(server_kind,server_id,native_id,source,viewer_id,media_type,tmdb_id,tvdb_id,season_number,episode_number,started_at,ended_at,completed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',
-                       (('silo', 'w7-silo', str(i), 'silo', 1, 'movie' if i % 200 < 100 else 'episode', (157336 if i % 200 == 0 else 900000 + i % 200) if i % 200 < 100 else None, (393189 if i % 200 == 100 else 800000 + i % 200 - 100) if i % 200 >= 100 else None, 1, (i // 200) % 2 + 1, at, at, 1) for i in range(100000)))
+                       (('silo', servers['silo'], str(i), 'silo', 1, 'movie' if i % 200 < 100 else 'episode', (157336 if i % 200 == 0 else 900000 + i % 200) if i % 200 < 100 else None, (393189 if i % 200 == 100 else 800000 + i % 200 - 100) if i % 200 >= 100 else None, 1, (i // 200) % 2 + 1, at, at, 1) for i in range(100000)))
 elif mode in ('incomplete', 'partial', 'complete'):
     completed = mode != 'incomplete'
     plays = [('movie', 1, 157336, None, None, None), ('episode-1', 1, None, 393189, 1, 1)]
@@ -43,7 +48,7 @@ elif mode in ('incomplete', 'partial', 'complete'):
         kind = 'silo' if viewer == 1 else 'plex'
         ended = f'2026-12-05T{10+i:02}:00:00.000000000Z'
         db.execute('INSERT INTO watch_plays(server_kind,server_id,native_id,source,viewer_id,media_type,tmdb_id,tvdb_id,season_number,episode_number,started_at,ended_at,completed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(server_kind,server_id,native_id) DO UPDATE SET completed=excluded.completed',
-                   (kind, 'w7-' + kind, native, 'silo' if kind == 'silo' else 'recorder', viewer, 'movie' if tmdb else 'episode', tmdb, tvdb, season, episode, at, ended, completed))
+                   (kind, servers[kind], native, 'silo' if kind == 'silo' else 'recorder', viewer, 'movie' if tmdb else 'episode', tmdb, tvdb, season, episode, at, ended, completed))
 elif mode == 'repair-confirmed':
     for server, connection, folder, title_id, encoded in db.execute('SELECT server_id,connection_id,folder,title_id,record FROM refresh_confirmations WHERE title_id=6').fetchall():
         record = json.loads(encoded)
@@ -92,7 +97,7 @@ elif mode == 'repair-unknown':
 elif mode == 'repair-capped':
     progress = dict(total=2, current=0, downloading=0, episodes=[dict(id=i, season=1, airDateUtc=at) for i in (1, 2)])
     db.execute("UPDATE series_requests SET progress=? WHERE id='w7-series'", (json.dumps(progress),))
-    db.execute('INSERT INTO watch_plays(server_kind,server_id,native_id,source,viewer_id,media_type,tvdb_id,season_number,episode_number,started_at,ended_at,completed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', ('silo', 'w7-silo', 'episode-zero', 'silo', 1, 'episode', 393189, 1, 0, at, '2026-12-05T16:00:00.000000000Z', True))
+    db.execute('INSERT INTO watch_plays(server_kind,server_id,native_id,source,viewer_id,media_type,tvdb_id,season_number,episode_number,started_at,ended_at,completed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)', ('silo', servers['silo'], 'episode-zero', 'silo', 1, 'episode', 393189, 1, 0, at, '2026-12-05T16:00:00.000000000Z', True))
 else:
     raise ValueError(mode)
 db.commit()

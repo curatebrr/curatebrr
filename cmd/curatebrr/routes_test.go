@@ -122,7 +122,7 @@ func TestRouteTableRequiresOwner(t *testing.T) {
 	require.ElementsMatch(t, []string{"GET /auth/status", "POST /auth/setup", "POST /auth/sign-in", "POST /auth/sign-in/{kind}", "POST /auth/sign-in/{kind}/poll", "POST /auth/sign-in/cancel",
 		"GET /auth/profile-providers", "GET /auth/profiles/", "POST /auth/profiles/cancel", "POST /auth/profiles/jellyfin/poll", "POST /auth/profiles/silo/poll", "DELETE /auth/profiles/{id}", "POST /auth/profiles/{kind}"}, bootstrap)
 	require.ElementsMatch(t, []string{"POST /webhooks/arr/{id}"}, webhooks)
-	require.ElementsMatch(t, []string{"GET /api/household/search", "GET /api/household/title", "GET /api/household/discover", "GET /api/household/requests", "POST /api/household/requests", "POST /api/household/sign-out"}, household)
+	require.ElementsMatch(t, []string{"GET /api/household/screens", "GET /api/household/search", "GET /api/household/title", "GET /api/household/discover", "GET /api/household/requests", "POST /api/household/requests", "POST /api/household/sign-out"}, household)
 	require.Subset(t, protected, []string{"GET /api/events", "GET /api/streams", "GET /api/requests/{id}", "GET /api/requests/tags", "POST /api/auth/api-key", "DELETE /api/connections/{id}"})
 	checkDenied(http.MethodGet, "/api/unknown")
 	t.Logf("%d owner routes (401 anonymous, 403 non-owner session and key), %d webhook, public %v", len(protected), len(webhooks), public)

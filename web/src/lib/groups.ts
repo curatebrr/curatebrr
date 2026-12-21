@@ -1,0 +1,175 @@
+import type { QueryClient } from "@tanstack/react-query"
+import { createContext, useContext } from "react"
+import { z } from "zod"
+import { appBase, appPath } from "@/lib/app-path"
+import { applySources } from "@/lib/outside-sources"
+
+const group = z.enum(["requests", "playback", "refreshes"])
+const state = z.enum(["ready", "off", "needsSetup"])
+const uses = z.object({
+  requests: z.boolean(),
+  playback: z.boolean(),
+  refreshes: z.boolean(),
+  recentlyAdded: z.boolean(),
+  paused: z.boolean(),
+})
+const flags = z.record(z.string(), z.boolean())
+export const groupSchema = z.object({
+  version: z.string(),
+  setupPending: z.boolean(),
+  kinds: z.record(z.string(), z.string()),
+  settings: z.object({
+    groups: z.record(group, z.object({ enabled: z.boolean(), options: flags })),
+    connections: z.record(z.string(), uses),
+    sources: flags,
+  }),
+  resolved: z.object({
+    groups: z.record(group, z.object({ state, options: z.record(z.string(), state), connections: flags })),
+    sources: z.record(z.string(), state),
+    recentlyAdded: flags,
+    videoDiscovery: z.boolean(),
+    albumDiscovery: z.boolean(),
+    albumConfirmation: z.boolean(),
+  }),
+})
+export type Group = z.infer<typeof group>
+export type GroupResponse = z.infer<typeof groupSchema>
+export type Settings = GroupResponse["settings"]
+export type Uses = z.infer<typeof uses>
+export const GroupContext = createContext<GroupResponse | undefined>(undefined)
+export function useGroups() {
+  return useContext(GroupContext)
+}
+export function useFeatures() {
+  return features(useGroups())
+}
+
+export function features(data?: GroupResponse) {
+  const resolved = data?.resolved
+  const ready = (g: Group) => !resolved || resolved.groups[g].state === "ready"
+  const option = (g: Group, name: string) => !resolved || resolved.groups[g].options[name] === "ready"
+  const allows = (g: Group, id: string) => ready(g) && (!resolved || !!resolved.groups[g].connections[id])
+  const requests = ready("requests"),
+    playback = ready("playback"),
+    refreshes = ready("refreshes")
+  const has = (kind: string) =>
+    !data || Object.entries(data.kinds).some(([id, k]) => k === kind && allows("requests", id))
+  const movie = has("radarr"),
+    tv = has("sonarr"),
+    artist = has("lidarr")
+  const recording = option("playback", "recording")
+  const discover = option("requests", "discover")
+  const recentlyAdded = !resolved || Object.keys(resolved.recentlyAdded).length > 0
+  const confirmation = option("refreshes", "confirmation"),
+    comparison = option("refreshes", "comparison")
+  const availability = option("requests", "availability")
+  const shared = requests || playback || refreshes || recentlyAdded
+  const home = recentlyAdded || discover || playback
+  const multiple = [requests, playback, refreshes].filter(Boolean).length > 1
+  const landing =
+    multiple && home
+      ? "/"
+      : requests
+        ? discover
+          ? "/discover"
+          : "/search"
+        : playback
+          ? "/watching"
+          : refreshes
+            ? "/activity"
+            : recentlyAdded
+              ? "/"
+              : "/connections"
+  return {
+    anchor: option("refreshes", "anchor"),
+    discord: option("refreshes", "discord"),
+    requests,
+    playback,
+    refreshes,
+    shared,
+    home,
+    landing,
+    allows,
+    movie,
+    tv,
+    artist,
+    recording,
+    discover,
+    availability,
+    recentlyAdded,
+    servers: playback || refreshes || availability || recentlyAdded,
+    mismatches: confirmation || comparison,
+    confirmation,
+    comparison,
+    tautulli: option("playback", "tautulli"),
+    retries: option("refreshes", "retries"),
+    reportOnly: !!resolved && option("refreshes", "reportOnly"),
+    household: option("requests", "household"),
+    tags: option("requests", "tags"),
+    rules: option("requests", "rules"),
+    videoDiscovery: resolved?.videoDiscovery ?? true,
+    albumDiscovery: resolved?.albumDiscovery ?? true,
+    albumConfirmation: resolved?.albumConfirmation ?? true,
+    tmdb: !resolved || resolved.sources.tmdbApi === "ready",
+  }
+}
+
+export const groupKey = ["groups"] as const
+const channelName = `curatebrr-groups-${appBase}`
+export function watchGroups(update: () => void) {
+  const channel = window.BroadcastChannel && new BroadcastChannel(channelName)
+  if (channel) channel.onmessage = update
+  const visible = () => {
+    if (!document.hidden) update()
+  }
+  document.addEventListener("visibilitychange", visible)
+  return () => {
+    channel?.close()
+    document.removeEventListener("visibilitychange", visible)
+  }
+}
+function notify() {
+  if (!window.BroadcastChannel) return
+  const channel = new BroadcastChannel(channelName)
+  channel.postMessage("changed")
+  channel.close()
+}
+
+// A settings read can overlap the response to a save or an event from a different tab.
+// A late response must never restore permissions or repopulate a disabled screen.
+let sequence = 0
+export async function readGroups(client: QueryClient, body?: string): Promise<void> {
+  const started = ++sequence
+  const response = await fetch(appPath("/api/groups"), {
+    cache: "no-store",
+    ...(body ? { method: "PUT", headers: { "Content-Type": "application/json" }, body } : {}),
+  })
+  if (response.status === 409) throw new Error("Settings changed elsewhere. Reopen settings before saving.")
+  if (!response.ok) throw new Error("Could not load group settings.")
+  const data = groupSchema.parse(await response.json())
+  if (started !== sequence) {
+    if (body) await readGroups(client)
+    return
+  }
+  applySources(response.headers.get("Curatebrr-Sources") ?? "")
+  installGroups(client, data)
+}
+
+export function installGroups(client: QueryClient, data: GroupResponse) {
+  const old = client.getQueryData<GroupResponse>(groupKey)
+  if (old?.version === data.version) return
+  if (old)
+    client.removeQueries({
+      predicate: q => q.queryKey[0] !== "auth" && q.queryKey[0] !== "groups" && q.queryKey[1] !== "connections",
+    })
+  client.setQueryData(groupKey, data)
+}
+
+export async function refreshGroups(client: QueryClient) {
+  await readGroups(client)
+  notify()
+}
+export async function saveGroups(settings: Settings, version: string, client: QueryClient) {
+  await readGroups(client, JSON.stringify({ settings, version }))
+  notify()
+}

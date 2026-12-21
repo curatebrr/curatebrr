@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useOutsideSources } from "@/lib/outside-sources"
 import "./title-page.css"
 import { Poster } from "@/components/poster"
@@ -19,6 +20,15 @@ import { useSessionGuard } from "@/lib/ui-hooks"
 
 export function TitleBack() {
   const router = useRouter()
+  const { landing } = useFeatures()
+  const destinations: Record<string, string> = {
+    "/": "Home",
+    "/discover": "Discover",
+    "/search": "Search",
+    "/watching": "Playing",
+    "/activity": "Activity",
+    "/connections": "Connections",
+  }
   return (
     <div className="title-back">
       {useCanGoBack() ? (
@@ -27,9 +37,9 @@ export function TitleBack() {
           Back
         </button>
       ) : (
-        <Link className="btn ghost" to="/">
+        <Link className="btn ghost" to={landing}>
           <ChevronLeft className="icon" />
-          Home
+          {destinations[landing]}
         </Link>
       )}
     </div>
@@ -48,6 +58,7 @@ export function SeriesPage() {
   return <TitlePage kind="tv" />
 }
 function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
+  const features = useFeatures()
   const params = useParams({ strict: false })
   const search = useSearch({ strict: false })
   const router = useRouter()
@@ -57,7 +68,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   const source = kind === "movie" ? "TMDB" : "TVDB"
   const [failedBackdrop, setFailedBackdrop] = useState<string>()
   const [requestOpen, setRequestOpen] = useState(false)
-  const { registry, connection, lookup, title, saved, records, list } = useRequestTitle(
+  const { refresh, statusSource, registry, connection, lookup, title, saved, records, list } = useRequestTitle(
     kind,
     id,
     search.connectionId,
@@ -72,17 +83,25 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
       ? episodeSeasons.reduce((sum, s) => sum + (s.statistics?.totalEpisodeCount ?? 0), 0)
       : undefined
   const { allows, image } = useOutsideSources()
-  const details = useQuery({ ...tmdbDetails(kind, id), enabled: id > 0 && allows("tmdbApi") })
+  const tmdb = features.tmdb && allows("tmdbApi")
+  const details = useQuery({ ...tmdbDetails(kind, id), enabled: id > 0 && tmdb })
   const data = title && titleData(title)
-  const status = useQuery(titleStatus(connection?.id ?? "", kind, id, data?.titleSlug))
+  const status = useQuery(
+    titleStatus(statusSource?.id ?? "", kind, id, statusSource === connection ? data?.titleSlug : undefined)
+  )
   const arrReason =
     lookup.error?.message || (lookup.isSuccess && !title ? `No matching title returned by ${arr}.` : undefined)
   useSessionGuard(details.error || status.error)
-  const info = allows("tmdbApi") && details.data?.status === "available" ? details.data : undefined
+  const info = tmdb && details.data?.status === "available" ? details.data : undefined
   const managed = !!data && data.id > 0
   const arrHref = managed && connection ? arrTitleHref(connection.url, kind, data.titleSlug) : undefined
-  const knownName = info?.title || data?.title || record?.title || listed?.title
-  const loading = registry.isLoading || lookup.isLoading || details.isLoading || (!knownName && list.isLoading)
+  const knownName = info?.title || status.data?.title || data?.title || record?.title || listed?.title
+  const loading =
+    registry.isLoading ||
+    (!connection && status.isLoading) ||
+    lookup.isLoading ||
+    details.isLoading ||
+    (!knownName && list.isLoading)
   const name = knownName || (loading ? "Loading title…" : `${kind === "movie" ? "Movie" : "TV"} · ${source} ${id}`)
   useEffect(() => {
     document.title = `${name} · curatebrr`
@@ -142,7 +161,8 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   ].filter(provider => provider.visible)
   const overview = info?.overview || data?.overview
   const posterUrl = [info?.posterUrl, data?.posterUrl, record?.posterUrl, listed?.posterUrl].map(image).find(Boolean)
-  const backdrop = info?.backdropUrl !== failedBackdrop ? image(info?.backdropUrl) : undefined
+  const url = image(info?.backdropUrl)
+  const backdrop = url !== failedBackdrop ? url : undefined
   return (
     <article
       className={`catalog-workspace title-page title-record${backdrop ? " has-hero" : ""}`}
@@ -192,7 +212,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
               <span>In {connection.name}</span>
             </span>
           )}
-          {connection ? (
+          {connection && (
             <button
               type="button"
               className={record || managed ? "btn" : "btn primary"}
@@ -201,12 +221,6 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
             >
               {record || managed ? "Request options" : "Request"}
             </button>
-          ) : (
-            registry.data && (
-              <p className="small muted">
-                Connect {arr} in <Link to="/connections">Connections</Link> to request this title.
-              </p>
-            )
           )}
           {list.isLoading && (
             <span className="request-jump muted" role="status">
@@ -236,8 +250,12 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
           )}
           {status.data && (
             <RequestServices
-              record={{ ...status.data, kind, arrUrl: status.data.arrUrl || arrHref }}
-              arrReason={arrReason}
+              record={{
+                ...status.data,
+                kind,
+                arrUrl: status.data.arrUrl || (statusSource === connection ? arrHref : undefined),
+              }}
+              arrReason={statusSource === connection ? arrReason : undefined}
             />
           )}
         </div>
@@ -245,9 +263,9 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
           {info?.tagline && <p className="title-tagline">{info.tagline}</p>}
           {overview && <p className="overview">{overview}</p>}
           {info?.collection && <p className="small muted">Part of {info.collection.name}</p>}
-          <QueryStatus pending={registry.isPending} error={registry.error} retry={registry.refetch} />
+          <QueryStatus pending={registry.isLoading} error={registry.error} retry={registry.refetch} />
           <QueryStatus pending={false} error={status.error} retry={status.refetch} />
-          {allows("tmdbApi") && details.data?.status === "unavailable" && (
+          {tmdb && details.data?.status === "unavailable" && (
             <p className="small muted">
               {details.data.reason.includes("application credential")
                 ? "TMDB details unavailable"
@@ -270,14 +288,14 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
               />
             )}
             <div className="title-evidence">
-              <RefreshBlock title={ref} />
-              <Watched title={ref} total={kind === "tv" ? episodeTotal : undefined} />
-              <EventLogBlock title={ref} />
+              {refresh && <RefreshBlock title={ref} />}
+              {features.recording && <Watched title={ref} total={kind === "tv" ? episodeTotal : undefined} />}
+              {refresh && <EventLogBlock title={ref} />}
             </div>
           </div>
         </div>
       </div>
-      {requestOpen && (
+      {requestOpen && connection && (
         <RequestDialog
           kind={kind}
           id={id}

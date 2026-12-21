@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { useState } from "react"
@@ -15,10 +16,12 @@ export function RequestDialog({
   onClose,
   onConnectionChange,
 }: TitleTarget & { onClose: () => void; onConnectionChange?: (connectionId: string) => void }) {
+  const features = useFeatures()
   const [sourceId, setSourceId] = useState(connectionId)
   const [pending, setPending] = useState(false)
   const { registry, arrs, connection, lookup, title, records } = useRequestTitle(kind, id, sourceId)
   const client = useQueryClient()
+  if (!features[kind]) return null
   const arr = kind === "movie" ? "Radarr" : "Sonarr"
   const source = kind === "movie" ? "TMDB" : "TVDB"
   return (

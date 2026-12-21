@@ -18,7 +18,7 @@ Media servers shows each Plex or Silo connection's selected library totals, heal
 
 For `ms-libraries`, start a fresh seeded instance. Run `node $V fixture libraries`, then `node $V drive libraries`. Check the two Libraries cards at 390px and 1440px. Silo reports movies, shows and episodes. Seasons stay Unknown. Plex fails first. Pressing Enter on Retry restores Anime and Music. Reloading adds no upstream count reads. Clearing the Plex selection leaves its card empty and Silo unchanged.
 
-With `start --empty`, run `drive portable-storage` to see **Not configured** with no anchor path on a healthy server. The seeded instance also skips storage checks by default. Use `start --anchor` for a configured marker. On that instance, check **Present**, remove only the scratch marker named in the server card, reload for **Missing** and disabled sending, then restore the marker and reload for **Present**.
+With `start --empty`, run `drive portable-storage` to check that a healthy Playback-only server shows no disabled anchor or refresh controls. The seeded instance also skips storage checks by default. Use `start --anchor` for a configured marker. On that instance, check **Present**, remove only the scratch marker named in the server card, reload for **Missing** and disabled sending, then restore the marker and reload for **Present**.
 
 For held refreshes, use a separate instance.
 

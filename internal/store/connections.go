@@ -12,6 +12,8 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrConnectionNotFound indicates that the requested connection no longer exists.
@@ -21,6 +23,8 @@ var ErrConnectionNotFound = errors.New("connection not found")
 // JSON serialization removes its credential components. Dedicated credentials
 // are deliberately absent from this type.
 type Connection struct {
+	Uses         *groups.Uses `json:"-"`
+	GroupVersion *string      `json:"-"`
 	// WebhookRevision fences credential edits prepared from an earlier snapshot.
 	WebhookRevision       [sha256.Size]byte   `json:"-"`
 	Revision              string              `json:"-"`
@@ -166,12 +170,28 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 		return Connection{}, err
 	}
 	defer rollbackConnection(tx, &err)
+	old, err := s.groupSettings(ctx, tx, s.providers)
+	if err != nil {
+		return Connection{}, err
+	}
+	if c.GroupVersion != nil && old.Version != *c.GroupVersion {
+		return Connection{}, ErrGroupsChanged
+	}
+	uses := old.Settings.Connections[c.ID]
+	if c.Uses != nil {
+		uses = *c.Uses
+	} else if old.Connections[c.ID].Kind != c.Kind {
+		uses = groups.Uses{}
+	}
+	if !uses.ValidFor(c.Kind) {
+		return Connection{}, errors.New("invalid connection use")
+	}
 	var previousLibraries []Library
 	if mode == createConnection {
 		c.Revision = rand.Text()
 		c.CredentialRevision = rand.Text()
-		_, err = tx.ExecContext(ctx, `INSERT INTO connections (id, kind, name, url, profile_id, mapping_from, mapping_to, credential, webhook_auth, revision, credential_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			c.ID, c.Kind, c.Name, address, c.ProfileID, c.Mapping.From, c.Mapping.To, encrypted, webhook, c.Revision, c.CredentialRevision)
+		_, err = tx.ExecContext(ctx, `INSERT INTO connections (id, kind, name, url, profile_id, mapping_from, mapping_to, credential, webhook_auth, revision, credential_revision, use_requests, use_playback, use_refreshes, use_recently_added, paused) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			c.ID, c.Kind, c.Name, address, c.ProfileID, c.Mapping.From, c.Mapping.To, encrypted, webhook, c.Revision, c.CredentialRevision, uses.Requests, uses.Playback, uses.Refreshes, uses.RecentlyAdded, uses.Paused)
 	} else {
 		var previousKind, previousProfile, previousRevision, previousCredentialRevision string
 		var previousAddress, previousWebhook []byte
@@ -223,8 +243,8 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 			return Connection{}, err
 		}
 		var result sql.Result
-		result, err = tx.ExecContext(ctx, `UPDATE connections SET kind = ?, name = ?, url = ?, profile_id = ?, mapping_from = ?, mapping_to = ?, credential = COALESCE(?, credential), webhook_auth = COALESCE(?, webhook_auth), revision = ?, credential_revision = ? WHERE id = ?`,
-			c.Kind, c.Name, address, c.ProfileID, c.Mapping.From, c.Mapping.To, encrypted, webhook, c.Revision, c.CredentialRevision, c.ID)
+		result, err = tx.ExecContext(ctx, `UPDATE connections SET kind = ?, name = ?, url = ?, profile_id = ?, mapping_from = ?, mapping_to = ?, credential = COALESCE(?, credential), webhook_auth = COALESCE(?, webhook_auth), revision = ?, credential_revision = ?, use_requests=?,use_playback=?,use_refreshes=?,use_recently_added=?,paused=? WHERE id = ?`,
+			c.Kind, c.Name, address, c.ProfileID, c.Mapping.From, c.Mapping.To, encrypted, webhook, c.Revision, c.CredentialRevision, uses.Requests, uses.Playback, uses.Refreshes, uses.RecentlyAdded, uses.Paused, c.ID)
 		if err == nil {
 			err = requireConnection(result)
 		}
@@ -299,12 +319,7 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 	if _, err = tx.ExecContext(ctx, `DELETE FROM library_files WHERE server_id = ? AND library_id IN (SELECT id FROM connection_libraries WHERE connection_id = ? AND selected = FALSE)`, c.ID, c.ID); err != nil {
 		return Connection{}, err
 	}
-	if mode == createConnection {
-		if _, err := tx.ExecContext(ctx, `UPDATE connections SET use_requests=FALSE,use_refreshes=FALSE,use_playback=FALSE,use_recently_added=FALSE WHERE id=? AND EXISTS(SELECT 1 FROM feature_groups)`, c.ID); err != nil {
-			return Connection{}, err
-		}
-	}
-	if err := s.savePauses(ctx, tx); err != nil {
+	if err := s.saveConnectionGroups(ctx, tx, old); err != nil {
 		return Connection{}, err
 	}
 	saved, _, err := s.readConnectionTx(ctx, tx, c.ID, false)
@@ -571,6 +586,10 @@ func (s *Store) DeleteConnection(ctx context.Context, id string) (err error) {
 		return err
 	}
 	defer rollbackConnection(tx, &err)
+	old, err := s.groupSettings(ctx, tx, s.providers)
+	if err != nil {
+		return err
+	}
 	if err := s.supersedeDispatchedApprovals(ctx, tx, id); err != nil {
 		return err
 	}
@@ -581,7 +600,7 @@ func (s *Store) DeleteConnection(ctx context.Context, id string) (err error) {
 	if err := requireConnection(result); err != nil {
 		return err
 	}
-	if err := s.savePauses(ctx, tx); err != nil {
+	if err := s.saveConnectionGroups(ctx, tx, old); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {
