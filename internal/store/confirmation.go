@@ -47,6 +47,7 @@ const (
 // Terminal states remain readable, but never enter passes again. New activity
 // replaces the observation only after its own targeted refresh is dispatched.
 type RefreshConfirmation struct {
+	Redelivery         bool         `json:"-"`
 	CoveredBeforePause bool         `json:"-"`
 	PausedFiles        []ArrFile    `json:"-"`
 	Recheck            bool         `json:"-"`
@@ -196,21 +197,34 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		return nil, ErrRefreshChanged
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
-	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE)
+	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE), f.record
 	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
 	 JOIN connections c ON c.id = t.connection_id
      LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id
-     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, folder)
+     LEFT JOIN refresh_held h ON h.server_id=? AND h.folder=t.folder
+     LEFT JOIN refresh_confirmations f ON f.server_id=h.server_id AND f.server_revision=?
+       AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
+       AND f.target_revision=t.revision AND f.state IN ('retry','pending')
+     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, server.ID, server.Revision, folder)
 	if err != nil {
 		return nil, err
 	}
 	var records []RefreshConfirmation
 	for rows.Next() {
 		r := RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, Folder: folder, State: ConfirmationPending}
-		var paused sql.NullString
+		var paused, held sql.NullString
 		var absent, files string
-		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause); err != nil {
+		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause, &held); err != nil {
 			return nil, errors.Join(err, rows.Close())
+		}
+		if held.Valid {
+			// A receipt covers the original send, not a confirmation retry or
+			// an owner's new attempt. Only manual pending rows retain FinishedAt.
+			var previous RefreshConfirmation
+			if err := json.Unmarshal([]byte(held.String), &previous); err != nil {
+				return nil, errors.Join(err, rows.Close())
+			}
+			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
 		}
 		if paused.Valid {
 			r.Recheck = true

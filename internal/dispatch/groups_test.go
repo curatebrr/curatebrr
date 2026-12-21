@@ -381,3 +381,110 @@ func TestPauseAndRequeueDuringAcceptedDispatch(t *testing.T) {
 	require.NoError(t, service.Dispatch(ctx, f.now.Add(time.Hour)))
 	require.Equal(t, int32(1), sent.Load())
 }
+
+func TestPauseKeepsSeparateConfirmationRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name                           string
+		pauseInitial, replaced, manual bool
+	}{
+		{name: "initial send after resume", pauseInitial: true},
+		{name: "retry held before pause"},
+		{name: "replacement supersedes held retry", replaced: true},
+		{name: "owner retries a mismatch", pauseInitial: true, manual: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAcceptanceFixture(t, "silo", time.Hour)
+			remote := &retryRecoveryTransport{}
+			size := "123"
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				if r.URL.Host == "arr.invalid" {
+					return recoveryResponse(http.StatusOK, `{"id":7,"title":"Test","tmdbId":7,"path":"/arr/Movies/Old {tmdb-7}","hasFile":true,"movieFile":{"path":"/arr/Movies/Old {tmdb-7}/movie.mkv","size":`+size+`}}`), nil
+				}
+				return remote.RoundTrip(r)
+			})
+			f.service = newRecoveryService(f, f.db, transport)
+			save := func(paused, retries bool) {
+				snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+				require.NoError(t, err)
+				for id, c := range snap.Connections {
+					if c.Kind == "silo" {
+						snap.Settings.Connections[id] = groups.Uses{Refreshes: true, Paused: paused}
+					}
+				}
+				snap.Settings.Groups[groups.Refreshes].Options[groups.Confirmation] = true
+				snap.Settings.Groups[groups.Refreshes].Options[groups.Retries] = retries
+				require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+			}
+			save(false, true)
+			f.save(t, 1, "downloadFolderImported", f.title(), map[string]any{"data": map[string]string{"importedPath": f.title().Files[0].Path}})
+			if tc.pauseInitial {
+				f.now = f.now.Add(30 * time.Second)
+				save(true, true)
+				f.now = f.now.Add(time.Minute)
+				save(false, true)
+			}
+			f.dispatch(t)
+			first := f.now
+			f.now = first.Add(time.Hour)
+			if tc.manual {
+				save(false, false)
+				require.NoError(t, f.service.Pass(ctx, f.now))
+				row := f.records(t)[0]
+				require.Equal(t, store.ConfirmationMismatch, row.State)
+				save(false, true)
+				remote.fail = true
+				require.Error(t, f.service.RefreshNow(ctx, row.ServerID, store.UIRefreshTitleID(row)))
+				remote.fail = false
+				save(false, false)
+				f.dispatch(t)
+				require.Equal(t, 1, remote.accepted)
+				save(false, true)
+				f.dispatch(t)
+				require.Equal(t, 2, remote.accepted)
+				require.Equal(t, f.now, f.records(t)[0].FirstSentAt)
+				return
+			}
+			remote.fail = true
+			require.Error(t, f.service.Pass(ctx, f.now))
+			require.Equal(t, int64(2), remote.posts.Load())
+			if !tc.pauseInitial {
+				save(true, true)
+			}
+			require.NoError(t, f.db.Close())
+			var err error
+			f.db, err = store.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+			require.NoError(t, err)
+			f.service = newRecoveryService(f, f.db, transport)
+			remote.fail = false
+			f.now = first.Add(2 * time.Hour)
+			save(false, false)
+			f.dispatch(t)
+			require.NoError(t, f.service.Pass(ctx, f.now))
+			require.Equal(t, int64(2), remote.posts.Load())
+			require.Equal(t, store.ConfirmationRetry, f.records(t)[0].State)
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Len(t, held, 1)
+			require.True(t, held[0].Retry)
+			if tc.replaced {
+				size = "456"
+			}
+			save(false, true)
+			f.dispatch(t)
+			recovered := f.now
+			f.dispatch(t)
+			held, err = f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+			if tc.replaced {
+				require.Equal(t, int64(2), remote.posts.Load())
+				return
+			}
+			require.Equal(t, int64(3), remote.posts.Load())
+			require.Equal(t, 2, remote.accepted)
+			require.Equal(t, recovered, f.records(t)[0].RetryAt)
+			require.Equal(t, first, f.records(t)[0].FirstSentAt)
+		})
+	}
+}

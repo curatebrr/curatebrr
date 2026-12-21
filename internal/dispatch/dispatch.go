@@ -587,7 +587,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	}
 	if rt.Chosen {
 		for _, row := range targets {
-			if !rt.Allows(groups.Refreshes, row.ConnectionID) {
+			if !rt.Allows(groups.Refreshes, row.ConnectionID) || (row.Redelivery && !rt.Option(groups.Refreshes, groups.Retries)) {
 				return nil, nil
 			}
 		}

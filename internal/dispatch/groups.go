@@ -27,7 +27,7 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 	}
 	valid := targets[:0]
 	for _, row := range targets {
-		if row.CoveredBeforePause || !rt.Allows(groups.Refreshes, row.ConnectionID) {
+		if (row.CoveredBeforePause && !row.Redelivery) || !rt.Allows(groups.Refreshes, row.ConnectionID) {
 			continue
 		}
 		if row.Recheck {
