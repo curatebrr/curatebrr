@@ -878,7 +878,7 @@ func (s *Service) respondMusic(w http.ResponseWriter, r *http.Request, status in
 	if libraryErr != nil {
 		library.Status, library.CompletenessKnown, library.Problem = musicUnknown, false, libraryErr.Error()
 	}
-	view, err := musicRead(record, s.sources(r.Context()))
+	view, err := musicRead(record, s.responseSources(r.Context(), w, false))
 	if err != nil {
 		fail(w, 500, errors.New("saved music metadata unavailable"))
 		return

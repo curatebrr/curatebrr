@@ -162,7 +162,7 @@ func TestRecentlyAdded(t *testing.T) {
 		})
 	}
 	t.Run("poster failure preserves additions", func(t *testing.T) {
-		handler, err := api.NewRouter(auth.New(db, false), nil, api.WithRecentlyAdded(watch.New(db, zerolog.Nop(), nil), artists, unavailablePosters{}, zerolog.Nop()))
+		handler, err := api.NewRouter(auth.New(db, false), nil, api.WithRecentlyAdded(watch.New(db, zerolog.Nop(), nil), artists, unavailablePosters{db}, zerolog.Nop()))
 		require.NoError(t, err)
 		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/recently-added?mediaType=movie", nil)
 		req.Header.Set("X-API-Key", "test")

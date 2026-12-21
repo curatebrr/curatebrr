@@ -143,13 +143,13 @@ func musicRead(record store.MusicRequest, access groups.SourceAccess) (musicReco
 	artist.PosterURL = access.Poster(artist.PosterURL)
 	album.filterArt(access)
 	var err error
-	if string(record.Artist) != "null" {
+	if artist.ForeignArtistID != "" || !access.Legacy && string(record.Artist) != "null" {
 		record.Artist, err = json.Marshal(artist)
 	}
 	if err != nil {
 		return musicRecord{}, err
 	}
-	if string(record.Album) != "null" {
+	if album.ForeignAlbumID != "" || !access.Legacy && string(record.Album) != "null" {
 		record.Album, err = json.Marshal(album)
 	}
 	if err != nil {
