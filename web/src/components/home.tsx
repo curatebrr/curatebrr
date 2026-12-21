@@ -77,7 +77,8 @@ function StreamTile({ stream, now }: { stream: Stream; now: number }) {
   const title = titleParts(stream)
   const [failedUrl, setFailedUrl] = useState<string>()
   const { image } = useOutsideSources()
-  const poster = stream.posterUrl !== failedUrl ? image(stream.posterUrl) : undefined
+  const url = image(stream.posterUrl)
+  const poster = url !== failedUrl ? url : undefined
   return (
     <article className="home-tile" aria-label={`${title.name}, ${stream.viewerName}`}>
       <div className={`home-stage art-${artTone(title.name)}${poster ? " has-art" : ""}`}>

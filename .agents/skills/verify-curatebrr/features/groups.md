@@ -5,6 +5,7 @@ Owners choose groups after setup and revise them in Connections.
 ## Sub-features
 
 - `activation` covers first launch, restart, connection uses, cross-tab settings, disabled bookmarks and eight combinations at four widths.
+- `uses` checks individual connection uses, Pause over restart, setup prompts after re-enabling, music history with Requests off, live streams and Recently added without recording. On a seeded `start --tmdb`, run `doctor`, `fixture watching` and `drive uses`.
 - `groups-upgrade` opens the previous binary's database with setup closed, preserving the same connections.
 - `groups-preview` checks all eight combinations against the local connections. Reloading the settings shows no saved changes.
 - `groups-home` checks only the enabled landing reads at 1440 and 390 pixels for no connections, Radarr, Silo and both.

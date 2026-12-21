@@ -199,3 +199,17 @@ test("paused sources stay editable and testable without loading request defaults
   expect(writes).toEqual([expect.objectContaining({ uses: { ...noUses, requests: true }, groupVersion: "first" })])
   expect(calls.filter(path => path.startsWith("/api/watch") || path.startsWith("/api/requests"))).toEqual([])
 })
+
+test("an off selection is not evidence of missing configuration", () => {
+  const data = fixture()
+  data.resolved.sources = { tmdbApi: "off", fanart: "needsSetup" }
+  data.settings.sources.fanart = true
+  show(data, <ManageGroups />)
+  click("Manage groups")
+  fireEvent.click(checkbox("Requests"))
+  fireEvent.click(checkbox("TMDB API"))
+  expect(screen.queryByText(/Choose Requests on a Radarr/)).toBeNull()
+  expect(screen.getAllByText("Requires a configured API key.")).toHaveLength(1)
+  expect(checkbox("Fanart.tv").getAttribute("aria-describedby")).toBeTruthy()
+  expect(checkbox("TMDB API").getAttribute("aria-describedby")).toBeNull()
+})

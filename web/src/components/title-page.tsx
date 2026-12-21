@@ -161,7 +161,8 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   ].filter(provider => provider.visible)
   const overview = info?.overview || data?.overview
   const posterUrl = [info?.posterUrl, data?.posterUrl, record?.posterUrl, listed?.posterUrl].map(image).find(Boolean)
-  const backdrop = info?.backdropUrl !== failedBackdrop ? image(info?.backdropUrl) : undefined
+  const url = image(info?.backdropUrl)
+  const backdrop = url !== failedBackdrop ? url : undefined
   return (
     <article
       className={`catalog-workspace title-page title-record${backdrop ? " has-hero" : ""}`}

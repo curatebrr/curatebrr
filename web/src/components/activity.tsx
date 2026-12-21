@@ -358,8 +358,8 @@ export function ActivityScreen() {
             {paging}
             {!query.isPlaceholderData && items.length === 0 && <p className="empty">No events match these filters.</p>}
             <div className="cardfoot">
-              Several events can share one confirmation. Local times · Consecutive imports and upgrades can share a row
-              within a minute. Expand for individual logs.
+              {f.confirmation && "Several events can share one confirmation. "}Local times · Consecutive imports and
+              upgrades can share a row within a minute. Expand for individual logs.
             </div>
           </section>
         </>

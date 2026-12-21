@@ -383,7 +383,7 @@ func rowState(data snapshot, source store.Connection, event store.ArrEvent, serv
 	if source.Kind == "lidarr" {
 		for _, receipt := range data.receipts {
 			if receipt.ServerID == server.ID && receipt.Folder == folder && !receipt.SentAt.Before(event.Date) {
-				return "Sent", "Refresh only. Music confirmation is deferred."
+				return "Sent", "Targeted album refresh sent."
 			}
 		}
 		return "", ""

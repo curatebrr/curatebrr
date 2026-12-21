@@ -153,7 +153,7 @@ test("a renamed Lidarr source still opens its refresh receipt without implying a
               server: "Plex Music",
               state: "Sent",
               occurredAt: "2026-11-05T10:20:00Z",
-              note: "Refresh only. Music confirmation is deferred.",
+              note: "Targeted album refresh sent.",
             },
           ],
           arrs: ["Music imports"],

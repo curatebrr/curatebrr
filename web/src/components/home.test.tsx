@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
+import { applySources } from "@/lib/outside-sources"
 import { createAppRouter } from "@/router"
 
 afterEach(() => {
@@ -856,4 +857,17 @@ test("shelf links are ready before their artwork enters view and images keep the
   act(() => notify([{ isIntersecting: true }]))
   expect(card.querySelector(".poster-image")?.getAttribute("src")).toBe(posterUrl)
   expect(disconnect).toHaveBeenCalled()
+})
+
+test("a missing stream image falls back after source permissions decorate the URL", async () => {
+  const posterUrl = "/api/music-art/track/unknown?artist=Radiohead"
+  serve({ streams: () => ({ items: [{ ...plexStream, posterUrl }], servers, count: 1 }) })
+  const now = await row(/^Now playing/)
+  const tile = await now.findByRole("article", { name: /^Weird Fishes/ })
+  act(() => applySources("library,fanart"))
+  const poster = tile.querySelector(".home-stage-poster") as HTMLImageElement
+  expect(poster.src).toContain("&sources=library%2Cfanart")
+  fireEvent.error(poster)
+  expect(tile.querySelector(".home-stage img")).toBeNull()
+  expect(tile.querySelector("span.watch-art")).toBeTruthy()
 })

@@ -164,7 +164,7 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
           })
         }}
         hint={
-          !common || (values[item.key] && snapshot.resolved.groups[group].options[item.key] !== "ready")
+          !common || (values[item.key] && snapshot.resolved.groups[group].options[item.key] === "needsSetup")
             ? item.hint
             : undefined
         }
@@ -239,7 +239,9 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
         {active.map(group => (
           <section className="group-section" key={group}>
             <h3>{names[group]}</h3>
-            {snapshot.resolved.groups[group].state !== "ready" && <p className="small muted">{setupHints[group]}</p>}
+            {snapshot.resolved.groups[group].state === "needsSetup" && (
+              <p className="small muted">{setupHints[group]}</p>
+            )}
             <div className="group-grid">
               {options[group].map(item => option(group, item))}
               {shared.map(item => option(group, item, true))}
@@ -276,7 +278,7 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
                 hint={
                   draft.sources[key] &&
                   (key === "tmdbApi" || key === "fanart") &&
-                  snapshot.resolved.sources[key] !== "ready"
+                  snapshot.resolved.sources[key] === "needsSetup"
                     ? "Requires a configured API key."
                     : undefined
                 }
