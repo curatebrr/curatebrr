@@ -11,7 +11,7 @@ Search and title links work without remote artwork. Discover can show upcoming a
 
 ## How to get to it (user POV)
 
-Sign in as owner, open Discover, then search for Sample. Open Sinners and go back. The isolated fixture saves each selection between visits while the chooser is still under development.
+Sign in as owner, open Discover, then search for Sample. Open Sinners and go back. In a second tab, open Connections and use Manage groups to change the outside sources.
 
 ## Driving it with verify.mjs
 
@@ -34,4 +34,4 @@ node "$V" drive sources
 
 Use a fresh seeded instance. The loopback proxy records attempted connections and serves fixture data. Browser routes intercept outside images. Read `sources.json` beside the journey directory and inspect all captures. Expect empty outside logs with every switch off. For each music image, two reads should fetch it once, then return 404 after opt-out without another upstream request.
 
-The direct-link check uses a fresh browser context. Until the chooser activates navigation, the shell may still show a Watched error for disabled Playback. The journey records those gated 404 responses separately from outside traffic.
+The direct-link check uses a fresh browser context. Require zero streams or watch attempts, including while title status is delayed. Check for disabled controls and unexpected upstream calls.

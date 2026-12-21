@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useQuery } from "@tanstack/react-query"
 import { AppLogo } from "@/components/app-logo"
 import type { TitleRef } from "@/components/title-link"
@@ -199,6 +200,7 @@ export function WatchedView({
   failed?: string
   onRetry?: () => void
 }) {
+  const { tautulli } = useFeatures()
   return (
     <section className="detail-section watched" aria-labelledby="watched-heading">
       <h2 id="watched-heading">{title.kind === "artist" ? "Played" : "Watched"}</h2>
@@ -241,7 +243,7 @@ export function WatchedView({
                 <>
                   <p>No plays yet.</p>
                   <p className="small muted">
-                    Recorded plays appear here. Older Plex plays arrive with the Tautulli import.
+                    Recorded plays appear here.{tautulli && " Older Plex plays arrive with the Tautulli import."}
                   </p>
                 </>
               )}

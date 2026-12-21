@@ -786,8 +786,8 @@ function upstreamRequests(instance) {
 function fixture() {
   const instance = requireInstance()
   const [mode, folder = ""] = args
-  if (!["runtime", "quiet-held", "libraries", "recent-tv", "managed-title", "managed-title-cleanup", "digest-native-links", "album-import", "token-rotation", "plex-watch", "play-libraries", "tautulli", "title-watch", "watching", "people"].includes(mode))
-    fail("usage: fixture runtime <mask> | quiet-held <folder> | libraries [empty] | recent-tv | managed-title | managed-title-cleanup | digest-native-links | album-import | token-rotation | plex-watch | play-libraries | tautulli | title-watch | watching | people")
+  if (!["quiet-held", "libraries", "recent-tv", "managed-title", "managed-title-cleanup", "digest-native-links", "album-import", "token-rotation", "plex-watch", "play-libraries", "tautulli", "title-watch", "watching", "people"].includes(mode))
+    fail("usage: fixture quiet-held <folder> | libraries [empty] | recent-tv | managed-title | managed-title-cleanup | digest-native-links | album-import | token-rotation | plex-watch | play-libraries | tautulli | title-watch | watching | people")
   if (!instance.seeded) fail("fixture modes build on the seed; start without --empty")
   execFileSync("go", ["test", "./web/e2e", "-run", "^TestUIFixture$", "-count=1"], {
     cwd: ROOT,
@@ -937,7 +937,7 @@ async function drive() {
       await page.getByLabel("Password", { exact: true }).fill(OWNER.password)
       await page.getByRole("button", { name: "Sign in", exact: true }).click()
     }
-    await page.getByRole("heading", { name: "Home", exact: true }).waitFor()
+    await page.getByRole("heading", { level: 1, name: /^(Home|What should curatebrr do\?|Connections|Playing|Activity|Discover|Search)$/ }).first().waitFor()
     const journey = (await import(pathToFileURL(journeyFile).href)).default
     await journey({ restart: () => restart(instance), page, context, origin: instance.publicOrigin, appURL, localURL: instance.localURL, capture, navigate, api, upstream, assert, wait, until })
     report.status = "PASSED"

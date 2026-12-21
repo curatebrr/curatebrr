@@ -1,16 +1,17 @@
 # Group settings
 
-The owner can read and preview group choices. The running app keeps its existing behavior, including Home and connections saved before upgrade.
+Owners choose groups after setup and revise them in Connections.
 
 ## Sub-features
 
+- `activation` covers first launch, restart, connection uses, cross-tab settings, disabled bookmarks and eight combinations at four widths.
 - `groups-upgrade` opens the previous binary's database with setup closed, preserving the same connections.
 - `groups-preview` checks all eight combinations against the local connections. Reloading the settings shows no saved changes.
-- `groups-home` checks the nine baseline Home reads at 1440 and 390 pixels for no connections, Radarr, Silo and both.
+- `groups-home` checks only the enabled landing reads at 1440 and 390 pixels for no connections, Radarr, Silo and both.
 
 ## How to get to it (user POV)
 
-Set up the owner and add connections in Connections on the old binary. Sign in on the upgraded binary. Home opens as before. The preview is available only through the owner API.
+Set up the owner and add connections in Connections on the old binary. Sign in on the upgraded binary. With no connections expect Connections, with Radarr expect Discover, with Silo expect Playing and with both expect Home. The preview is available only through the owner API.
 
 ## Driving it with verify.mjs
 
@@ -31,6 +32,8 @@ do
   trap - EXIT
 done
 ```
+
+Repeat with a staging binary created after migration 0052 and before activation, exporting `GROUP_ORIGIN=fresh` first. For activation, run `start --empty --tmdb`, `doctor`, `drive activation`, then `stop`. Repeat without `--empty`.
 
 ## Gotchas
 

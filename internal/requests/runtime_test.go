@@ -382,3 +382,50 @@ func TestArtworkRequiresMatchingPlexUse(t *testing.T) {
 		require.Equal(t, tc.expected, calls)
 	}
 }
+
+func TestRequestAdviceFollowsRefreshOptionsAndUses(t *testing.T) {
+	f := approvalSetup(t, "movie")
+	server := f.statusServer(t, "plex")
+	file := store.ArrFile{Path: "/media/Snow/movie.mkv", Size: 42}
+	for _, tc := range []struct {
+		name                             string
+		off                              groups.Option
+		disableGroup, disableServer      bool
+		wantCompare, wantWait, wantRetry bool
+	}{
+		{name: "all", wantCompare: true, wantWait: true, wantRetry: true},
+		{name: "no comparison", off: groups.Comparison, wantWait: true, wantRetry: true},
+		{name: "no confirmation", off: groups.Confirmation, wantCompare: true},
+		{name: "no retries", off: groups.Retries, wantCompare: true, wantWait: true},
+		{name: "requests only", disableGroup: true},
+		{name: "server used only for requests", disableServer: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f.choose(t, func(s groups.Settings) {
+				refresh := s.Groups[groups.Refreshes]
+				refresh.Enabled = !tc.disableGroup
+				for _, opt := range []groups.Option{groups.Comparison, groups.Confirmation, groups.Retries} {
+					refresh.Options[opt] = tc.off != opt
+				}
+				s.Groups[groups.Refreshes] = refresh
+				s.Connections[server.ID] = groups.Uses{Requests: true, Refreshes: !tc.disableServer}
+			})
+			catalog := f.service.newRequestCatalog(t.Context())
+			require.NoError(t, catalog.err)
+			problem := func(state store.ConfirmationState) string {
+				evidence := videoEvidence{source: f.connection}
+				if state != "" {
+					evidence.observations = []*store.RefreshConfirmation{{ServerID: server.ID, Expected: []store.ArrFile{file}, State: state}}
+				}
+				covered := evidence.coverage([]store.ArrFile{file}, catalog)
+				var info requestInfo
+				info.confirm([]store.ArrFile{file}, covered, catalog)
+				require.NotEmpty(t, info.ProgressProblems)
+				return strings.Join(info.ProgressProblems, " ")
+			}
+			require.Equal(t, tc.wantCompare, strings.Contains(problem(""), "Check now"))
+			require.Equal(t, tc.wantWait, strings.Contains(problem(store.ConfirmationPending), "finish refreshing"))
+			require.Equal(t, tc.wantRetry, strings.Contains(problem(store.ConfirmationMismatch), "Refresh the title"))
+		})
+	}
+}

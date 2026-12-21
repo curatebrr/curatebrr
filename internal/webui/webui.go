@@ -108,6 +108,7 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
 	changes := feed{ui: s.db.UIChanges}
+	changes.subscribe()
 	rt, err := s.db.Runtime(r.Context())
 	if err != nil {
 		unavailable(w)
@@ -116,18 +117,25 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
 	if s.watch != nil && rt.Ready(groups.Playback) {
 		defer s.watch.ListenStreams()()
 		changes.streams = s.watch.StreamChanges
+		changes.streamChanged = changes.streams()
 	}
-	changes.subscribe()
 	event := "data: {}\n\n"
 	for auth.OwnerStreamCurrent(r.Context()) {
 		current, err := s.db.Runtime(r.Context())
-		if err != nil || current.Ready(groups.Playback) != rt.Ready(groups.Playback) || !current.Ready(groups.Playback) && !current.Ready(groups.Refreshes) && !current.Ready(groups.Requests) && len(current.Resolution.RecentlyAdded) == 0 {
+		if err != nil {
+			return
+		}
+		stop := current.Ready(groups.Playback) != rt.Ready(groups.Playback) || !current.Ready(groups.Playback) && !current.Ready(groups.Refreshes) && !current.Ready(groups.Requests) && len(current.Resolution.RecentlyAdded) == 0
+		if current.Version != rt.Version {
+			event = "event: groups\ndata: {}\n\n"
+			rt = current
+		} else if stop {
 			return
 		}
 		if _, err := fmt.Fprint(w, event); err != nil {
 			return
 		}
-		if err := controller.Flush(); err != nil {
+		if err := controller.Flush(); err != nil || stop {
 			return
 		}
 		select {

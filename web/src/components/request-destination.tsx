@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { TagPicker } from "@/components/request-tags"
 import type { Connection } from "@/lib/connections"
 import { withoutTags, type RequestPreview, type RequestSettings } from "@/lib/requests"
@@ -17,6 +18,7 @@ export function RequestDestination({
   disabled: boolean
   onChange: (next: RequestSettings) => void
 }) {
+  const features = useFeatures()
   const choices = route?.choices ?? []
   const target = route && (!route.problem || settings.tagConnectionId === route.connectionId) ? route.connectionId : ""
   const included = route?.tags?.filter(
@@ -25,7 +27,7 @@ export function RequestDestination({
   const name = source.kind === "lidarr" ? "Lidarr" : source.kind === "sonarr" ? "Sonarr" : "Radarr"
   return (
     <>
-      {(choices.length > 0 || settings.choice) && (
+      {features.rules && (choices.length > 0 || settings.choice) && (
         <label className="field">
           Request choice
           <select
@@ -64,7 +66,7 @@ export function RequestDestination({
           </select>
         </label>
       )}
-      {(target || settings.tags || !!included?.length) && (
+      {features.tags && (target || settings.tags || !!included?.length) && (
         <TagPicker
           key={settings.tagConnectionId ?? target}
           connectionId={target}
@@ -96,11 +98,12 @@ export function ConfirmDestination({
   tags: RequestPreview["tags"]
   onConfirm: () => void
 }) {
+  const features = useFeatures()
   return (
     <div className="notice" role="status">
       <div>
         <p>Destination changed. Review the settings for {name}.</p>
-        {!!tags?.length && <p>Request tags · {tags.map(tag => tag.label).join(", ")}</p>}
+        {features.tags && !!tags?.length && <p>Request tags · {tags.map(tag => tag.label).join(", ")}</p>}
       </div>
       <button type="button" className="btn" onClick={onConfirm}>
         Confirm destination

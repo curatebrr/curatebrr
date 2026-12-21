@@ -5,7 +5,7 @@ description: Launch and drive the real curatebrr binary (Go server with embedded
 
 # Verify curatebrr
 
-curatebrr is one Go binary that serves `/api`, `/auth`, `/health` and the embedded web UI. The user touches the web UI (phone-first, 390px, 768px and 1440px). Integrations use the same `/api` with an `X-API-Key`. The `healthcheck` command probes the same configured path as `serve` and requires healthy JSON.
+curatebrr is one Go binary that serves `/api`, `/auth`, `/health` and the embedded web UI. The user touches the web UI (desktop first at 1440px and 1280px, then 768px and 390px). Integrations use the same `/api` with an `X-API-Key`. The `healthcheck` command probes the same configured path as `serve` and requires healthy JSON.
 
 Two lanes, both real binary plus headless Chromium:
 
@@ -59,7 +59,7 @@ Use [Runtime gates](features/runtime.md) to check saved combinations and an in-f
 
 Use [Outside sources](features/sources.md) to run `drive sources` with bundled fixture keys and check server and browser traffic for all seven switches.
 
-Use [Group settings](features/groups.md) to run `start --empty --tmdb --upgrade-from <pre-0052 binary>`, then doctor and `drive groups`. The setup journey saves connections through the old UI. The candidate previews all eight combinations and checks the Home reads at both widths.
+Use [Group settings](features/groups.md) to run `start --empty --tmdb --upgrade-from <pre-0052 binary>`, then doctor and `drive groups`. The setup journey saves connections through the old UI. Check each landing and its network reads. On separate fresh and seeded instances run `drive activation` to exercise the chooser and all eight combinations.
 
 ## Owner upgrade
 

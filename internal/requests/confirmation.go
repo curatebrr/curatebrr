@@ -76,12 +76,16 @@ func (e videoEvidence) coverage(files []store.ArrFile, catalog *requestCatalog) 
 		var matches fileMatches
 		selected := catalog.selectedFiles(file, observations)
 		if len(selected) == 0 {
-			matches.problems = []string{"Check library selection and path mappings. No selected library covers the current file"}
+			problem := "Check library selection. No selected library covers the current file"
+			if catalog.runtime.Option(groups.Requests, groups.Mapping) {
+				problem = "Check library selection and path mappings. No selected library covers the current file"
+			}
+			matches.problems = []string{problem}
 		}
 		for _, candidate := range selected {
 			id := candidate.server.connection.ID
 			row := observations[serverFile{id, file}]
-			if problem := candidate.fileProblem(e.source, file, row, catalog.now); problem != "" {
+			if problem := candidate.fileProblem(e.source, file, row, catalog); problem != "" {
 				if candidate.server.connection.Kind == "silo" {
 					problem += ". A selected Silo library covers this file, so Plex, Jellyfin and Emby cannot confirm it"
 				}
@@ -125,7 +129,7 @@ func reportedFile(row *store.RefreshConfirmation, mapped string, size int64) boo
 	return size > 0 && slices.Contains(row.Seen, store.ArrFile{Path: mapped, Size: size})
 }
 
-func (candidate selectedFile) fileProblem(source store.Connection, file store.ArrFile, row *store.RefreshConfirmation, now time.Time) string {
+func (candidate selectedFile) fileProblem(source store.Connection, file store.ArrFile, row *store.RefreshConfirmation, catalog *requestCatalog) string {
 	entry, key := candidate.server, candidate.key
 	server := entry.connection
 	if server.Health != nil && (server.Health.Unhealthy || server.Health.Failures > 0) {
@@ -137,7 +141,13 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 	if server.Kind == "plex" && file.Size <= 0 {
 		return "Waiting for " + source.Name + " to report a positive file size for Plex"
 	}
-	current := entry.hasCurrentCatalog(source, now)
+	rt := catalog.runtime
+	refresh := rt.Allows(groups.Refreshes, source.ID) && rt.Allows(groups.Refreshes, server.ID)
+	retry := ""
+	if refresh && rt.Option(groups.Refreshes, groups.Retries) {
+		retry = ". Refresh the title"
+	}
+	current := entry.hasCurrentCatalog(source, catalog.now)
 	if row != nil && (row.LibraryID == "" || row.LibraryID == key.library) {
 		switch row.State {
 		case store.ConfirmationConfirmed:
@@ -145,23 +155,29 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 				break
 			}
 			if server.FileRefreshServer() && !reportedFile(row, key.path, file.Size) {
-				return server.Name + " did not report the current path and size. Refresh the title"
+				return server.Name + " did not report the current path and size" + retry
 			}
 			if server.Kind == "plex" && !slices.ContainsFunc(row.Seen, func(seen store.ArrFile) bool {
 				return path.Clean(seen.Path) == key.path && seen.Size == file.Size
 			}) {
-				return server.Name + " did not report the current Plex path and size. Refresh the title"
+				return server.Name + " did not report the current Plex path and size" + retry
 			}
 			if !current || !entry.snapshot.CompletedAt.After(row.FinishedAt) {
 				return ""
 			}
 		case store.ConfirmationMismatch, store.ConfirmationDeleted:
-			return server.Name + " reports a current-file mismatch. Refresh the title"
+			return server.Name + " reports a current-file mismatch" + retry
 		default:
-			return "Waiting for " + server.Name + " to finish refreshing the title"
+			if refresh && rt.Option(groups.Refreshes, groups.Confirmation) {
+				return "Waiting for " + server.Name + " to finish refreshing the title"
+			}
+			return "Current file on " + server.Name + " is unknown"
 		}
 	}
 	if !current {
+		if !refresh || !rt.Option(groups.Refreshes, groups.Comparison) || server.FileRefreshServer() {
+			return "Current file on " + server.Name + " is unknown"
+		}
 		return "Awaiting a current library comparison on " + server.Name + ". Use Check now to compare sooner"
 	}
 	size, exists := entry.files[key]
@@ -169,7 +185,7 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 		return "Awaiting " + server.Name + " current-file agreement"
 	}
 	if server.Kind == "plex" && size != file.Size {
-		return "Refresh the title. " + server.Name + " did not report the current file size"
+		return server.Name + " did not report the current file size" + retry
 	}
 	return ""
 }

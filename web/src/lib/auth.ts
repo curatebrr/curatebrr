@@ -1,8 +1,11 @@
+import { groupSchema } from "@/lib/groups"
+import { fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
 import { appBase, appPath } from "@/lib/app-path"
 
 const statusSchema = z.object({
+  groups: groupSchema.optional(),
   setupRequired: z.boolean(),
   authenticated: z.boolean(),
   requester: z.object({ username: z.string(), movies: z.boolean(), tv: z.boolean() }).optional(),
@@ -44,7 +47,7 @@ export function isUnauthorized(error: unknown) {
 }
 
 async function request(path: string, init?: RequestInit, failureMessage?: string) {
-  const response = await fetch(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })
+  const response = await fetchWithSources(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })
   if (!response.ok) throw new AuthRequestError(response.status, failureMessage)
   return response
 }

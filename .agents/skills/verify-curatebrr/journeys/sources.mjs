@@ -1,14 +1,24 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-import { execFileSync } from "node:child_process"
+import { check, editGroups, saveGroups, selectGroups, sourceLabels } from "./settings.mjs"
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
 export default async function ({ page, context, origin, appURL, capture, navigate, upstream, assert, api }) {
   const run = JSON.parse(readFileSync(".evidence/verify/instance.json"))
-  const choose = mode => execFileSync("go", ["test", "./web/e2e", "-run", "^TestSourceFixture$", "-count=1"], {
-    env: { ...process.env, CURATEBRR_SOURCE_FIXTURE: run.scratch, CURATEBRR_SOURCE_MODE: mode },
-  })
+  const settings = await context.newPage()
+  await settings.goto(appURL + "/connections")
+  const choose = async mode => {
+    const dialog = await editGroups(settings)
+    await check(dialog,"Availability").uncheck()
+    for(const [source,label] of Object.entries(sourceLabels))await check(dialog,label).setChecked(source===mode)
+    if(mode==="direct"){
+      await selectGroups(dialog,1)
+      await check(dialog,"Discover").uncheck()
+      await dialog.getByRole("button",{name:"Turn off Recently added everywhere"}).click()
+    }
+    await saveGroups(settings,dialog)
+  }
   const artist = { id: 7, artistName: "Radiohead", foreignArtistId: "a74b1b7f-71a5-4011-9441-d0b5e4122711",
     posterUrl: "https://assets.fanart.tv/fanart/music/radiohead.jpg" }
   const album = { id: 11, artist, title: "In Rainbows", foreignAlbumId: "6e335887-60ba-38f0-95af-fae7774336bf",
@@ -36,7 +46,7 @@ export default async function ({ page, context, origin, appURL, capture, navigat
   page.on("pageerror", e => errors.push(e.message))
   page.on("console", event => { if (event.type() === "error") errors.push(event.text()) })
   const connects = () => readFileSync(path.join(run.scratch, "connect.log"), "utf8").trim().split("\n")
-  choose("off")
+  await choose("off")
   const before = connects().length
   const start = upstream.requests().length
   const evidence = {}
@@ -73,7 +83,7 @@ export default async function ({ page, context, origin, appURL, capture, navigat
   assert.deepEqual(upstream.requests().slice(start).map(r => r.path).filter(path => /^\/(fanart|covers|assets|lidarr-art|musicbrainz)\//.test(path)), [])
   evidence.off = { hosts: [...hosts], connects: connects().slice(before), tmdb: upstream.requests().slice(start).filter(r => r.path.startsWith("/tmdb/")).length, errors: [...errors] }
   assert.deepEqual(evidence.off, { hosts: [], connects: [], tmdb: 0, errors: [] })
-  choose("tmdbApi")
+  await choose("tmdbApi")
   await page.setViewportSize({ width: 1440, height: 900 })
   await page.goto(appURL + "/discover")
   await page.getByRole("heading", { name: "Trending movies", exact: true }).waitFor()
@@ -82,7 +92,7 @@ export default async function ({ page, context, origin, appURL, capture, navigat
   await capture("metadata", "Video and album rows without remote images")
   evidence.metadata = { tmdb: upstream.requests().slice(start).filter(r => r.path.startsWith("/tmdb/")).length, hosts: [...hosts] }
   assert.ok(evidence.metadata.tmdb > 0)
-  choose("tmdbImages")
+  await choose("tmdbImages")
   await page.goto(appURL + "/search")
   await search()
   await page.locator('img[src*="image.tmdb.org"]').first().evaluate(img => img.decode())
@@ -106,24 +116,25 @@ export default async function ({ page, context, origin, appURL, capture, navigat
     ["coverArtArchive", albumPath, [cover]],
     ["remotePosters", artistPath, ["/lidarr-art/photo.png"]],
   ]) {
-    choose(source)
+    await choose(source)
     const offset = upstream.requests().length
     for (let read = 0; read < 2; read++) assert.equal((await api("GET", url)).status, 200, source)
     evidence[source] = outside(offset)
     assert.deepEqual(evidence[source], expected)
-    choose("off")
+    await choose("off")
     assert.equal((await api("GET", url)).status, 404)
     assert.deepEqual(outside(offset), expected)
   }
   hosts.length = 0
-  choose("tvdbImages")
+  await choose("tvdbImages")
   await page.goto(appURL + "/search")
   await search()
   await page.locator('img[src*="artworks.thetvdb.com"]').first().evaluate(img => img.decode())
   evidence.tvdbImages = [...new Set(hosts)]
   assert.deepEqual(evidence.tvdbImages, ["artworks.thetvdb.com"])
-  choose("musicBrainz")
+  await page.goto("about:blank")
   upstream.route("GET /musicbrainz/ws/2/release-group", 200, { "release-groups": [] })
+  await choose("musicBrainz")
   hosts.length = 0
   const offset = upstream.requests().length
   await page.goto(appURL + "/search")
@@ -133,7 +144,7 @@ export default async function ({ page, context, origin, appURL, capture, navigat
   assert.deepEqual(hosts, [])
   // Start with no catalog state in the browser. Only the Requests responses can supply permissions.
   await page.goto("about:blank")
-  choose("direct")
+  await choose("direct")
   const direct = await context.browser().newPage({
     storageState: await context.storageState(), viewport: page.viewportSize(), colorScheme: "dark",
   })
@@ -142,13 +153,15 @@ export default async function ({ page, context, origin, appURL, capture, navigat
   const status = Promise.withResolvers()
   try {
     direct.on("pageerror", error => errors.push(error.message))
-    // The pre-chooser shell still asks for gated Playback routes.
     evidence.gated = []
+    direct.on("request", request => {
+      const pathname = new URL(request.url()).pathname
+      if (/\/api\/(streams|titles\/movie\/\d+\/watch|stats\/watch|plays|discover|recently-added|mismatches|servers)$/.test(pathname)) evidence.gated.push(pathname)
+    })
     direct.on("response", response => {
       if (response.status() < 400) return
       const pathname = new URL(response.url()).pathname
-      if (response.status() === 404 && /\/api\/(streams|titles\/movie\/\d+\/watch)$/.test(pathname)) evidence.gated.push(pathname)
-      else errors.push(response.status() + " " + pathname)
+      errors.push(response.status() + " " + pathname)
     })
     await direct.route("**/*", route => {
       const url = new URL(route.request().url())
@@ -175,6 +188,9 @@ export default async function ({ page, context, origin, appURL, capture, navigat
       assert.equal(await direct.evaluate(() => window.tmdbWarning), false)
       assert.equal(await direct.locator(".title-poster img, .title-glow").count(), 0)
       assert.deepEqual(hosts, [])
+      assert.deepEqual(evidence.gated, [])
+      assert.equal(await direct.locator(".monitor-link,.history-link,.watched,.nav a[href*=watching]").count(),0)
+      assert.doesNotMatch(await direct.locator("main").innerText(),/Plays did not load|Watched/)
     }
     await assertQuiet()
     status.resolve()
@@ -182,11 +198,15 @@ export default async function ({ page, context, origin, appURL, capture, navigat
     await direct.getByRole("button", { name: "Request", exact: true }).waitFor()
     await assertQuiet()
     await capture("direct", "Movie link with Playback and Discover off after delayed status", direct.locator("body"))
+    await direct.setViewportSize({ width:390,height:844 })
+    await assertQuiet()
+    await capture("direct-phone","Only the enabled movie actions remain on phone",direct.locator("body"))
     evidence.direct = { hosts: [...hosts], connects: connects().slice(logStart), outside: outside(directStart) }
     assert.deepEqual(evidence.direct, { hosts: [], connects: [], outside: [] })
   } finally {
     status.resolve()
     await direct.close()
+    await settings.close()
   }
   evidence.errors = errors
   writeFileSync(path.join(run.evidence, "sources.json"), JSON.stringify(evidence, null, 2))

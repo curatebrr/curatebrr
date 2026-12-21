@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { Poster } from "@/components/poster"
 import { AppLogo } from "@/components/app-logo"
 import { useQuery } from "@tanstack/react-query"
@@ -10,7 +11,7 @@ import { TitleLink, type TitleRef } from "@/components/title-link"
 import { Heading, QueryStatus } from "@/components/ui-common"
 import { connectionOptions } from "@/lib/connections"
 import { useSessionGuard } from "@/lib/ui-hooks"
-import { discoverOptions, upcomingArt, type DiscoveryCard, type UpcomingAlbum } from "@/lib/discover"
+import { visibleDiscovery, discoverOptions, upcomingArt, type DiscoveryCard, type UpcomingAlbum } from "@/lib/discover"
 
 function AlbumCard({ album, onMonitor }: { album: UpcomingAlbum; onMonitor?: () => void }) {
   return (
@@ -48,10 +49,18 @@ function AlbumCard({ album, onMonitor }: { album: UpcomingAlbum; onMonitor?: () 
 export function DiscoverScreen() {
   const [request, setRequest] = useState<TitleTarget>()
   const [album, setAlbum] = useState<UpcomingAlbum>()
-  const discovery = useQuery(discoverOptions)
-  const albumsOnly = discovery.data?.rows.length === 1 && discovery.data.rows[0].name === "Upcoming albums"
-  const registry = useQuery(connectionOptions)
-  const lidarrs = registry.data?.filter(c => c.kind === "lidarr") ?? []
+  const features = useFeatures()
+  const discovery = useQuery({
+    ...discoverOptions,
+    enabled: features.discover,
+    select: data => visibleDiscovery(data, features),
+  })
+  const albumsOnly =
+    !features.videoDiscovery || (discovery.data?.rows.length === 1 && discovery.data.rows[0].name === "Upcoming albums")
+  const video = features.movie && features.tv ? "movies and TV" : features.movie ? "movies" : "TV"
+  const upcoming = [features.movie && "movies", features.albumDiscovery && "albums"].filter(Boolean).join(" and ")
+  const registry = useQuery({ ...connectionOptions, enabled: features.discover })
+  const lidarrs = registry.data?.filter(c => c.kind === "lidarr" && features.allows("requests", c.id)) ?? []
   const source = lidarrs.find(c => c.id === album?.connectionId)
   useSessionGuard(discovery.error || registry.error)
   const target = (card: DiscoveryCard, connectionId?: string) => {
@@ -60,23 +69,22 @@ export function DiscoverScreen() {
   }
   const arrName = (connectionId: string, kind: DiscoveryCard["kind"]) =>
     registry.data?.find(c => c.id === connectionId)?.name || (kind === "movie" ? "Radarr" : "Sonarr")
+  if (!features.discover) return null
   return (
     <section className="catalog-workspace">
       <Heading
         title="Discover"
         description={
-          albumsOnly ? "Upcoming albums from Lidarr." : "Trending movies and TV, upcoming movies and albums."
+          albumsOnly ? "Upcoming albums from Lidarr." : `Trending ${video}${upcoming ? `, upcoming ${upcoming}` : ""}.`
         }
       />
       <QueryStatus pending={discovery.isPending} error={discovery.error} retry={discovery.refetch} />
       {discovery.data?.status === "unavailable" && (
         <div className="search-intro" role="status">
-          <h2>Discovery unavailable for movies and TV.</h2>
-          <p className="muted">
-            Trending titles and upcoming movies need TMDB. You can still search by title and make requests.
-          </p>
+          <h2>Discovery unavailable for {video}.</h2>
+          <p className="muted">TMDB is unavailable. You can still search by title and make requests.</p>
           <Link className="btn primary" to="/search">
-            Search movies and TV
+            Search {video}
           </Link>
         </div>
       )}
@@ -175,7 +183,7 @@ export function DiscoverScreen() {
             </div>
           </section>
         ))}
-      {album && source && (
+      {features.albumDiscovery && album && source && (
         <ArtistMonitorDialog
           artist={album.artist}
           source={source}
@@ -183,7 +191,9 @@ export function DiscoverScreen() {
           onClose={() => setAlbum(undefined)}
         />
       )}
-      {request && <RequestDialog {...request} onClose={() => setRequest(undefined)} />}
+      {features.videoDiscovery && request && features[request.kind] && (
+        <RequestDialog {...request} onClose={() => setRequest(undefined)} />
+      )}
     </section>
   )
 }

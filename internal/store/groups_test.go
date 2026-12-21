@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"path/filepath"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -28,26 +29,22 @@ func TestGroupInstallOrigin(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "groups.db")
-			var db *Store
-			var err error
+			raw, err := sql.Open("sqlite", path)
+			require.NoError(t, err)
+			db := &Store{db: raw, now: time.Now}
+			before := 54
 			if tc.origin == "existing" {
-				raw, e := sql.Open("sqlite", path)
-				require.NoError(t, e)
-				db = &Store{db: raw, now: time.Now}
-				require.NoError(t, db.migrate(ctx, migrationsBefore(t, 52)))
-				db.credentials, err = credentialCipher(path, false)
-				require.NoError(t, err)
-			} else {
-				db, err = Open(ctx, path)
-				require.NoError(t, err)
-				require.True(t, db.FreshSchema())
+				before = 52
 			}
+			require.NoError(t, db.migrate(ctx, migrationsBefore(t, before)))
+			db.credentials, err = credentialCipher(path, false)
+			require.NoError(t, err)
 			if tc.owner {
 				_, err = db.CreateOwner(ctx, "owner", "owner", "test-hash")
 				require.NoError(t, err)
 			}
 			var arr Connection
-			if tc.connected && tc.origin == "existing" {
+			if tc.connected {
 				arr = Connection{ID: "old", Kind: "radarr", Name: "Movies", URL: "http://movies.test"}
 				url := db.credentials.Seal(nil, nil, []byte(arr.URL), []byte("old:url")) //nolint:gosec // NewGCMWithRandomNonce supplies the nonce internally.
 				key := db.credentials.Seal(nil, nil, []byte("test-key"), []byte("old"))  //nolint:gosec // NewGCMWithRandomNonce supplies the nonce internally.
@@ -55,20 +52,20 @@ func TestGroupInstallOrigin(t *testing.T) {
 				require.NoError(t, err)
 				arr, err = db.Connection(ctx, arr.ID)
 				require.NoError(t, err)
-			} else if tc.connected {
-				arr, err = db.CreateConnection(ctx, Connection{Kind: "radarr", Name: "Movies", URL: "http://movies.test"}, "test-key")
-				require.NoError(t, err)
 			}
 			require.NoError(t, db.Close())
+			providers := groups.Providers{Fanart: true}
 			for range 2 {
-				db, err = Open(ctx, path)
+				db, err = Open(ctx, path, WithGroupActivation(providers))
 				require.NoError(t, err)
 				require.False(t, db.FreshSchema())
-				snap, err := db.GroupSettings(ctx, groups.Providers{Fanart: true})
+				snap, err := db.GroupSettings(ctx, providers)
 				require.NoError(t, err)
 				require.Equal(t, tc.origin, snap.Origin)
-				require.False(t, snap.Chosen)
-				require.Empty(t, snap.Revisions)
+				require.True(t, snap.Chosen)
+				require.False(t, snap.SetupPending)
+				require.True(t, snap.Settings.Groups[groups.Playback].Enabled)
+				require.Len(t, snap.Revisions, 3)
 				require.False(t, snap.Settings.Sources[groups.TMDBAPI])
 				require.True(t, snap.Settings.Sources[groups.Fanart])
 				if tc.connected {
@@ -156,4 +153,119 @@ func TestGroupSourceEditDoesNotOverwriteNewerSettings(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, before.Revisions, current.Revisions)
 	require.False(t, current.Settings.Sources[groups.TMDBImages])
+}
+
+func TestGroupActivationSurvivesInterruptedSetup(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "groups.db")
+	providers := groups.Providers{TMDB: true, Fanart: true, Anchor: true}
+	open := func() *Store {
+		t.Helper()
+		db, err := Open(ctx, path, WithGroupActivation(providers))
+		require.NoError(t, err)
+		return db
+	}
+	raw, err := sql.Open("sqlite", path)
+	require.NoError(t, err)
+	failed := &Store{db: raw, activateGroups: true}
+	broken := migrationsBefore(t, 55)
+	broken["migrations/0055_break.sql"] = &fstest.MapFile{Data: []byte("SELECT * FROM missing_table")}
+	require.Error(t, failed.migrate(ctx, broken))
+	require.NoError(t, raw.Close())
+
+	db := open()
+	first, err := db.OwnerGroups(ctx)
+	require.NoError(t, err)
+	require.True(t, first.SetupPending)
+	require.True(t, first.Active)
+	require.True(t, first.Settings.Groups[groups.Refreshes].Enabled)
+	require.False(t, first.Settings.Groups[groups.Requests].Enabled)
+	require.False(t, first.Settings.Groups[groups.Playback].Enabled)
+	require.True(t, first.Settings.Groups[groups.Playback].Options[groups.Recording])
+	require.Equal(t, "selected", first.BrowserSources())
+	_, err = db.CreateOwner(ctx, "owner", "owner", "test-hash")
+	require.NoError(t, err)
+	require.NoError(t, db.Close())
+	db = open()
+	restored, err := db.OwnerGroups(ctx)
+	require.NoError(t, err)
+	require.Equal(t, first, restored)
+	snap, err := db.GroupSettings(ctx, providers)
+	require.NoError(t, err)
+	require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
+	require.ErrorIs(t, db.SaveGroupSettings(ctx, snap, groups.Defaults(groups.Requests)), ErrGroupsChanged)
+	require.NoError(t, db.Close())
+	db = open()
+	defer func() { require.NoError(t, db.Close()) }()
+	saved, err := db.OwnerGroups(ctx)
+	require.NoError(t, err)
+	require.Equal(t, first.Settings, saved.Settings)
+	require.False(t, saved.SetupPending)
+	require.NotEqual(t, first.Version, saved.Version)
+}
+
+func TestConnectionUsesAtFirstReadAndAfterRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "connections.db")
+	now := time.Now().UTC()
+	open := func() *Store {
+		t.Helper()
+		db, err := Open(ctx, path, WithGroupActivation(groups.Providers{}), WithClock(func() time.Time { return now }))
+		require.NoError(t, err)
+		return db
+	}
+	db := open()
+	snap, err := db.GroupSettings(ctx, groups.Providers{})
+	require.NoError(t, err)
+	require.NoError(t, db.SaveGroupSettings(ctx, snap, groups.Existing(groups.Providers{})))
+	arr, err := db.CreateConnection(ctx, Connection{Kind: "radarr", URL: "http://arr.test", Uses: &groups.Uses{Requests: true, Refreshes: true}}, "key")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name          string
+		uses          *groups.Uses
+		play, refresh bool
+	}{
+		{"omitted", nil, false, false},
+		{"sign-in only", &groups.Uses{}, false, false},
+		{"paused", &groups.Uses{Playback: true, Refreshes: true, Paused: true}, false, false},
+		{"refresh only", &groups.Uses{Refreshes: true}, false, true},
+		{"play only", &groups.Uses{Playback: true}, true, false},
+		{"mixed", &groups.Uses{Playback: true, Refreshes: true}, true, true},
+	} {
+		c, err := db.CreateConnection(ctx, Connection{Kind: "silo", Name: tc.name, URL: "http://server.test", Libraries: []Library{{ID: "tv"}}, SelectedLibraries: []string{"tv"}, Uses: tc.uses}, "key")
+		require.NoError(t, err)
+		for range 2 {
+			rt, err := db.Runtime(ctx)
+			require.NoError(t, err)
+			require.Equal(t, tc.play, rt.Allows(groups.Playback, c.ID), tc.name)
+			require.Equal(t, tc.refresh, rt.Allows(groups.Refreshes, c.ID), tc.name)
+			require.False(t, rt.Allows(groups.Requests, c.ID))
+			require.NoError(t, db.Close())
+			db = open()
+		}
+	}
+	defer func() { require.NoError(t, db.Close()) }()
+	before, err := db.GroupSettings(ctx, groups.Providers{})
+	require.NoError(t, err)
+	arr.Uses = &groups.Uses{Requests: true}
+	saved, err := db.UpdateConnection(ctx, arr, nil)
+	require.NoError(t, err)
+	require.Equal(t, arr.Revision, saved.Revision)
+	require.Equal(t, arr.CredentialRevision, saved.CredentialRevision)
+	require.Equal(t, arr.ArrGeneration, saved.ArrGeneration)
+	during, err := db.Runtime(ctx)
+	require.NoError(t, err)
+	require.True(t, during.Allows(groups.Requests, arr.ID))
+	require.False(t, during.Ready(groups.Refreshes))
+	require.Equal(t, before.Revisions[groups.Refreshes]+1, during.Revisions[groups.Refreshes])
+	require.Equal(t, before.Revisions[groups.Requests], during.Revisions[groups.Requests])
+	require.ErrorIs(t, db.SaveGroupSettings(ctx, before, before.Settings), ErrGroupsChanged)
+	now = now.Add(time.Hour)
+	arr.Uses.Refreshes = true
+	_, err = db.UpdateConnection(ctx, arr, nil)
+	require.NoError(t, err)
+	after, err := db.Runtime(ctx)
+	require.NoError(t, err)
+	require.Equal(t, now, after.Since(groups.Refreshes, arr.ID))
+	require.True(t, after.Since(groups.Requests, arr.ID).IsZero())
 }

@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query"
+import type { useFeatures } from "@/lib/groups"
 import { z } from "zod"
 import { appPath } from "@/lib/app-path"
 import { AuthRequestError } from "@/lib/auth"
@@ -378,6 +379,29 @@ export async function submitRequest(input: RequestInput, routeToken: string, sco
 }
 
 export const progressSteps = ["Requested", "Searching", "Downloading", "Imported", "Confirmed", "Watched"]
+type Features = ReturnType<typeof useFeatures>
+
+export function requestSteps(confirmation: boolean, recording: boolean) {
+  return progressSteps.filter(step => (step !== "Confirmed" || confirmation) && (step !== "Watched" || recording))
+}
+
+export function requestProgress(record: RequestRecord, features: Features) {
+  const video = record.kind === "movie" || record.kind === "tv"
+  const confirmation =
+    video && features.availability && features.confirmation && features.allows("refreshes", record.connectionId)
+  const recording = video && features.recording
+  const watchStatus = recording ? recordWatchStatus(record) : undefined
+  const stage = recordStage(record)
+  const imported = stage === 4 && !confirmation
+  return {
+    confirmation,
+    recording,
+    watchStatus,
+    stage: imported ? 3 : stage,
+    status: imported ? "Imported" : recordStatus(record),
+  }
+}
+
 export function recordWatchStatus(record: RequestRecord) {
   if ((record.kind !== "movie" && record.kind !== "tv") || !record.watch?.watched) return undefined
   if (record.kind === "movie") return "Watched"

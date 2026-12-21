@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { EventBatch } from "@/components/event-batch"
 import { eventGroups } from "@/lib/event-groups"
 import { useQuery } from "@tanstack/react-query"
@@ -11,34 +12,42 @@ import type { TitleRef } from "@/components/title-link"
 import { Modal, StateBadge } from "@/components/ui-common"
 import { ownerOptions } from "@/lib/auth"
 import { connectionOptions } from "@/lib/connections"
-import {
-  progressSteps,
-  recordStage,
-  recordStatus,
-  recordWatchStatus,
-  requestOptions,
-  type RequestRecord,
-} from "@/lib/requests"
+import { requestProgress, requestSteps, requestOptions, type RequestRecord } from "@/lib/requests"
 import { titleRefresh, type TitleRefresh } from "@/lib/titles"
 import { apiRequest, jsonRequest } from "@/lib/ui-api"
 import { clockTime, displayTime, shortTime } from "@/lib/ui-format"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 
 export function RequestSteps({ record }: { record: RequestRecord }) {
-  const stage = recordStage(record)
-  const current = recordWatchStatus(record) === "Watched" ? 5 : stage
-  const status = recordWatchStatus(record) === "Watched" ? "Watched" : recordStatus(record)
+  const progress = requestProgress(record, useFeatures())
+  const { stage, confirmation, recording, watchStatus } = progress
+  const steps = requestSteps(confirmation, recording)
+  const current = watchStatus === "Watched" ? steps.length - 1 : stage
+  const status = watchStatus === "Watched" ? "Watched" : progress.status
   return (
     <div className="request-head">
-      <span className={`badge ${current >= 4 ? "green" : record.state === "failed" ? "red" : "info"}`} role="status">
+      <span
+        className={`badge ${watchStatus === "Watched" || stage === 4 ? "green" : record.state === "failed" ? "red" : "info"}`}
+        role="status"
+      >
         {status}
       </span>
-      <div className="request-progress-steps" role="img" aria-label={`${status}, step ${current + 1} of 6`}>
-        {progressSteps.map((name, index) => (
-          <i key={name} className={index === current ? "current" : index <= stage ? "done" : ""} />
-        ))}
-      </div>
-      <small>Stage {current + 1} of 6</small>
+      {(record.kind === "movie" || record.kind === "tv") && (
+        <>
+          <div
+            className="request-progress-steps"
+            role="img"
+            aria-label={`${status}, step ${current + 1} of ${steps.length}`}
+          >
+            {steps.map((name, index) => (
+              <i key={name} className={index === current ? "current" : index <= stage ? "done" : ""} />
+            ))}
+          </div>
+          <small>
+            Stage {current + 1} of {steps.length}
+          </small>
+        </>
+      )}
     </div>
   )
 }
@@ -104,6 +113,7 @@ export function Problems({ record }: { record: RequestRecord }) {
 }
 
 function EpisodeEvidence({ record }: { record: RequestRecord }) {
+  const features = useFeatures()
   const episodes = record.kind === "tv" ? record.progress.episodes : undefined
   if (!episodes?.length) return null
   return (
@@ -111,7 +121,12 @@ function EpisodeEvidence({ record }: { record: RequestRecord }) {
       <summary>
         Sonarr episode files · {episodes.length} {episodes.length === 1 ? "episode" : "episodes"}
       </summary>
-      <p className="small muted">Last Sonarr read. Check each server’s file paths under Refresh and confirmation.</p>
+      <p className="small muted">
+        Last Sonarr read.
+        {features.confirmation &&
+          features.allows("refreshes", record.connectionId) &&
+          " Check each server’s file paths under Refresh and confirmation."}
+      </p>
       {episodes.map(episode => (
         <details key={episode.id}>
           <summary>
@@ -139,7 +154,10 @@ export function RequestBlock({
   collection?: string
   lookupMissing?: boolean
 }) {
-  const history = record.progressHistory ?? [{ status: "requested" as const, at: record.createdAt }]
+  const progress = requestProgress(record, useFeatures())
+  const history = record.progressHistory?.filter(event => progress.confirmation || event.status !== "confirmed") ?? [
+    { status: "requested" as const, at: record.createdAt },
+  ]
   const groups: { status: (typeof history)[number]["status"]; times: string[]; key: string }[] = []
   for (const [position, event] of history.entries()) {
     const last = groups.at(-1)
@@ -150,7 +168,7 @@ export function RequestBlock({
   const imports = history.filter(event => event.status === "imported").length
   const counts = record.progressCounts
   const confirmed = record.mediaServers?.filter(server => server.status === "confirmed").map(server => server.name)
-  const watching = recordWatchStatus(record)
+  const watching = progress.watchStatus
   return (
     <section className="detail-section request-record" aria-labelledby="request-heading">
       <div className="request-summary">
@@ -164,22 +182,21 @@ export function RequestBlock({
             matching title on this check. Current search activity is unknown.
           </p>
         )}
-        {record.progressStatus === "confirmed" && watching !== "Watched" && (
+        {progress.recording && progress.stage === (progress.confirmation ? 4 : 3) && watching !== "Watched" && (
           <p className="request-next">Next stage · Watched{watching && ` · ${watching}`}</p>
         )}
-        {confirmed && confirmed.length > 0 && (
+        {progress.confirmation && confirmed && confirmed.length > 0 && (
           <p className="request-sources">File confirmation · {confirmed.join(" · ")}</p>
         )}
-        {record.progressStatus === "confirmed" && recordWatchStatus(record) === "Watched" && (
-          <p className="small muted">{recordStatus(record)}</p>
-        )}
+        {progress.stage === 4 && watching === "Watched" && <p className="small muted">{progress.status}</p>}
         {counts && (
           <p className="episode-counts">
             <strong>
-              {counts.confirmed} of {counts.total} requested {counts.total === 1 ? "episode" : "episodes"} confirmed
+              {progress.confirmation ? counts.confirmed : counts.imported} of {counts.total} requested{" "}
+              {counts.total === 1 ? "episode" : "episodes"} {progress.confirmation ? "confirmed" : "imported"}
             </strong>
-            {counts.aired} aired · {counts.imported} imported · {counts.downloading} downloading · {counts.unaired}{" "}
-            unaired
+            {counts.aired} aired {progress.confirmation && `· ${counts.imported} imported `}· {counts.downloading}{" "}
+            downloading · {counts.unaired} unaired
             {counts.unknown > 0 && ` · ${counts.unknown} unknown`}
             {record.ongoing && " · Ongoing scope"}
           </p>
@@ -218,7 +235,7 @@ export function RequestBlock({
         )}
         <ol className="timeline catalog-timeline">
           {groups.map((event, index) => (
-            <li key={event.key} className={index === groups.length - 1 && !recordWatchStatus(record) ? "current" : ""}>
+            <li key={event.key} className={index === groups.length - 1 && !watching ? "current" : ""}>
               <strong>{event.status.charAt(0).toUpperCase() + event.status.slice(1)}</strong>
               {event.times.length > 1 ? (
                 <details className="request-events">
@@ -245,14 +262,14 @@ export function RequestBlock({
               )}
             </li>
           ))}
-          {recordWatchStatus(record) && (
+          {watching && (
             <li className="current">
               <RequestWatchProgress record={record} />
             </li>
           )}
         </ol>
       </div>
-      {record.progressStatus !== "confirmed" && (
+      {progress.confirmation && record.progressStatus !== "confirmed" && (
         <p className="small muted">
           {record.kind === "tv"
             ? "One media server must confirm every requested episode that has aired."
@@ -266,23 +283,32 @@ export function RequestBlock({
 type RefreshRow = TitleRefresh["rows"][number]
 
 function MismatchDetail({ row, onRefresh }: { row: RefreshRow; onRefresh: () => void }) {
-  if (!row.mismatch) return null
+  const features = useFeatures()
+  if (!features.mismatches || !row.mismatch) return null
   return (
     <>
       <FileComparison arr={row.arr} server={row.server} expected={row.mismatch.expected} actual={row.mismatch.actual} />
       <p>
-        Since {displayTime(row.mismatch.since)} · Discord{" "}
-        {row.mismatch.notified === true
-          ? "notified"
-          : row.mismatch.notified === false
-            ? "not notified"
-            : "notice unknown"}
+        Since {displayTime(row.mismatch.since)}
+        {features.discord && (
+          <>
+            {" "}
+            · Discord{" "}
+            {row.mismatch.notified === true
+              ? "notified"
+              : row.mismatch.notified === false
+                ? "not notified"
+                : "notice unknown"}
+          </>
+        )}
       </p>
       <div className="actions">
-        <button type="button" className="btn" onClick={onRefresh}>
-          <RefreshCw className="icon" />
-          Refresh now
-        </button>
+        {features.retries && (
+          <button type="button" className="btn" onClick={onRefresh}>
+            <RefreshCw className="icon" />
+            Refresh now
+          </button>
+        )}
         <Link className="btn ghost" to="/mismatches">
           Open in Mismatches
         </Link>
@@ -292,6 +318,7 @@ function MismatchDetail({ row, onRefresh }: { row: RefreshRow; onRefresh: () => 
 }
 
 function RowDetail({ row, onRefresh }: { row: RefreshRow; onRefresh: () => void }) {
+  const features = useFeatures()
   if (row.sourceKind === "lidarr" && row.state !== "Held" && row.state !== "Waiting")
     return (
       <>
@@ -300,7 +327,7 @@ function RowDetail({ row, onRefresh }: { row: RefreshRow; onRefresh: () => void 
             Lidarr triggered a refresh of <b className="mono">{row.folder}</b>, {displayTime(row.sentAt)}.
           </p>
         )}
-        {row.albums && (
+        {features.albumConfirmation && row.albums && (
           <p>
             Album confirmation: <b>{row.albums.latest}</b> holds every expected track,{" "}
             {displayTime(row.albums.latestAt)}. {row.albums.confirmed} {row.albums.confirmed === 1 ? "album" : "albums"}{" "}
@@ -366,6 +393,9 @@ function useTitleRefresh(title: TitleRef) {
 }
 
 export function RefreshBlock({ title }: { title: TitleRef }) {
+  const features = useFeatures()
+  const confirmation = title.kind === "artist" ? features.albumConfirmation : features.confirmation
+  const heading = confirmation ? "Refresh and confirmation" : "Refresh"
   const query = useTitleRefresh(title)
   const action = useAction()
   const [refresh, setRefresh] = useState<RefreshRow>()
@@ -373,7 +403,7 @@ export function RefreshBlock({ title }: { title: TitleRef }) {
   if (query.isError)
     return (
       <section className="detail-section" aria-labelledby="refresh-heading">
-        <h2 id="refresh-heading">Refresh and confirmation</h2>
+        <h2 id="refresh-heading">{heading}</h2>
         <div className="notice status-error" role="alert">
           Refresh state did not load.
           <button type="button" className="btn" onClick={() => void query.refetch()}>
@@ -386,8 +416,8 @@ export function RefreshBlock({ title }: { title: TitleRef }) {
   const confirmed = rows.filter(row => row.state === "Confirmed").length
   return (
     <section className="detail-section" aria-labelledby="refresh-heading">
-      <h2 id="refresh-heading">Refresh and confirmation</h2>
-      {confirmed > 0 && (
+      <h2 id="refresh-heading">{heading}</h2>
+      {confirmation && confirmed > 0 && (
         <p className="small muted">
           Confirmed on {confirmed} of {rows.length} media {rows.length === 1 ? "server" : "servers"}
         </p>
@@ -402,18 +432,18 @@ export function RefreshBlock({ title }: { title: TitleRef }) {
             </strong>
             <span className="refresh-states">
               <StateBadge state={row.state} />
-              {row.mismatch && row.state !== "Mismatch" && <StateBadge state="Mismatch" />}
+              {features.mismatches && row.mismatch && row.state !== "Mismatch" && <StateBadge state="Mismatch" />}
             </span>
           </div>
           <RowDetail row={row} onRefresh={() => setRefresh(row)} />
         </article>
       ))}
-      {rows.some(row => row.sourceKind === "lidarr") && (
+      {features.albumConfirmation && rows.some(row => row.sourceKind === "lidarr") && (
         <p className="small muted">
           Lidarr triggers refreshes only. Passes, retries and mismatches do not cover music yet.
         </p>
       )}
-      {refresh?.mismatch && (
+      {features.retries && refresh?.mismatch && (
         <Modal
           title={`Refresh on ${refresh.server}?`}
           onClose={() => setRefresh(undefined)}

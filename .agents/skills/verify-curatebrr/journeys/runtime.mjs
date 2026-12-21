@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { editGroups, saveGroups, selectGroups } from "./settings.mjs"
 import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -14,16 +15,31 @@ export default async function ({ api, appURL, navigate, assert, upstream, until,
   const fixture = (mode, folder) => execFileSync(writer, ["-test.run=^TestUIFixture$"], {
     env: { ...process.env, CURATEBRR_UI_FIXTURE: JSON.stringify({ directory: scratch, upstream: upstream.origin, mode, folder }) },
   })
-  const choose = mask => fixture("runtime", String(mask))
+  const choose = async mask => {
+    const dialog=await editGroups(page)
+    await selectGroups(dialog,mask)
+    await saveGroups(page,dialog)
+  }
   const read = path => api("GET", "/api/" + path)
   const settings = (await read("groups")).json
-  assert.equal(settings.chosen, false)
+  assert.equal(settings.chosen,true)
+  for(const g of Object.values(settings.settings.groups)) {
+    for(const key of Object.keys(g.options))g.options[key]=false
+  }
+  for(const [id,uses] of Object.entries(settings.settings.connections)){
+    const kind=settings.kinds[id]
+    Object.assign(uses,{requests:kind==="radarr", playback:kind==="silo", refreshes:["radarr","silo"].includes(kind), recentlyAdded:false})
+  }
+  const mixed=await api("PUT","/api/groups",{version:settings.version,settings:settings.settings})
+  assert.equal(mixed.status,200)
+  await page.reload()
+  await page.getByRole("button",{name:"Manage groups"}).waitFor()
   const connections = (await read("connections")).json
   const silo = connections.find(c => c.kind === "silo")
   const excluded = connections.find(c => c.kind === "plex")
   const start = upstream.requests().length
   for (const mask of [0, 1, 2, 3, 4, 5, 6, 7]) {
-    choose(mask)
+    await choose(mask)
     assert.equal((await read("groups")).json.chosen, true)
     const check = async (path, enabled) => {
       const response = await read(path)
@@ -73,7 +89,7 @@ export default async function ({ api, appURL, navigate, assert, upstream, until,
   const dispatch = api("POST", "/api/servers/" + silo.id + "/send-held")
   const submit = api("POST", "/api/requests", input)
   await until(() => callCount(scan) && callCount(movie), "All three calls reached their destinations")
-  choose(0)
+  await choose(0)
   assert.ok(Date.now() - began < 3000, "All upstream replies must still be pending when saving")
   const late = { id: 9042, title: "Late arrival", tmdbId: 81012, path: "/server/library/Movies/Late arrival", hasFile: true }
   late.movieFile = { id: 123, path: late.path + "/movie.mkv", size: 123 }
@@ -98,7 +114,7 @@ export default async function ({ api, appURL, navigate, assert, upstream, until,
   upstream.route("GET " + movie, 200, [added, late])
   upstream.route("GET " + history, 200, [gap])
   upstream.route("GET " + movie + "/" + late.id, 200, late)
-  choose(7)
+  await choose(7)
   await nudge()
   await until(() => callCount(movie + "/" + late.id, "GET") > 0, "Poll read the late import")
   await until(() => {

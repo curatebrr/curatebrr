@@ -1,4 +1,4 @@
-import { fetchWithSources } from "@/lib/outside-sources"
+import { applySources, fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
 import { appPath } from "@/lib/app-path"
@@ -48,6 +48,22 @@ async function household(path: string, init?: RequestInit) {
   if (response.status === 403) throw new AuthRequestError(403, "Your access changed. Check your permissions.")
   if (!response.ok) throw new Error("Could not confirm your request. Check My requests or contact the owner.")
   return response
+}
+
+const screens = z.object({
+  paused: z.boolean(),
+  discover: z.boolean(),
+  movies: z.boolean(),
+  tv: z.boolean(),
+  downloads: z.boolean(),
+})
+export type HouseholdScreens = z.infer<typeof screens>
+export async function householdScreens(signal: AbortSignal) {
+  const response = await household("screens", { signal })
+  const data = screens.parse(await response.json())
+  const sources = response.headers.get("Curatebrr-Sources") ?? ""
+  if (!signal.aborted) applySources(sources)
+  return { ...data, sources }
 }
 
 export function householdCatalog(username: string, kind: HouseholdKind, term?: string) {

@@ -22,6 +22,7 @@ type pause struct{ start, end time.Time }
 
 // Runtime is a committed snapshot of feature readiness and pause history.
 type Runtime struct {
+	Version    string
 	Chosen     bool
 	Resolution groups.Resolution
 	Revisions  map[groups.Group]int64
@@ -106,7 +107,7 @@ func (s *Store) runtime(ctx context.Context, tx *sql.Tx) (Runtime, error) {
 	if err != nil {
 		return Runtime{}, err
 	}
-	rt := Runtime{Chosen: true, Revisions: snap.Revisions, Resolution: snap.Settings.Resolve(snap.Connections, p), gaps: make(map[use][]pause)}
+	rt := Runtime{Chosen: true, Version: snap.Version, Revisions: snap.Revisions, Resolution: snap.Settings.Resolve(snap.Connections, p), gaps: make(map[use][]pause)}
 	err = groupRows(ctx, tx, "SELECT group_name,connection_id,paused_at,resumed_at FROM use_pauses ORDER BY revision", func(rows *sql.Rows) error {
 		var key use
 		var from string
@@ -131,15 +132,7 @@ func (s *Store) runtime(ctx context.Context, tx *sql.Tx) (Runtime, error) {
 	return rt, err
 }
 
-func (s *Store) savePauses(ctx context.Context, tx *sql.Tx) error {
-	var chosen bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM feature_groups)").Scan(&chosen); err != nil || !chosen {
-		return err
-	}
-	snap, err := s.groupSettings(ctx, tx, s.providers)
-	if err != nil {
-		return err
-	}
+func (s *Store) savePauses(ctx context.Context, tx *sql.Tx, snap GroupSnapshot) error {
 	after := snap.Settings.Resolve(snap.Connections, s.providers)
 	at := s.now().UTC().Format(time.RFC3339Nano)
 	for id, c := range snap.Connections {

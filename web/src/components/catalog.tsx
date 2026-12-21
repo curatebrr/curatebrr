@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { Poster } from "@/components/poster"
 import { ConfirmDestination, RequestDestination } from "@/components/request-destination"
 import { RequestWatchProgress } from "@/components/request-watch"
@@ -28,10 +29,8 @@ import {
   type SeriesType,
   type SeasonScope,
   submitRequest,
-  progressSteps,
-  recordStage,
-  recordStatus,
-  recordWatchStatus,
+  requestProgress,
+  requestSteps,
   recordTitle,
   recordTitleRef,
   recordName,
@@ -50,15 +49,17 @@ export function Progress({
   stage,
   status,
   trackWatch = false,
+  confirmation = true,
   watchStatus,
 }: {
   stage: number
   status: string
   trackWatch?: boolean
+  confirmation?: boolean
   watchStatus?: string
 }) {
-  const steps = trackWatch ? progressSteps : progressSteps.slice(0, 5)
-  const current = watchStatus === "Watched" ? 5 : stage
+  const steps = requestSteps(confirmation, trackWatch)
+  const current = watchStatus === "Watched" ? steps.length - 1 : stage
   return (
     <div className="card-progress">
       <span className={`badge ${stage === 4 ? "green" : "info"}`}>{status}</span>
@@ -87,6 +88,7 @@ export function CatalogCard({
   connectionId?: string
   requests?: RequestRecord[]
 }) {
+  const features = useFeatures()
   const client = useQueryClient()
   const identity = title.kind === "movie" ? title.movie.tmdbId : title.series.tvdbId
   const previous = client.getQueryState(
@@ -106,7 +108,11 @@ export function CatalogCard({
   const libraries = [
     ...new Set(
       observed
-        ?.filter(server => server.inLibrary || server.status === "present" || server.status === "matched")
+        ?.filter(
+          server =>
+            features.allows("requests", server.connectionId) &&
+            (server.inLibrary || server.status === "present" || server.status === "matched")
+        )
         .map(server => server.name)
     ),
   ]
@@ -139,18 +145,22 @@ export function CatalogCard({
         </p>
         {matches?.map(record => (
           <p key={record.id} className="media-evidence">
-            Request · {recordStatus(record)}
+            Request · {requestProgress(record, features).status}
           </p>
         ))}
-        <p className="library-check">
-          {libraries.length ? `Previous library match · ${libraries.join(" · ")}` : "Open title to check libraries ›"}
-        </p>
+        {features.availability && (
+          <p className="library-check">
+            {libraries.length ? `Previous library match · ${libraries.join(" · ")}` : "Open title to check libraries ›"}
+          </p>
+        )}
       </TitleLink>
     </article>
   )
 }
 const kinds = { movie: "Movie", tv: "TV", artist: "Artist", release: "Release" }
 export function SavedRequestCard({ record, artwork }: { record: RequestRecord; artwork?: string | null }) {
+  const features = useFeatures()
+  const progress = requestProgress(record, features)
   const title = recordTitle(record)
   const data = title && titleData(title)
   const name = recordName(record)
@@ -182,19 +192,24 @@ export function SavedRequestCard({ record, artwork }: { record: RequestRecord; a
           </p>
           <h3>{name}</h3>
           <div id={statusId}>
-            <Progress
-              stage={recordStage(record)}
-              status={recordStatus(record)}
-              trackWatch={record.kind === "movie" || record.kind === "tv"}
-              watchStatus={recordWatchStatus(record)}
-            />
+            {record.kind === "movie" || record.kind === "tv" ? (
+              <Progress
+                stage={progress.stage}
+                status={progress.status}
+                confirmation={progress.confirmation}
+                trackWatch={progress.recording}
+                watchStatus={progress.watchStatus}
+              />
+            ) : (
+              <span className="badge info">{progress.status}</span>
+            )}
             {record.kind === "tv" && (
               <p className="media-evidence">
                 Sonarr · {record.progress.current} of {record.progress.total}{" "}
                 {record.progress.total === 1 ? "episode has a file" : "episodes have files"}
               </p>
             )}
-            <RequestWatchProgress record={record} />
+            {progress.watchStatus && <RequestWatchProgress record={record} />}
           </div>
         </div>
       </TitleLink>
@@ -213,6 +228,7 @@ export function RequestServices({
   compact?: boolean
   arrReason?: string
 }) {
+  const features = useFeatures()
   const services = [
     ...(record.arrStatus || record.arrUrl || arrReason
       ? [
@@ -228,15 +244,17 @@ export function RequestServices({
           },
         ]
       : []),
-    ...(record.mediaServers || []).map(server => ({
-      id: `${server.connectionId}:${server.libraryId || ""}`,
-      name: server.name,
-      kind: server.kind,
-      status: server.status,
-      url: server.nativeUrl,
-      reason:
-        server.reason === "No identity-associated library observation" ? "No library match recorded" : server.reason,
-    })),
+    ...(record.mediaServers || [])
+      .filter(server => features.availability && features.allows("requests", server.connectionId))
+      .map(server => ({
+        id: `${server.connectionId}:${server.libraryId || ""}`,
+        name: server.name,
+        kind: server.kind,
+        status: server.status,
+        url: server.nativeUrl,
+        reason:
+          server.reason === "No identity-associated library observation" ? "No library match recorded" : server.reason,
+      })),
   ]
   if (!services.length) return null
   const rows = services.map(service => (
@@ -297,10 +315,11 @@ export function TitleRequest({
   onOpenSaved?: () => void
   onConnectionChange?: (connectionId: string) => void
 }) {
+  const features = useFeatures()
   const dialog = useId()
   const client = useQueryClient()
   const [requestedCollection, setCollection] = useState<{ ref: CollectionRef; movie: RequestPreview }>()
-  const collectionMode = !!requestedCollection
+  const collectionMode = features.tmdb && !!requestedCollection
   const [collectionEdit, setCollectionEdit] = useState(0)
   const previewKey = collectionMode ? `${dialog}/collection/${collectionEdit}` : dialog
   const [collectionResult, setCollectionResult] = useState<CollectionResult>()
@@ -313,13 +332,13 @@ export function TitleRequest({
     connectionId: source.id,
     ...settings,
     ...(title.kind === "movie"
-      ? { tmdbId: title.movie.tmdbId, collectionId: requestedCollection?.ref.tmdbId }
+      ? { tmdbId: title.movie.tmdbId, collectionId: collectionMode ? requestedCollection.ref.tmdbId : undefined }
       : { tvdbId: title.series.tvdbId, seriesType }),
   }
   const preview = useQuery({ ...requestPreview(input, previewKey, refresh), placeholderData: keepPreviousData })
   const route = preview.data ?? requestedCollection?.movie
   const connection = arrs.find(item => item.id === route?.connectionId)
-  const collection = requestedCollection?.ref ?? route?.collection
+  const collection = features.tmdb && (requestedCollection?.ref ?? route?.collection)
   const artwork = collectionOptions(connection?.id ?? "", requestedCollection?.ref.tmdbId ?? 0)
   const parts = useQuery({
     ...artwork,
@@ -414,7 +433,7 @@ export function TitleRequest({
     onPendingChange?.(true)
     setError(undefined)
     try {
-      if (requestedCollection && title.kind === "movie") {
+      if (collectionMode && title.kind === "movie") {
         const result = await submitCollectionRequest(title.movie.tmdbId, source.id, requestedCollection.ref.tmdbId, {
           ...settings,
           routeToken: route.routeToken,
@@ -468,11 +487,13 @@ export function TitleRequest({
             <AppLogo kind={source.kind} />
             <strong>{connection?.name ?? "Destination unavailable"}</strong>
           </p>
-          <p className="small">{preview.data.reason}</p>
-          <p className="small muted">Original language · {preview.data.originalLanguage || "Unknown"}</p>
+          {(features.rules || settings.overrideConnectionId) && <p className="small">{preview.data.reason}</p>}
+          {features.tmdb && (
+            <p className="small muted">Original language · {preview.data.originalLanguage || "Unknown"}</p>
+          )}
         </div>
       )}
-      {(route?.problem || route?.detailsProblem) && (
+      {(route?.problem || (features.tmdb && route?.detailsProblem)) && (
         <div className={route.problem ? "notice status-error" : "notice"} role={route.problem ? "alert" : "status"}>
           {route.problem || route.detailsProblem}
           <button type="button" className="btn" disabled={preview.isFetching} onClick={retryPreview}>
@@ -759,7 +780,7 @@ export function TitleRequest({
             className={record.problem ? "notice status-error" : "notice neutral"}
             role={record.problem ? "alert" : "status"}
           >
-            {record.problem || recordStatus(record)}
+            {record.problem || requestProgress(record, features).status}
           </p>
           <Link className="btn" to="/requests" search={{ requestId: record.id }} onClick={onOpenSaved}>
             Open saved request

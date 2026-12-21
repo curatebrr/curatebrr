@@ -2,7 +2,7 @@
 
 export default async function ({ page, api, appURL, assert, wait, capture, navigate, upstream }) {
   const fixture = process.env.GROUP_FIXTURE ?? "both"
-  await navigate("Connections")
+  if (fixture !== "none") await navigate("Connections")
   const requests = upstream.requests().length
   const saved = (await api("GET", "/api/connections")).json
   const kinds = fixture === "both" ? ["radarr", "silo"] : fixture === "none" ? [] : [fixture]
@@ -13,9 +13,9 @@ export default async function ({ page, api, appURL, assert, wait, capture, navig
     return result.json
   }
   const before = await read()
-  assert.equal(before.origin, "existing")
-  assert.equal(before.active, false)
-  assert.equal(before.chosen, false)
+  assert.equal(before.origin, process.env.GROUP_ORIGIN ?? "existing")
+  assert.equal(before.active, true)
+  assert.equal(before.chosen, true)
   assert.equal(before.settings.sources.tmdbApi, true)
   const proposed = structuredClone(before.settings)
   for (const mask of [0, 1, 2, 3, 4, 5, 6, 7]) {
@@ -33,8 +33,14 @@ export default async function ({ page, api, appURL, assert, wait, capture, navig
   assert.deepEqual(await read(), before)
   assert.deepEqual(upstream.requests().slice(requests), [], "preview must not reach upstreams")
 
-  const expected = ["/api/auth/me", "/api/discover", "/api/events", "/api/mismatches", "/api/plays",
-    "/api/recently-added", "/api/servers", "/api/stats/watch", "/api/streams"]
+  assert.equal(before.setupPending,false)
+  const expected = ["/api/auth/me"]
+  const landing = {none:"Connections",radarr:"Discover",silo:"Playing",both:"Home"}[fixture]
+  if(kinds.length)expected.push("/api/events")
+  if(fixture==="none")expected.push("/api/connections")
+  if(fixture==="radarr")expected.push("/api/connections","/api/discover")
+  if(fixture==="silo")expected.push("/api/connections","/api/people","/api/plays","/api/streams","/api/viewers")
+  if(fixture==="both")expected.push("/api/discover","/api/mismatches","/api/plays","/api/recently-added","/api/servers","/api/stats/watch","/api/streams")
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 })
     const paths = new Set()
@@ -44,16 +50,16 @@ export default async function ({ page, api, appURL, assert, wait, capture, navig
       if (url.pathname.startsWith("/api/")) paths.add(url.pathname)
       if (url.hostname === "image.tmdb.org") artwork = true
     }
-    page.on("response", collect)
+    page.on("request", collect)
     await page.goto(appURL + "/", { waitUntil: "domcontentloaded" })
-    await page.getByRole("heading", { name: "Home", exact: true }).waitFor()
-    await page.getByRole("heading", { name: /^New and trending/ }).waitFor()
+    await page.getByRole("heading", { name: landing, exact: true }).waitFor()
+
     await wait(1500)
-    page.off("response", collect)
+    page.off("request", collect)
     console.log(fixture, width, [...paths].sort())
-    assert.deepEqual([...paths].sort(), expected)
-    assert.ok(artwork, "baseline includes TMDB artwork")
-    assert.equal(await page.locator(".nav a").count(), 12)
-    await capture("home-" + width, fixture + " after upgrade, all nine original Home paths")
+    assert.deepEqual([...paths].sort(), expected.sort())
+    assert.equal(artwork,kinds.includes("radarr"))
+    if(fixture==="both")assert.equal(await page.locator(".nav a").count(), 12)
+    await capture("home-" + width, fixture + " after upgrade opens " + landing)
   }
 }

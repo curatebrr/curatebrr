@@ -15,20 +15,20 @@ info:
     require an enabled requester's own session and reject API keys. Missing or
     expired sessions return 401. The wrong role returns 403.
 
-    Once group choices are saved, an operation whose group or required
+    An operation whose group or required
     option is off or lacks setup returns 404 after the existing access check.
-    Connection setup, account management, sign-out and settings preview
+    Connection setup, account management, sign-out, household screens and group settings
     remain available. Shared reads include only connections in use.
     Event streams recheck readiness before sending and can close when
-    subscriptions change. An unchosen install keeps its existing routes.
+    subscriptions change.
     The preview operation never saves a choice.
 
-    After group settings are saved, catalog responses can include the
+    Catalog, group and authenticated startup responses can include the
     Curatebrr-Sources header. Its comma-separated tokens start with selected,
     followed by permitted source names and library when request availability
     is ready. Household catalog responses can include only selected, tmdbApi
     and tmdbImages. A disabled source supplies no remote image URLs, including
-    on saved records. The header is absent before a selection.
+    on saved records. The header reflects saved settings, including on preview.
 
     Jellyfin and Emby profile routes reject API keys. Owners and enabled
     requesters link only their own profiles under /auth/profiles. A fresh
@@ -48,21 +48,51 @@ paths:
   /api/groups:
     get:
       operationId: readGroupSettings
-      summary: Inspect the owner's staged feature settings
+      summary: Read the owner's current settings and local readiness
       description: |
-        No groups are active through this interface yet. With chosen false,
-        settings shows the compatibility choices for this installation,
-        including disabled provider keys. Existing workers and screens keep
-        their current behavior. No connection is tested.
+        New installations start with Refreshes selected and outside sources
+        disabled. Setup stays pending until a successful save. An upgrade
+        keeps supported uses and provider choices. No connection is tested.
       security: [{session: []}, {apiKey: []}]
       responses:
         "200":
           description: Local settings and readiness
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/GroupPreview"}
+              schema: {$ref: "#/components/schemas/GroupResponse"}
         "401": {description: Sign in required}
         "403": {description: Owner required}
+        "500": {description: Settings unavailable}
+    put:
+      operationId: saveGroupSettings
+      summary: Save the full selection and finish setup
+      description: |
+        Send settings and the opaque version from the latest read. Include
+        every group, option, source and connection ID. On conflict, reload
+        and reconcile the newer choices before trying again.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [settings, version]
+              properties:
+                settings: {$ref: "#/components/schemas/GroupSettings"}
+                version: {type: string, minLength: 1}
+      responses:
+        "200":
+          description: Saved choices and current readiness
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GroupResponse"}
+        "400": {description: Invalid or incomplete settings or missing version}
+        "401": {description: Sign in required}
+        "403": {description: Owner required}
+        "409": {description: Settings or connections changed since the last read}
+        "415": {description: Use application/json}
         "500": {description: Settings unavailable}
   /api/groups/preview:
     post:
@@ -84,7 +114,7 @@ paths:
           description: Proposed settings with the current installation origin and revisions
           content:
             application/json:
-              schema: {$ref: "#/components/schemas/GroupPreview"}
+              schema: {$ref: "#/components/schemas/GroupResponse"}
         "400": {description: Invalid option, unsupported use, incomplete inventory or invalid body}
         "401": {description: Sign in required}
         "403": {description: Owner required}
@@ -207,6 +237,33 @@ paths:
         '400': {description: Invalid revision or edits}
         '403': {description: Permission denied}
         '409': {description: Changed or unconfirmed request. Refresh the queue and review again.}
+  /api/household/screens:
+    get:
+      operationId: householdScreens
+      summary: Read only the current requester's available screens
+      description: |
+        Available even while Requests or household access is paused.
+        Movie and TV searches need permission and a usable lookup selection.
+        Discover requires video discovery. Downloads requires availability checks.
+      security: [{session: []}]
+      responses:
+        "200":
+          description: Private screen choices without connection or provider details
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [paused, discover, movies, tv, downloads]
+                properties:
+                  paused: {type: boolean}
+                  discover: {type: boolean}
+                  movies: {type: boolean}
+                  tv: {type: boolean}
+                  downloads: {type: boolean}
+        "401": {description: Sign in required}
+        "403": {description: Enabled requester session required}
+        "503": {description: Settings unavailable}
   /api/household/search:
     get:
       summary: Search permitted titles through the household lookup server
@@ -1392,6 +1449,8 @@ paths:
         "200":
           description: >-
             Initial event followed by coalesced change events. Reconnect reloads current state.
+            A named groups event carries an empty JSON object after a settings or connection change.
+            Read /api/groups again. The stream can close after this event when subscriptions change.
             While any client listens, a `streams` event (event: streams) announces that /api/streams
             changed: a stream started, stopped, paused, resumed or jumped, or a media server stopped
             or started answering.
@@ -1414,6 +1473,10 @@ paths:
                 properties:
                   setupRequired: {type: boolean}
                   authenticated: {type: boolean}
+                  groups:
+                    description: Current settings for authenticated owners only
+                    allOf:
+                      - {$ref: "#/components/schemas/GroupResponse"}
                   requester:
                     type: object
                     additionalProperties: false
@@ -1869,7 +1932,12 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/User"
+                allOf:
+                  - {$ref: "#/components/schemas/User"}
+                  - type: object
+                    required: [groups]
+                    properties:
+                      groups: {$ref: "#/components/schemas/GroupResponse"}
         "401":
           description: Valid session or API key required
         "403": {description: Owner access required}
@@ -2062,6 +2130,7 @@ paths:
         "400": {description: Invalid connection or selected library ID}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
+        "409": {description: Settings or connections changed since the last read}
         "410": {description: Plex PIN expired; start a new PIN flow}
         "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
   /api/connections/libraries:
@@ -2405,11 +2474,17 @@ components:
       required: true
       schema: {type: string}
   schemas:
-    GroupPreview:
+    GroupResponse:
       type: object
-      required: [active, chosen, origin, revisions, settings, resolved]
+      required: [active, chosen, origin, revisions, settings, resolved, version, setupPending, kinds]
       properties:
-        active: {type: boolean, enum: [false], description: Runtime enforcement is staged}
+        active: {type: boolean, description: True for the saved selection and false for a proposed preview}
+        version: {type: string, description: Opaque token for the saved settings and connections}
+        setupPending: {type: boolean, description: Whether the first setup choice still needs saving}
+        kinds:
+          type: object
+          description: Connection kind by saved ID
+          additionalProperties: {type: string}
         chosen: {type: boolean, description: Whether choices have been persisted}
         origin: {type: string, enum: [fresh, existing], description: Schema origin when migration 0052 ran}
         revisions:
@@ -2534,16 +2609,17 @@ components:
             Keyed by saved connection ID. Arrs support Requests and Refreshes.
             Media servers and Discord support all three for supported actions.
             Tautulli supports Playback only. Pause retains selections.
-          additionalProperties:
-            type: object
-            additionalProperties: false
-            required: [requests, playback, refreshes, recentlyAdded, paused]
-            properties:
-              requests: {type: boolean}
-              playback: {type: boolean}
-              refreshes: {type: boolean}
-              recentlyAdded: {type: boolean, description: Plex and Silo only}
-              paused: {type: boolean}
+          additionalProperties: {$ref: "#/components/schemas/ConnectionUses"}
+    ConnectionUses:
+      type: object
+      additionalProperties: false
+      required: [requests, playback, refreshes, recentlyAdded, paused]
+      properties:
+        requests: {type: boolean}
+        playback: {type: boolean}
+        refreshes: {type: boolean}
+        recentlyAdded: {type: boolean, description: Plex and Silo only}
+        paused: {type: boolean}
     ProfileError:
       type: object
       additionalProperties: false
@@ -3777,6 +3853,16 @@ components:
               - type: object
                 required: [kind]
                 properties:
+                  uses:
+                    description: |
+                      Save uses atomically with connection metadata. Omit on
+                      creation for no uses. Omit on edit to preserve choices
+                      for the same kind. A change of kind resets omitted uses.
+                    allOf:
+                      - {$ref: "#/components/schemas/ConnectionUses"}
+                  groupVersion:
+                    type: string
+                    description: Optional settings version from GET /api/groups. A stale value prevents the write.
                   credential:
                     type: string
                     writeOnly: true

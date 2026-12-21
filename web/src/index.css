@@ -2652,9 +2652,9 @@ html { scroll-padding-block:12px; }
   }
 }
 @media(min-width:1200px) {
-  .home {display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,29%);grid-template-rows:repeat(3,max-content) 1fr;align-items:start;column-gap:26px;}
+  .home:has(>.home-playback):has(>.home-row) {display:grid;grid-template-columns:minmax(0,1fr) minmax(310px,29%);grid-template-rows:repeat(3,max-content) 1fr;align-items:start;column-gap:26px;}
   .home-row {min-width:0;}
-  .home>.home-playback {grid-column:2;grid-row:1/5;min-width:0;margin-top:0;padding:0 0 8px 20px;border-left:1px solid var(--line);}
+  .home:has(>.home-row)>.home-playback {grid-column:2;grid-row:1/5;min-width:0;margin-top:0;padding:0 0 8px 20px;border-left:1px solid var(--line);}
   .home>.heading+.home-row {margin-top:22px;}
   .home-playback .home-row:has(.home-quiet) {display:block;}
   .home-playback .home-row:has(#home-now) .home-head {display:flex;align-items:flex-start;margin-bottom:12px;}

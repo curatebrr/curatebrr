@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -56,34 +55,6 @@ func TestUIFixture(t *testing.T) {
 		}
 		t.Fatal("Missing Radarr fixture")
 	}
-	if config.Mode == "runtime" {
-		mask, err := strconv.Atoi(config.Folder)
-		require.NoError(t, err)
-		snap, err := db.GroupSettings(t.Context(), groups.Providers{})
-		require.NoError(t, err)
-		next := groups.Defaults()
-		for bit, g := range []groups.Group{groups.Requests, groups.Playback, groups.Refreshes} {
-			choice := next.Groups[g]
-			choice.Enabled = mask&(1<<bit) != 0
-			clear(choice.Options)
-			for o := range snap.Settings.Groups[g].Options {
-				choice.Options[o] = false
-			}
-			next.Groups[g] = choice
-		}
-		for id, c := range snap.Connections {
-			switch c.Kind {
-			case "radarr":
-				next.Connections[id] = groups.Uses{Requests: true, Refreshes: true}
-			case "silo":
-				next.Connections[id] = groups.Uses{Playback: true, Refreshes: true}
-			default:
-				next.Connections[id] = groups.Uses{}
-			}
-		}
-		require.NoError(t, db.SaveGroupSettings(t.Context(), snap, next))
-		return
-	}
 	if config.Mode == "tautulli" {
 		connections, err := db.Connections(t.Context())
 		require.NoError(t, err)
@@ -96,7 +67,7 @@ func TestUIFixture(t *testing.T) {
 			}
 		}
 		require.NotEmpty(t, pc.ID)
-		_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "tautulli", Name: "Tautulli", URL: config.Upstream + "/tautulli"}, "fixture-tautulli-secret")
+		_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "tautulli", Uses: &groups.Uses{Playback: true}, Name: "Tautulli", URL: config.Upstream + "/tautulli"}, "fixture-tautulli-secret")
 		require.NoError(t, err)
 		began := time.Unix(1700000000+2400*100, 0).UTC().Format(store.WatchTimeFormat)
 		p := store.Play{ServerKind: "plex", ServerID: "tautulli-plex", NativeID: "recorder-proof", Source: "recorder", NativeItemID: new("999"), Title: new("Recorded play"), StartedAt: began, EndedAt: time.Unix(1700000000+2400*100+50, 0).UTC().Format(store.WatchTimeFormat)}
@@ -183,7 +154,7 @@ func TestUIFixture(t *testing.T) {
 			}
 		}
 		require.Contains(t, []string{"managed-title", "digest-native-links"}, config.Mode)
-		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex Video", URL: config.Upstream + "/plex-video", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/server/library/Movies"}}}, SelectedLibraries: []string{"movies"}}, "fixture-plex-secret")
+		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Name: "Plex Video", URL: config.Upstream + "/plex-video", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/server/library/Movies"}}}, SelectedLibraries: []string{"movies"}}, "fixture-plex-secret")
 		require.NoError(t, err)
 		title := store.ArrTitle{ID: 9001, ExternalID: "tmdb:70001", Name: "Existing movie", Key: "/server/library/Movies/Existing", Path: "/server/library/Movies/Existing", Files: []store.ArrFile{{Path: "/server/library/Movies/Existing/current.mkv", Size: 42}}}
 		events := []store.ArrEvent{}
@@ -232,7 +203,7 @@ func TestUIFixture(t *testing.T) {
 	if config.Mode == "album-import" {
 		// A healthy Plex music server beside the seeded outage, so a Lidarr
 		// import has one reachable server to refresh and read.
-		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex Albums", URL: config.Upstream + "/plex-music", Libraries: []store.Library{{ID: "music", Name: "Music", Type: "artist", Paths: []string{"/server/library/Music"}}}, SelectedLibraries: []string{"music"}}, "fixture-plex-secret")
+		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Name: "Plex Albums", URL: config.Upstream + "/plex-music", Libraries: []store.Library{{ID: "music", Name: "Music", Type: "artist", Paths: []string{"/server/library/Music"}}}, SelectedLibraries: []string{"music"}}, "fixture-plex-secret")
 		require.NoError(t, err)
 		require.NoError(t, db.SaveServerHealth(t.Context(), plex, store.ServerHealth{RefreshCapable: true, RefreshStatus: "observed", ItemFilesStatus: "unproven"}))
 		return
@@ -411,7 +382,7 @@ func seedTokenRotation(t *testing.T, db *store.Store, upstream string, at time.T
 			lidarr = c
 		}
 	}
-	plex, err := db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Rotation Video", URL: upstream + "/plex-video", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/server/library/Movies"}}, {ID: "tv", Type: "show", Paths: []string{"/server/library/TV Shows"}}}, SelectedLibraries: []string{"movies", "tv"}}, "fixture-old-token")
+	plex, err := db.CreateConnection(ctx, store.Connection{Kind: "plex", Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Name: "Rotation Video", URL: upstream + "/plex-video", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/server/library/Movies"}}, {ID: "tv", Type: "show", Paths: []string{"/server/library/TV Shows"}}}, SelectedLibraries: []string{"movies", "tv"}}, "fixture-old-token")
 	require.NoError(t, err)
 	require.NoError(t, db.RecordLibraryCompareAttempt(ctx, plex, at))
 	for _, series := range []bool{false, true} {
@@ -437,7 +408,7 @@ func seedTokenRotation(t *testing.T, db *store.Store, upstream string, at time.T
 		}
 		require.NoError(t, db.CompleteRefresh(ctx, pending, nil))
 	}
-	music, err := db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Rotation Albums", URL: upstream + "/plex-music", Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/server/library/Music"}}}, SelectedLibraries: []string{"music"}}, "fixture-old-token")
+	music, err := db.CreateConnection(ctx, store.Connection{Kind: "plex", Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Name: "Rotation Albums", URL: upstream + "/plex-music", Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/server/library/Music"}}}, SelectedLibraries: []string{"music"}}, "fixture-old-token")
 	require.NoError(t, err)
 	require.NoError(t, db.RecordLibraryCompareAttempt(ctx, music, at))
 	folder := "/server/library/Music/Fixture Artist/Fixture Album"

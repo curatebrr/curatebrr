@@ -1,12 +1,24 @@
-# Feature settings preview
+# Groups and connection uses
 
-Owners can read `GET /api/groups` and send the returned `settings` object with edits to `POST /api/groups/preview`. Both operations read local configuration only. The response includes `active: false`. No endpoint saves choices or changes the running app yet. The [OpenAPI contract](openapi.yaml) lists the options, supported uses and seven independent outside sources.
+Choose any combination after creating the owner. Reopen **Connections → Manage groups** to change it. You can turn everything off and still manage connections, test them and link accounts. Each connection has its own switches. Adding a connection selects supported uses for the groups you picked. Review those uses before saving. **Pause** preserves them.
+
+| Group | Start with | Optional work |
+| --- | --- | --- |
+| Requests | Radarr for movies, Sonarr for TV or Lidarr for music | Discover, availability, household access, tags and rules |
+| Playback | A media server | Recording, play history, statistics and Tautulli import |
+| Refreshes | An Arr and a media server | Confirmation, retries, comparison and report-only comparison |
+
+Choose Recently added separately for each group and on each eligible server. **Turn off Recently added everywhere** clears it across groups. Enable Discord, storage anchors or path mapping only where needed. A configured service can be temporarily unavailable without losing its place in navigation.
+
+Requests alone opens Discover when configured, otherwise Search. Playback alone opens Playing. Refreshes alone opens Activity. Combined setups open Home when it has content. A permitted bookmark takes precedence. An owner opening a disabled page sees **Turned off**. A requester opens their own Discover or Search, or a private pause message. Owners and requesters never share a settings response.
 
 ## Installation and upgrade
 
-Migration 0052 records the schema origin once. An empty database with earlier migrations is existing even if it has no connections or owner. A database created by a build with 0052 has origin fresh forever. Use `Store.FreshSchema()` to tell whether this launch started from scratch. A later launch on a database created during staging must preserve the setup as an upgrade.
+A new database starts with Refreshes selected, Recording selected for Playback and all seven outside sources off. Choosing only Requests during setup selects Discover unless you explicitly changed it. Enable the TMDB API for video discovery. Its image switch is separate. TVDB images, MusicBrainz, Fanart.tv, Cover Art Archive and other remote poster URLs each have their own switch too. Bundled keys do not turn these on.
 
-No rows in `feature_groups` means unchosen. For compatibility the preview shows all existing uses supported by each connection kind, with existing provider opt-outs. Workers and screens continue their previous behavior while staging. Never use the preview to start a job. New installations at activation will start with Refreshes selected, recording selected for Playback, and every outside source off. The initial Requests-only choice selects Discover. Preserve an explicit opt-out.
+Migration 0052 recorded schema origin. Migration 0054 adds setup progress and a settings version. The server writes first-launch choices in the migration transaction. On a restart, unfinished setup resumes. Databases created before activation, including those created between migrations 0052 and 0054, keep supported connection uses and previous provider settings and opt-outs. This applies to empty databases too. A saved selection always wins.
+
+Owners can read `GET /api/groups`, check a complete settings object with `POST /api/groups/preview` locally, and save it with its version using `PUT /api/groups`. Reopen after a conflict. See the [OpenAPI contract](openapi.yaml). Requesters get only their own screen permissions from `GET /api/household/screens`.
 
 ## Reading a selection
 

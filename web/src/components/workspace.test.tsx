@@ -137,7 +137,7 @@ test("Activity filters request server state, links each title to its page and op
   expect(await screen.findByText("Storage unavailable")).toBeTruthy()
 })
 
-test("a renamed Lidarr source still opens its refresh receipt and explains deferred music history", async () => {
+test("a renamed Lidarr source still opens its refresh receipt without implying a file confirmation", async () => {
   serve(path =>
     path.startsWith("/api/ui/activity?")
       ? {
@@ -177,8 +177,8 @@ test("a renamed Lidarr source still opens its refresh receipt and explains defer
   )
   fireEvent.click(await screen.findByRole("button", { name: "Refresh receipt for Random Access Memories" }))
   const receipt = within(await screen.findByRole("dialog", { name: "Refresh receipt" }))
-  expect(await receipt.findByText(/^Lidarr triggers refreshes only\./)).toBeTruthy()
-  expect(screen.getByText("Music imports · Trigger only")).toBeTruthy()
+  expect(await receipt.findByText(/^Lidarr reports the import through its webhook\./)).toBeTruthy()
+  expect(screen.getByText("Music imports · Webhook")).toBeTruthy()
 })
 
 test("mismatches refresh one title and Check now requests a compare", async () => {

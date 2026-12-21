@@ -1,3 +1,4 @@
+import { features } from "@/lib/groups"
 import { QueryClient } from "@tanstack/react-query"
 import { authStatusOptions, watchSessionChanges } from "@/lib/auth"
 import { appBase } from "@/lib/app-path"
@@ -23,6 +24,9 @@ void initialStatus.then(
       status.authenticated &&
       !status.requester &&
       !status.setupRequired &&
+      !status.groups?.setupPending &&
+      features(status.groups).landing === "/" &&
+      features(status.groups).recentlyAdded &&
       location.pathname === appBase &&
       !location.search &&
       !documentSession.aborted

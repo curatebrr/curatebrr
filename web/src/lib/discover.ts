@@ -1,4 +1,5 @@
 import { queryOptions } from "@tanstack/react-query"
+import type { useFeatures } from "@/lib/groups"
 import { z } from "zod"
 import { albumArt, artistSchema } from "@/lib/music"
 import { apiRequest } from "@/lib/ui-api"
@@ -29,6 +30,7 @@ const discoverySchema = z.object({
   rows: z.array(
     z.object({
       name: z.string(),
+      kind: z.enum(["movie", "tv", "album"]).optional(),
       status: z.string(),
       reason: z.string().optional(),
       coverage: z.string().optional(),
@@ -49,3 +51,28 @@ export const discoverOptions = queryOptions({
   queryFn: async () => discoverySchema.parse(await (await apiRequest("/api/discover")).json()),
   retry: false,
 })
+
+export function visibleDiscovery(data: Discovery, features: ReturnType<typeof useFeatures>): Discovery {
+  const allowed = (item: { connectionId: string }) => features.allows("requests", item.connectionId)
+  const rows = data.rows
+    .filter(row => {
+      const kind = row.kind ?? (row.name === "Upcoming albums" ? "album" : row.cards[0]?.kind)
+      return kind === "album" ? features.albumDiscovery : features.videoDiscovery && (!kind || features[kind])
+    })
+    .map(row => ({
+      ...row,
+      albums: row.albums?.filter(allowed),
+      cards: row.cards
+        .filter(card => features[card.kind])
+        .map(card => ({
+          ...card,
+          managedBy: card.managedBy.filter(allowed),
+          targets: card.targets.filter(allowed),
+        })),
+    }))
+  const unavailable =
+    features.videoDiscovery &&
+    data.status === "unavailable" &&
+    (!rows.length || rows.some(row => row.name !== "Upcoming albums" && row.status !== "available"))
+  return { rows, status: unavailable ? "unavailable" : "available" }
+}

@@ -48,6 +48,8 @@ function visit(page: "sign-in" | "household" | "account", providers: Provider[],
   vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
     state.paths.push(url)
     const path = url.slice("/apps/curate".length)
+    if (path === "/api/household/screens")
+      return Response.json({ paused: false, discover: true, downloads: true, movies: true, tv: false })
     if (path === "/auth/status")
       return Response.json({
         setupRequired: false,

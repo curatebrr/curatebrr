@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query"
 import { z } from "zod"
+import { useFeatures } from "@/lib/groups"
 import { useAction } from "@/lib/ui-hooks"
 import { apiRequest, jsonRequest } from "@/lib/ui-api"
 import { Badge, QueryStatus } from "@/components/ui-common"
@@ -22,6 +23,12 @@ const progressSchema = z.object({
   cutoff: z.string(),
 })
 export function TautulliImport({ id }: { id: string }) {
+  const features = useFeatures()
+  if (!features.tautulli || !features.allows("playback", id)) return null
+  return <ImportProgress id={id} />
+}
+
+function ImportProgress({ id }: { id: string }) {
   const action = useAction()
   const endpoint = `/api/watch/tautulli/${encodeURIComponent(id)}`
   const query = useQuery({

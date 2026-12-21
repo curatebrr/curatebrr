@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { Poster } from "@/components/poster"
 import { useEffect, useRef } from "react"
 import { Link } from "@tanstack/react-router"
@@ -16,6 +17,7 @@ export function CollectionParts({
   arrs: Connection[]
   routes: Map<number, NonNullable<RequestPreview["parts"]>[number]>
 }) {
+  const { rules } = useFeatures()
   return (
     <section className="collection-parts" aria-label="Collection movies">
       <p className="small muted">
@@ -35,7 +37,7 @@ export function CollectionParts({
               <div>
                 <span className="collection-part-title">{part.title}</span>
                 <span className="small muted">{part.year || "Release date unknown"}</span>
-                {route && (
+                {rules && route && (
                   <span className="small">
                     {!route.managed && destination !== connection && `${destination} · `}
                     {route.reason}
@@ -65,6 +67,7 @@ export function CollectionResults({
   connection: string
   parts?: Exclude<CollectionOptions, { status: string }>["parts"]
 }) {
+  const features = useFeatures()
   const resultRef = useRef<HTMLElement>(null)
   useEffect(() => {
     resultRef.current?.scrollIntoView({ block: "nearest" })
@@ -104,7 +107,10 @@ export function CollectionResults({
           </li>
         ))}
       </ul>
-      <p className="small muted">Each movie follows its own request; open one to watch it reach the media server.</p>
+      <p className="small muted">
+        Each movie follows its own request. Open one to follow its progress
+        {features.availability && features.confirmation ? " to the media server" : " in Radarr"}.
+      </p>
     </section>
   )
 }

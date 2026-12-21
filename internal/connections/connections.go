@@ -20,6 +20,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/emby"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/jellyfin"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
@@ -95,6 +96,8 @@ func New(db *store.Store, remote Remote, log zerolog.Logger, options ...Option) 
 }
 
 type input struct {
+	Uses              *groups.Uses       `json:"uses"`
+	GroupVersion      *string            `json:"groupVersion"`
 	Kind              string             `json:"kind"`
 	Name              string             `json:"name"`
 	URL               string             `json:"url"`
@@ -154,11 +157,15 @@ func connectionInput(w http.ResponseWriter, r *http.Request) (input, bool) {
 		fail(w, http.StatusBadRequest, "Unknown connection kind")
 		return in, false
 	}
+	if in.Uses != nil && !in.Uses.ValidFor(in.Kind) {
+		fail(w, http.StatusBadRequest, "Invalid connection use")
+		return in, false
+	}
 	return in, true
 }
 
 func (s *Service) prepareMetadata(w http.ResponseWriter, r *http.Request, in input, id string) (store.Connection, string, bool, bool) {
-	c := store.Connection{ID: id, Kind: in.Kind, Name: in.Name, URL: in.URL, ProfileID: in.ProfileID,
+	c := store.Connection{ID: id, Uses: in.Uses, GroupVersion: in.GroupVersion, Kind: in.Kind, Name: in.Name, URL: in.URL, ProfileID: in.ProfileID,
 		Libraries: []store.Library{}, SelectedLibraries: []string{}}
 	if in.Mapping != nil {
 		c.Mapping = *in.Mapping
@@ -336,11 +343,14 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 			c.Health = current.Health
 		}
 	}
-	if backfill && s.arrAdded != nil && (c.Kind == "radarr" || c.Kind == "sonarr") {
+	if rt.Active(c.ID) && backfill && s.arrAdded != nil && (c.Kind == "radarr" || c.Kind == "sonarr") {
 		s.arrAdded(c.ID)
 	}
-	if (c.Kind == "plex" || c.Kind == "silo") && s.serverSaved != nil {
+	if rt.Active(c.ID) && (c.Kind == "plex" || c.Kind == "silo") && s.serverSaved != nil {
 		s.serverSaved()
+	}
+	if value := rt.OutsideSources().BrowserSources(false); value != "" {
+		w.Header().Set("Curatebrr-Sources", value)
 	}
 	respond(w, status, s.connectionMetadata(c))
 }
@@ -471,7 +481,7 @@ func failRemote(w http.ResponseWriter, err error, fallback string) {
 }
 
 func (s *Service) storeError(w http.ResponseWriter, err error) {
-	if errors.Is(err, store.ErrConnectionChanged) {
+	if errors.Is(err, store.ErrConnectionChanged) || errors.Is(err, store.ErrGroupsChanged) {
 		fail(w, http.StatusConflict, "Connection changed, reload and try again")
 		return
 	}

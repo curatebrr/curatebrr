@@ -147,17 +147,15 @@ export async function presentTMDBAttribution({ page, navigate, capture, provisio
   ]) {
     if (variant === "Application credential missing") {
       await navigate("Discover")
-      await page.getByText(/Discovery unavailable/).waitFor()
-      await capture(
-        "discovery-missing-key-phone",
-        "Missing application credential leaves discovery unavailable with arr search available"
-      )
+      await page.getByRole("heading", { name: "Upcoming albums", exact: true }).waitFor()
+      assert.equal(await page.getByText(/Discovery unavailable/).count(), 0)
+      await capture("discovery-missing-key-phone", "Lidarr discovery works independently without a TMDB key")
       await navigate("Search")
       await page.getByLabel("Search titles", { exact: true }).fill("Moon")
       await page.getByRole("button", { name: "Search", exact: true }).click()
       await page.getByRole("link", { name: "View movie: Moon", exact: true }).click()
       const title = page.getByRole("article", { name: "Moon", exact: true })
-      await title.getByText("TMDB details unavailable.", { exact: true }).waitFor()
+      assert.equal(await title.getByText("TMDB details unavailable.", { exact: true }).count(), 0)
       await title.getByRole("button", { name: /^Request( options)?$/ }).click()
       const dialog = page.getByRole("dialog", { name: "Request Moon", exact: true })
       const requestMovie = dialog.getByRole("button", { name: "Request movie", exact: true })
@@ -174,6 +172,12 @@ export async function presentTMDBAttribution({ page, navigate, capture, provisio
       }
       await page.setViewportSize({ width: 390, height: 844 })
       await provision()
+      await navigate("Connections")
+      await page.getByRole("button", { name: "Manage groups" }).click()
+      const settings = page.getByRole("dialog", { name: "Groups and sources" })
+      await settings.getByRole("checkbox", { name: "TMDB API", exact: true }).check()
+      await settings.getByRole("button", { name: "Save changes" }).click()
+      await settings.waitFor({ state: "hidden" })
     }
     if (variant === "Discovery" || variant === "Account footer") {
       await navigate(variant === "Discovery" ? "Discover" : "Account")
@@ -341,6 +345,7 @@ export async function retainRequestConnection({ page, navigate, capture, until, 
     data: {
       kind: "radarr",
       name: "Radarr second",
+      uses: { requests: true },
       url: `${upstreamOrigin}/radarr-second`,
       credential: "fixture-second-radarr",
     },

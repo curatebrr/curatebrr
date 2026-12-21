@@ -14,6 +14,12 @@ The goal is to bring the separate views in Seerr, Autoscan, Tautulli and Kometa 
 
 The full product brief, with open questions and deferred ideas, is in [docs/ideas/curatebrr.md](docs/ideas/curatebrr.md).
 
+## Choose what to run
+
+After creating the owner, choose any combination of **Requests**, **Playback** and **Refreshes**. An Arr alone can handle requests. A media server alone can show live playback and record plays. For targeted refreshes, connect an Arr and a media server. No outside service is required. Review what each connection will do before saving it.
+
+Open **Connections → Manage groups** to change [groups and optional features](docs/groups.md). Fresh installations start with Refreshes selected and all outside sources off. Existing installations keep their uses and provider choices. Pause a connection to stop new work without losing its settings.
+
 ## Status
 
 [v0.1.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.1.0) is the first release. It supports [Jellyfin](#jellyfin-setup) and [Emby](#emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
@@ -133,7 +139,7 @@ echo "$data"
 ./bin/curatebrr --config-dir "$data" serve
 ```
 
-Save the absolute directory path. Open `http://127.0.0.1:7477/` and create the owner with a password of at least 12 characters. In another terminal, check that `curl -fsS http://127.0.0.1:7477/health` returns JSON with `"status":"ok"`. Sign out and stop the server with Ctrl+C. Restart with the same directory and sign in. If you see setup again, stop and check the directory.
+Save the absolute directory path. Open `http://127.0.0.1:7477/` and create the owner with a password of at least 12 characters. Choose the groups you want and click **Continue**. In another terminal, check that `curl -fsS http://127.0.0.1:7477/health` returns JSON with `"status":"ok"`. Sign out and stop the server with Ctrl+C. Restart with the same directory and sign in. If you see setup again, stop and check the directory.
 
 The generated `config.toml` uses `baseUrl = "/"` and `anchorPath = ""`. Leave both path mapping fields blank to use paths as reported. An optional anchor holds refreshes when its file is unavailable. Review existing settings before upgrades. Saved mappings and explicit anchor paths still apply, and environment variables override the file.
 
@@ -141,9 +147,9 @@ The generated `config.toml` uses `baseUrl = "/"` and `anchorPath = ""`. Leave bo
 
 Use disposable local accounts in separate browser profiles. Connect only test instances of Radarr, Sonarr and Plex with a small test library. Approval can add a title, change monitoring and start a search. Keep real download clients disconnected.
 
-1. As owner, set a quality profile and folder on each test destination. With several connections of the same kind, choose a household default for lookups. An automatic rule can send a title elsewhere, including anime to a different Sonarr. Check the destination and tags when reviewing each request.
+1. As owner, enable Requests, Household access and Availability. Select Requests on the test connections. Set a quality profile and folder on each test destination. With several connections of the same kind, choose a household default for lookups. An automatic rule can send a title elsewhere, including anime to a different Sonarr. Check the destination and tags when reviewing each request.
 2. In **Account**, use **Add requester** to create one requester with movies enabled and another with TV enabled. Enable both accounts and leave automatic approval off. Each requester signs in with a separate local password. Use at least 12 characters.
-3. Requesters start on **Discover**. Use **Search** to ask for a movie in the first profile and a season in the second. Each requester should see only their own pending request. Search uses the connected arrs. Official builds include TMDB access for trending titles.
+3. Requesters start on **Discover** when enabled with the TMDB API, otherwise **Search**. Use **Search** to ask for a movie in the first profile and a season in the second. Each requester should see only their own pending request. Search uses the connected arrs. Official builds include TMDB access for trending titles.
 4. As owner, open **Requests**, check the pending count and review the reason, destination and any overrides. Decline one request and approve the other. Pending and declined requests leave the test servers unchanged. If the destination changes, review it again before confirming.
 5. Check both requester profiles. One shows **Declined**, the other **Approved**. After the selected Plex library confirms the matching test file, the approved request shows **Available** in **My requests** and appears in that requester's **New downloads** on Discover. A play by another viewer should leave both profiles unchanged. Owner notes, server details and viewing history stay private.
 6. Only the owner can retry or recover a request. Check **Requests** for interruptions. Restore the original profile, folder and movie availability settings if a sent add needs them. If a reply was lost, wait for confirmation before taking action. A search without file or download evidence may stay unresolved.
@@ -707,7 +713,7 @@ curatebrr reads each Silo connection's ended plays on startup and every five min
 
 Silo's history capability controls availability. Older builds without that endpoint are supported when their history endpoint works. Unknown measures remain null, and only Silo's completion flag marks a Silo play complete. The authenticated `GET /api/plays` reads stored plays, newest first, with `limit` and an opaque `before` cursor. See [the API contract](docs/openapi.yaml). Watch tracking stores Silo history, records Plex streams, and imports older Tautulli plays through Connections. The Playing page shows what streams now and, below it, History: every stored play newest first, grouped by day, with filters for viewer or person, media server, media type, date range, title and a title search. History shows the time played alongside the runtime for music and video. Expand a play to see **Play duration**, paused time and final position. The **Completed** badge reflects the recorded result, even if the final position differs. Video plays under two minutes are hidden until you choose to show them, and fields a media server did not report show as Unknown. `GET /api/plays` takes the same filters. Routine watch polls log at debug level, which the default `INFO` log level hides; a connection's first failure logs a warning, and its recovery logs once at info. A poll cut short by shutdown is not logged.
 
-Home, at `/`, shows Now playing, Recently added, Plays for the last week or month (month by default) from the same counts as Play stats, New and trending, and Recently played. Recently added lists the 20 newest additions across selected Plex and Silo libraries, with All, Movies, TV and Music filters. Movies link to the movie, episodes to the series and albums to the artist when matched. Music lists Plex albums. Silo’s native catalog cannot list albums by date added.
+With all groups and options enabled, Home at `/` shows Now playing, Recently added, Plays for the last week or month (month by default) from the same counts as Play stats, New and trending, and Recently played. Recently added lists the 20 newest additions across selected Plex and Silo libraries, with All, Movies, TV and Music filters. Movies link to the movie, episodes to the series and albums to the artist when matched. Music lists Plex albums. Silo’s native catalog cannot list albums by date added.
 
 At startup and every `watchPollInterval`, curatebrr fills missing play libraries from the server that recorded the play. It reads Plex items in batches by rating key. For Silo it matches each catalog item's folders and file paths to the saved library roots. A moved item takes its current library. Removed items and ambiguous paths stay unknown. A new play of a missing item, a connection edit or a restart lets curatebrr look for it again. Play stats uses the latest library names read from each server, even for older plays.
 

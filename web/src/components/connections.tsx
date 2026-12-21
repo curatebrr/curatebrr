@@ -1,3 +1,5 @@
+import { GroupCheck, ManageGroups, SetupHints } from "@/components/groups"
+import { refreshGroups, useGroups, useFeatures, type Settings, type Uses } from "@/lib/groups"
 import { useNavigate, useSearch } from "@tanstack/react-router"
 import { defaultMinimumAvailability, requestOptions, saveRequestDefaults, type RequestDefaults } from "@/lib/requests"
 import { RequestDefaultsFields } from "@/components/request-defaults"
@@ -12,6 +14,11 @@ import { useId, useRef, useState, type FormEvent } from "react"
 import { z } from "zod"
 import { Badge, Heading, Modal, QueryStatus } from "@/components/ui-common"
 import {
+  availableKind,
+  groupKeys,
+  groupNames,
+  newUses,
+  supportedGroups,
   connectionKinds,
   connectionOptions,
   kindLabels,
@@ -55,10 +62,59 @@ function sameOrigin(left: string, right: string) {
     return false
   }
 }
+function ConnectionUses({
+  kind,
+  settings,
+  uses,
+  change,
+}: {
+  kind: Connection["kind"]
+  settings: Settings
+  uses: Uses
+  change: (value: Uses) => void
+}) {
+  function check(key: keyof Uses, label: string, off = false) {
+    return (
+      <GroupCheck
+        key={key}
+        label={label}
+        checked={uses[key]}
+        change={value => change({ ...uses, [key]: value })}
+        hint={off ? "Group off" : undefined}
+      />
+    )
+  }
+  return (
+    <fieldset className="connection-uses">
+      <legend>Used for</legend>
+      <div>
+        {supportedGroups(kind).map(key => check(key, groupNames[key], !settings.groups[key].enabled))}
+        {(kind === "plex" || kind === "silo") && check("recentlyAdded", "Recently added")}
+        {check("paused", "Pause")}
+      </div>
+      {uses.paused && (
+        <p className="small muted">
+          Pause keeps these choices. You can still test the connection.
+          {signsIn(kind) && " Profile sign-in stays available."}
+        </p>
+      )}
+    </fieldset>
+  )
+}
+
 function ConnectionEditor({ connection, onClose }: { connection: Connection | null; onClose: () => void }) {
   const client = useQueryClient()
   const formId = useId()
+  const current = useGroups()
+  const features = useFeatures()
+  const [snapshot] = useState(current)
   const [kind, setKind] = useState<Connection["kind"]>(connection?.kind ?? "silo")
+  function initialUses(value: Connection["kind"]) {
+    if (!snapshot) return undefined
+    if (connection?.kind === value) return snapshot.settings.connections[connection.id]
+    return newUses(value, snapshot.settings)
+  }
+  const [uses, setUses] = useState(() => initialUses(kind))
   const [name, setName] = useState(connection?.name ?? "")
   const [url, setURL] = useState(connection?.url ?? "")
   const [profiles, setProfiles] = useState<Profile[] | null>(null)
@@ -83,7 +139,20 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
   const canKeepCredential =
     connection?.kind === kind && (restricted ? connection.url === url : sameOrigin(connection.url, url))
   const arr = kind === "radarr" || kind === "sonarr" || kind === "lidarr"
-  const defaultsEditable = !!connection && arr && kind === connection.kind && url === connection.url
+  const settings = snapshot?.settings
+  const requests = !settings || (settings.groups.requests.enabled && !!uses?.requests && !uses.paused)
+  const refreshes = !settings || (settings.groups.refreshes.enabled && !!uses?.refreshes && !uses.paused)
+  const mappingEnabled =
+    !settings ||
+    groupKeys.some(key => uses?.[key] && settings.groups[key].enabled && settings.groups[key].options.mapping)
+  const webhookEnabled = arr && (refreshes || (requests && kind !== "lidarr"))
+  const defaultsEditable =
+    !!connection &&
+    arr &&
+    requests &&
+    kind === connection.kind &&
+    url === connection.url &&
+    features.allows("requests", connection.id)
   const options = useQuery({ ...requestOptions(connection?.id || ""), enabled: defaultsEditable })
   const [defaultsDraft, setDefaultsDraft] = useState<{ saved: RequestDefaults; value: RequestDefaults } | null>(null)
   const [defaultsError, setDefaultsError] = useState("")
@@ -108,7 +177,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
     setLibraries(null)
   }
   function input(): ConnectionInput {
-    const webhook = !arr
+    const webhook = !webhookEnabled
       ? {}
       : clearWebhook
         ? { webhookUsername: "", webhookPassword: "" }
@@ -167,11 +236,22 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
     }
     const response = await apiRequest(
       connection ? `/api/connections/${encodeURIComponent(connection.id)}` : "/api/connections",
-      jsonRequest(connection ? "PUT" : "POST", input())
+      jsonRequest(connection ? "PUT" : "POST", {
+        ...input(),
+        ...(snapshot && { uses, groupVersion: snapshot.version }),
+      })
     )
     if (response.status === 202) {
       setNotice("Waiting for Plex authorization. Authorize on Plex, then try again.")
       return
+    }
+    if (snapshot) {
+      try {
+        await refreshGroups(client)
+      } catch {
+        window.location.reload()
+        return
+      }
     }
     await client.invalidateQueries({ queryKey: ["ui"] })
     if (connection && (kind !== connection.kind || url !== connection.url))
@@ -214,6 +294,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
     const parsed = z.enum(connectionKinds).safeParse(value)
     if (!parsed.success) return
     setKind(parsed.data)
+    setUses(initialUses(parsed.data))
     invalidateProfiles()
     setCredential("")
     setWebhookUsername("")
@@ -263,9 +344,18 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
     >
       {error ? (
         <p className="notice status-error" role="alert">
-          {error instanceof APIRequestError
-            ? error.message
-            : "Connection request failed. Check the details and try again."}
+          {error instanceof APIRequestError && error.status === 409 && snapshot ? (
+            <>
+              Settings changed. Reload Connections before editing again.{" "}
+              <button type="button" className="btn" onClick={() => window.location.reload()}>
+                Reload
+              </button>
+            </>
+          ) : error instanceof APIRequestError ? (
+            error.message
+          ) : (
+            "Connection request failed. Check the details and try again."
+          )}
         </p>
       ) : null}
       {notice && (
@@ -278,9 +368,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
           <p className="small muted">
             Step 2 of 2 · {kindLabels[kind]}
             <br />
-            {restricted
-              ? "Select libraries for file refreshes. Leave all unchecked to monitor health only."
-              : "Only selected libraries are refreshed or compared. Selecting none is allowed."}
+            Choose which libraries curatebrr can use. You can change these selections later.
           </p>
           {libraries.map(library => (
             <label className="library" key={library.id}>
@@ -305,11 +393,13 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
             </label>
           ))}
           {libraries.length === 0 && <p className="empty">This server returned no libraries.</p>}
-          <div className="notice neutral" style={{ marginTop: 18 }}>
-            {restricted
-              ? "Only verified paths receive updates. The server may also check nearby files. Requests wait for the exact file and size."
-              : "A new media server starts its first compare. It sends no refreshes."}
-          </div>
+          {refreshes && (
+            <div className="notice neutral" style={{ marginTop: 18 }}>
+              {restricted
+                ? "Only verified paths receive updates. The server may also check nearby files."
+                : "Only selected libraries receive targeted refreshes."}
+            </div>
+          )}
         </>
       ) : (
         <form id={formId} onSubmit={next}>
@@ -318,11 +408,13 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
               <label className="field">
                 Kind
                 <select aria-label="Kind" value={kind} onChange={event => changeKind(event.target.value)}>
-                  {connectionKinds.map(value => (
-                    <option key={value} value={value}>
-                      {kindLabels[value]}
-                    </option>
-                  ))}
+                  {connectionKinds
+                    .filter(value => !settings || value === connection?.kind || availableKind(value, settings))
+                    .map(value => (
+                      <option key={value} value={value}>
+                        {kindLabels[value]}
+                      </option>
+                    ))}
                 </select>
               </label>
               <label className="field">
@@ -330,6 +422,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
                 <input value={name} onChange={event => setName(event.target.value)} required />
               </label>
             </div>
+            {settings && uses && <ConnectionUses settings={settings} uses={uses} kind={kind} change={setUses} />}
             {kind === "discord" ? (
               <label className="field">
                 Discord webhook URL
@@ -476,7 +569,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
                 )}
               </>
             )}
-            {media && (
+            {media && mappingEnabled && (
               <>
                 <div className="formgrid">
                   <label className="field">
@@ -496,7 +589,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
                 </p>
               </>
             )}
-            {arr && (
+            {webhookEnabled && (
               <>
                 <div className="formgrid">
                   <label className="field">
@@ -542,12 +635,13 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
                 )}
                 <p className="small muted">
                   {kind === "lidarr"
-                    ? "Webhook refresh trigger only. No history or backfill."
-                    : "Adding this arr imports its current library without reading history or sending refreshes."}
+                    ? "Lidarr refreshes need a webhook. Album confirmation needs Plex."
+                    : "Imports are polled automatically. Whole-title deletions need a webhook."}
                 </p>
               </>
             )}
             {arr &&
+              requests &&
               (defaultsEditable ? (
                 <section className="detail-section">
                   <h3>Request defaults</h3>
@@ -637,8 +731,20 @@ function ConnectionRow({
 }) {
   const action = useAction()
   const client = useQueryClient()
-  const polls = connection.kind === "radarr" || connection.kind === "sonarr"
-  const arr = polls || connection.kind === "lidarr"
+  const data = useGroups()
+  const features = useFeatures()
+  const uses = data?.settings.connections[connection.id]
+  const refreshes = features.allows("refreshes", connection.id)
+  const requests = features.allows("requests", connection.id)
+  const active =
+    refreshes || requests || features.allows("playback", connection.id) || data?.resolved.recentlyAdded[connection.id]
+  const polls = (connection.kind === "radarr" || connection.kind === "sonarr") && (requests || refreshes)
+  const webhook =
+    polls ||
+    (connection.kind === "lidarr" &&
+      (!data || (!uses?.paused && !!uses?.refreshes && data.settings.groups.refreshes.enabled)))
+  const mapped =
+    !data || groupKeys.some(key => features.allows(key, connection.id) && data.settings.groups[key].options.mapping)
   const provider = providers?.find(item => item.connectionId === connection.id)
   return (
     <article className="connectionrow">
@@ -653,29 +759,33 @@ function ConnectionRow({
         <span className="mono">{connection.kind === "discord" ? "Webhook URL write-only" : connection.url}</span>
         <div className="tags">
           <Badge>Credentials write-only</Badge>
-          {isFileServer(connection.kind) && connection.health && <FileServerHealth health={connection.health} />}
+          {uses?.paused && <Badge tone="amber">Paused</Badge>}
+          {uses && !uses.paused && !active && <Badge>{provider ? "Sign-in only" : "No active uses"}</Badge>}
+          {active && isFileServer(connection.kind) && connection.health && (
+            <FileServerHealth health={connection.health} />
+          )}
           {polls && connection.health && (
             <Badge tone={connection.health.unhealthy ? "red" : "green"}>
               {connection.health.unhealthy ? "Poll failed" : "Poll healthy"}
             </Badge>
           )}
-          {isMedia(connection.kind) ? (
+          {active && isMedia(connection.kind) ? (
             connection.libraries
               .filter(library => connection.selectedLibraries.includes(library.id))
               .map(library => <Badge key={library.id}>{library.name || "Unnamed library"}</Badge>)
-          ) : connection.kind === "lidarr" ? (
-            <Badge>Refresh trigger only</Badge>
+          ) : connection.kind === "lidarr" && webhook ? (
+            <Badge>Webhook refreshes</Badge>
           ) : connection.kind === "discord" ? (
             <Badge>Webhook</Badge>
           ) : null}
-          {isMedia(connection.kind) && connection.selectedLibraries.length === 0 && (
+          {active && isMedia(connection.kind) && connection.selectedLibraries.length === 0 && (
             <Badge>No libraries selected</Badge>
           )}
         </div>
-        {isFileServer(connection.kind) && (
+        {refreshes && isFileServer(connection.kind) && (
           <span>Test checks access. Refresh depends on library coverage and permissions.</span>
         )}
-        {isMedia(connection.kind) && (
+        {mapped && isMedia(connection.kind) && (
           <span>
             <span className="label">Path mapping:</span>{" "}
             <span className="mono">
@@ -711,7 +821,7 @@ function ConnectionRow({
             )}
           </div>
         )}
-        {arr && <WebhookSetup connection={connection} />}
+        {webhook && <WebhookSetup connection={connection} />}
         {connection.kind === "tautulli" && <TautulliImport id={connection.id} />}
         {polls && connection.health?.unhealthy && (
           <span className="status-error" role="status">
@@ -771,6 +881,8 @@ function ConnectionRow({
   )
 }
 export function ConnectionsScreen() {
+  const groups = useGroups()
+  const client = useQueryClient()
   const query = useQuery(connectionOptions)
   const hasProfileServers = query.data?.some(item => signsIn(item.kind)) ?? false
   const providers = useQuery({ ...profileProviderOptions, enabled: hasProfileServers })
@@ -788,27 +900,39 @@ export function ConnectionsScreen() {
   }
   const [remove, setRemove] = useState<Connection | null>(null)
   const action = useAction()
+  const showSources =
+    !groups ||
+    query.data?.some(item => !isMedia(item.kind)) ||
+    connectionKinds.some(kind => !isMedia(kind) && availableKind(kind, groups.settings))
   return (
     <>
-      <Heading title="Connections" description="Manage media servers, arr sources, imports, and Discord.">
-        <button type="button" className="btn primary" onClick={() => setEditor({ connection: null })}>
-          <Plus className="icon" />
-          Add connection
-        </button>
+      <Heading title="Connections" description="Choose groups, outside sources and how each connection is used.">
+        <div className="actions connection-actions">
+          <ManageGroups />
+          <button type="button" className="btn primary" onClick={() => setEditor({ connection: null })}>
+            <Plus className="icon" />
+            Add connection
+          </button>
+        </div>
       </Heading>
+      <SetupHints />
       <QueryStatus pending={query.isPending} error={query.error} retry={query.refetch} />
       {hasProfileServers && providers.error && (
         <QueryStatus pending={false} error={providers.error} retry={providers.refetch} />
       )}
       {action.feedback}
       {query.data &&
-        [true, false].map(media => (
+        (showSources ? [true, false] : [true]).map(media => (
           <div key={String(media)}>
             <h2 className="sectionlabel">
               {media ? (
                 <>
                   Media servers <span className="muted">· Selected libraries only</span>
                 </>
+              ) : groups &&
+                !availableKind("discord", groups.settings) &&
+                !query.data.some(item => item.kind === "discord") ? (
+                "Sources"
               ) : (
                 "Sources & notifications"
               )}
@@ -836,8 +960,8 @@ export function ConnectionsScreen() {
         <div className="notice neutral" style={{ marginTop: 20 }}>
           <KeyRound className="icon" />
           <span>
-            Credentials are write-only. Connection tests read APIs without refreshing media. Discord tests do not post a
-            message.
+            Credentials are write-only. Tests check access without changing your library.
+            {(!groups || query.data?.some(item => item.kind === "discord")) && " Discord tests do not post a message."}
           </span>
         </div>
       )}
@@ -872,7 +996,10 @@ export function ConnectionsScreen() {
                 disabled={action.pending}
                 onClick={() =>
                   void action.run(
-                    () => apiRequest(`/api/connections/${encodeURIComponent(remove.id)}`, jsonRequest("DELETE")),
+                    async () => {
+                      await apiRequest(`/api/connections/${encodeURIComponent(remove.id)}`, jsonRequest("DELETE"))
+                      if (groups) await refreshGroups(client)
+                    },
                     "Connection removed.",
                     () => setRemove(null)
                   )
@@ -887,7 +1014,7 @@ export function ConnectionsScreen() {
             {isFileServer(remove.kind)
               ? `The device session stays active in ${kindLabels[remove.kind]}. Revoke it separately using ${kindLabels[remove.kind]} setup in the README.`
               : isMedia(remove.kind)
-                ? "Future refreshes and comparisons stop for this media server."
+                ? "This server will no longer be available to curatebrr."
                 : remove.kind === "discord"
                   ? "Discord notifications stop."
                   : "Ingestion stops. Existing event logs are retained."}

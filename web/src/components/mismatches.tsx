@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import "./mismatches.css"
 import { AppLogo } from "@/components/app-logo"
 import { displayTime } from "@/lib/ui-format"
@@ -258,31 +259,45 @@ export function FileComparison({
 }
 
 export function MismatchesScreen() {
+  const { comparison, retries, reportOnly, discord } = useFeatures()
+  const repair = retries && !reportOnly
   const query = useQuery(mismatchOptions)
   const action = useAction()
   const [refresh, setRefresh] = useState<Mismatch | null>(null)
   const [eventId, setEventId] = useState<string | null>(null)
   return (
     <>
-      <Heading title="Mismatches" description="Differences still present after a retry and the next pass.">
-        <button
-          type="button"
-          className="btn"
-          disabled={action.pending}
-          onClick={() =>
-            void action.run(
-              () => apiRequest("/api/compare", jsonRequest("POST")),
-              "Comparison queued for selected libraries. No refreshes or library scans sent."
-            )
-          }
-        >
-          <RefreshCw className="icon" />
-          Check now
-        </button>
+      <Heading
+        title="Mismatches"
+        description={
+          repair
+            ? "Differences still present after a retry and the next pass."
+            : "File differences in selected libraries."
+        }
+      >
+        {comparison && (
+          <button
+            type="button"
+            className="btn"
+            disabled={action.pending}
+            onClick={() =>
+              void action.run(
+                () => apiRequest("/api/compare", jsonRequest("POST")),
+                "Comparison queued for selected libraries. No refreshes or library scans sent."
+              )
+            }
+          >
+            <RefreshCw className="icon" />
+            Check now
+          </button>
+        )}
       </Heading>
-      <div className="notice neutral">
-        Check now compares paths and sizes on Silo and Plex. Open a difference before refreshing an old file.
-      </div>
+      {comparison && (
+        <div className="notice neutral">
+          Check now compares paths and sizes on Silo and Plex.{" "}
+          {repair && "Open a difference before refreshing an old file."}
+        </div>
+      )}
       {!refresh && action.feedback}
       <QueryStatus pending={query.isPending} error={query.error} retry={query.refetch} />
       {query.data && (
@@ -294,9 +309,11 @@ export function MismatchesScreen() {
                 {query.data.items.length} {query.data.items.length === 1 ? "title" : "titles"}
               </span>
             </h2>
-            <span className="small muted">
-              <span className="label">Last check:</span> {displayTime(query.data.lastCompare)}
-            </span>
+            {comparison && (
+              <span className="small muted">
+                <span className="label">Last check:</span> {displayTime(query.data.lastCompare)}
+              </span>
+            )}
           </div>
           {query.data.items.map(item => (
             <article className="mismatch" key={item.id}>
@@ -318,20 +335,24 @@ export function MismatchesScreen() {
               <div className="mismatchbottom">
                 <span className="small muted">
                   Since {displayTime(item.since)}
-                  {item.notified === true
-                    ? " · Discord notified"
-                    : item.notified === false
-                      ? " · Discord not notified"
-                      : ""}
+                  {!discord
+                    ? ""
+                    : item.notified === true
+                      ? " · Discord notified"
+                      : item.notified === false
+                        ? " · Discord not notified"
+                        : ""}
                 </span>
                 <div className="actions">
                   <button type="button" className="btn" onClick={() => setEventId(item.activityId)}>
                     Event log
                   </button>
-                  <button type="button" className="btn" disabled={action.pending} onClick={() => setRefresh(item)}>
-                    <RefreshCw className="icon" />
-                    Refresh now
-                  </button>
+                  {repair && (
+                    <button type="button" className="btn" disabled={action.pending} onClick={() => setRefresh(item)}>
+                      <RefreshCw className="icon" />
+                      Refresh now
+                    </button>
+                  )}
                 </div>
               </div>
             </article>

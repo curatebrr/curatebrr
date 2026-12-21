@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { AppLogo } from "@/components/app-logo"
 import { useState } from "react"
 import { useNow } from "@/lib/watch"
@@ -17,6 +18,8 @@ import {
 } from "@/lib/ui-api"
 
 function ServerCard({ server }: { server: MediaServer }) {
+  const f = useFeatures()
+  const refresh = f.allows("refreshes", server.id)
   const fileRefresh = server.kind === "jellyfin" || server.kind === "emby"
   const action = useAction()
   const anchorTone = server.anchor.state === "Present" ? "green" : server.anchor.state === "Missing" ? "amber" : "gray"
@@ -41,28 +44,40 @@ function ServerCard({ server }: { server: MediaServer }) {
         <dl className="kv">
           <dt>Endpoint</dt>
           <dd className="mono">{server.url}</dd>
-          <dt>Storage anchor</dt>
-          <dd>
-            <Badge tone={anchorTone}>{server.anchor.state}</Badge>
-          </dd>
-          {server.anchor.path && (
+          {f.anchor && (
             <>
-              <dt>Anchor path</dt>
-              <dd className="mono">{server.anchor.path}</dd>
+              <dt>Storage anchor</dt>
+              <dd>
+                <Badge tone={anchorTone}>{server.anchor.state}</Badge>
+              </dd>
+              {server.anchor.path && (
+                <>
+                  <dt>Anchor path</dt>
+                  <dd className="mono">{server.anchor.path}</dd>
+                </>
+              )}
             </>
           )}
-          <dt>Held refreshes</dt>
-          <dd>
-            {server.heldCount} {server.heldCount === 1 ? "folder" : "folders"} · {server.readyCount} ready to send
-            {!server.healthy && " · Waiting for recovery"}
-          </dd>
-          <dt>Last pass</dt>
-          <dd>
-            {displayTime(server.lastPass)}
-            {server.confirmedCount !== null && ` · ${server.confirmedCount} confirmed`}
-          </dd>
-          <dt>Next pass</dt>
-          <dd>{displayTime(server.nextPass)}</dd>
+          {refresh && (
+            <>
+              <dt>Held refreshes</dt>
+              <dd>
+                {server.heldCount} {server.heldCount === 1 ? "folder" : "folders"} · {server.readyCount} ready to send
+                {!server.healthy && " · Waiting for recovery"}
+              </dd>
+            </>
+          )}
+          {refresh && f.confirmation && (
+            <>
+              <dt>Last pass</dt>
+              <dd>
+                {displayTime(server.lastPass)}
+                {server.confirmedCount !== null && ` · ${server.confirmedCount} confirmed`}
+              </dd>
+              <dt>Next pass</dt>
+              <dd>{displayTime(server.nextPass)}</dd>
+            </>
+          )}
           <dt>{server.kind === "silo" ? "Silo build" : "Reachability"}</dt>
           <dd>
             {server.kind === "silo"
@@ -70,32 +85,36 @@ function ServerCard({ server }: { server: MediaServer }) {
               : `${server.consecutiveFailures} consecutive failures`}
           </dd>
         </dl>
-        {fileRefresh ? (
-          <p className="capabilities small muted">
-            Only verified files in selected libraries receive updates. The server may process nearby files.
-          </p>
-        ) : (
-          <div className="capabilities">
-            <p className="label">Probed capabilities</p>
-            <div className="actions">
-              <Badge tone={capability(server.capabilities.folderRefresh)}>
-                Folder refresh{server.capabilities.folderRefresh === null && " · Unproven"}
-              </Badge>
-              <Badge tone={capability(server.capabilities.filePathSize)}>
-                Check file path and size{server.capabilities.filePathSize === null && " · Unproven"}
-              </Badge>
+        {refresh &&
+          (fileRefresh ? (
+            <p className="capabilities small muted">
+              Only verified files in selected libraries receive updates. The server may process nearby files.
+            </p>
+          ) : (
+            <div className="capabilities">
+              <p className="label">Probed capabilities</p>
+              <div className="actions">
+                <Badge tone={capability(server.capabilities.folderRefresh)}>
+                  Folder refresh{server.capabilities.folderRefresh === null && " · Unproven"}
+                </Badge>
+                {f.confirmation ||
+                  (f.comparison && (
+                    <Badge tone={capability(server.capabilities.filePathSize)}>
+                      Check file path and size{server.capabilities.filePathSize === null && " · Unproven"}
+                    </Badge>
+                  ))}
+              </div>
+              <p className="small muted">
+                <span className="label">Last observed:</span> {displayTime(server.capabilities.observedAt)}
+              </p>
+              <p className="small muted">
+                The build number is for reference only. Unproven means the server has not demonstrated support yet.
+              </p>
             </div>
-            <p className="small muted">
-              <span className="label">Last observed:</span> {displayTime(server.capabilities.observedAt)}
-            </p>
-            <p className="small muted">
-              The build number is for reference only. Unproven means the server has not demonstrated support yet.
-            </p>
-          </div>
-        )}
+          ))}
       </div>
       <div className="actions">
-        {server.heldCount > 0 && (
+        {refresh && server.heldCount > 0 && (
           <button
             type="button"
             className="btn"
@@ -115,13 +134,13 @@ function ServerCard({ server }: { server: MediaServer }) {
           Connection
         </Link>
       </div>
-      {server.heldCount > 0 && server.healthy && server.readyCount === 0 && (
+      {refresh && server.heldCount > 0 && server.healthy && server.readyCount === 0 && (
         <p className="small muted" style={{ padding: "0 20px 17px" }}>
           {server.heldCount} held {server.heldCount === 1 ? "folder is" : "folders are"} not ready to send yet. Each
           waits for its folder's quiet period and any refresh still pending.
         </p>
       )}
-      {!server.healthy && (
+      {refresh && !server.healthy && (
         <p className="small muted" style={{ padding: "0 20px 17px" }}>
           Sending is disabled while this server is unavailable.
         </p>
@@ -225,10 +244,18 @@ function LibrariesCard({ server }: { server: MediaServer }) {
 }
 
 export function ServersScreen() {
+  const f = useFeatures()
   const query = useQuery(serverOptions)
   return (
     <>
-      <Heading title="Media servers" description="Availability, shared storage, libraries and confirmation passes." />
+      <Heading
+        title="Media servers"
+        description={
+          f.confirmation
+            ? "Availability, shared storage, libraries and confirmation passes."
+            : "Availability and libraries."
+        }
+      />
       <QueryStatus pending={query.isPending} error={query.error} retry={query.refetch} />
       {query.data && (
         <>
@@ -243,12 +270,12 @@ export function ServersScreen() {
           {query.data.items.length === 0 && <p className="empty card">No media servers connected.</p>}
         </>
       )}
-      {!query.isPending && (
+      {f.refreshes && !query.isPending && (
         <div className="notice neutral" style={{ marginTop: 20 }}>
           <Library className="icon" />
           <span>
-            If configured, the storage anchor must be present for refreshes to run. Held work survives restarts and
-            resumes per server after recovery and the folder's quiet period.
+            {f.anchor && "If configured, the storage anchor must be present for refreshes to run."} Held work survives
+            restarts and resumes per server after recovery and the folder's quiet period.
           </span>
         </div>
       )}

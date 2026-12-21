@@ -29,15 +29,16 @@ var migrations embed.FS
 
 // Store owns the application database and encrypted connection credentials.
 type Store struct {
-	providers   groups.Providers
-	db          *sql.DB
-	freshSchema bool
-	credentials cipher.AEAD
-	now         func() time.Time
-	location    *time.Location
-	refreshWake chan struct{}
-	uiMu        sync.Mutex
-	uiChange    chan struct{}
+	providers      groups.Providers
+	activateGroups bool
+	db             *sql.DB
+	freshSchema    bool
+	credentials    cipher.AEAD
+	now            func() time.Time
+	location       *time.Location
+	refreshWake    chan struct{}
+	uiMu           sync.Mutex
+	uiChange       chan struct{}
 }
 
 // Option configures a store before migrations and credential loading.
@@ -89,6 +90,11 @@ func Open(ctx context.Context, path string, options ...Option) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
+	if s.activateGroups && !s.freshSchema {
+		if err := s.upgradeGroups(ctx); err != nil {
+			return nil, errors.Join(err, db.Close())
+		}
+	}
 	return s, nil
 }
 
@@ -100,17 +106,14 @@ type migration struct {
 	version int
 }
 
-func (s *Store) migrate(ctx context.Context, source fs.FS) error {
-	_, err := s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+func (s *Store) migrate(ctx context.Context, source fs.FS) (err error) {
+	_, err = s.db.ExecContext(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version INTEGER PRIMARY KEY,
 		name VARCHAR(255) NOT NULL,
 		applied_at TIMESTAMP NOT NULL
 	)`)
 	if err != nil {
 		return fmt.Errorf("create migration ledger: %w", err)
-	}
-	if err := s.db.QueryRowContext(ctx, "SELECT NOT EXISTS (SELECT 1 FROM schema_migrations)").Scan(&s.freshSchema); err != nil {
-		return fmt.Errorf("read migration ledger: %w", err)
 	}
 	names, err := fs.Glob(source, "migrations/*.sql")
 	if err != nil {
@@ -133,24 +136,28 @@ func (s *Store) migrate(ctx context.Context, source fs.FS) error {
 	slices.SortFunc(pending, func(a, b migration) int {
 		return cmp.Compare(a.version, b.version)
 	})
-	for _, m := range pending {
-		if err := s.applyMigration(ctx, source, m); err != nil {
-			return fmt.Errorf("apply migration %s: %w", m.name, err)
-		}
-	}
-	return nil
-}
-
-func (s *Store) applyMigration(ctx context.Context, source fs.FS, m migration) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	defer func() {
-		if rollbackErr := tx.Rollback(); rollbackErr != nil && !errors.Is(rollbackErr, sql.ErrTxDone) {
-			err = errors.Join(err, rollbackErr)
+	defer rollbackConnection(tx, &err)
+	if err := tx.QueryRowContext(ctx, "SELECT NOT EXISTS (SELECT 1 FROM schema_migrations)").Scan(&s.freshSchema); err != nil {
+		return fmt.Errorf("read migration ledger: %w", err)
+	}
+	for _, m := range pending {
+		if err := s.applyMigration(ctx, tx, source, m); err != nil {
+			return fmt.Errorf("apply migration %s: %w", m.name, err)
 		}
-	}()
+	}
+	if s.freshSchema && s.activateGroups {
+		if err := s.writeGroups(ctx, tx, GroupSnapshot{}, groups.Defaults(), true); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+func (s *Store) applyMigration(ctx context.Context, tx *sql.Tx, source fs.FS, m migration) error {
 	var count int
 	if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM schema_migrations WHERE version = ?", m.version).Scan(&count); err != nil {
 		return err
@@ -182,5 +189,5 @@ func (s *Store) applyMigration(ctx context.Context, source fs.FS, m migration) (
 	if _, err := tx.ExecContext(ctx, "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", m.version, m.name, time.Now().UTC()); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return nil
 }

@@ -91,6 +91,12 @@ func Supported(kind string) Uses {
 	return Uses{}
 }
 
+// ValidFor checks the requested uses against the connection's capabilities.
+func (u Uses) ValidFor(kind string) bool {
+	allowed := Supported(kind)
+	return (!u.Requests || allowed.Requests) && (!u.Playback || allowed.Playback) && (!u.Refreshes || allowed.Refreshes) && (!u.RecentlyAdded || allowed.RecentlyAdded)
+}
+
 // Settings is a complete replacement, including explicit opt-outs.
 type Settings struct {
 	Groups      map[Group]Choice `json:"groups"`
@@ -143,8 +149,7 @@ func (s Settings) Validate(connections map[string]Connection) error {
 	}
 	for id, c := range connections {
 		u, ok := s.Connections[id]
-		allowed := Supported(c.Kind)
-		if !ok || u.Requests && !allowed.Requests || u.Playback && !allowed.Playback || u.Refreshes && !allowed.Refreshes || u.RecentlyAdded && !allowed.RecentlyAdded {
+		if !ok || !u.ValidFor(c.Kind) {
 			return errors.New("invalid connection use")
 		}
 	}
@@ -160,6 +165,11 @@ func (s Settings) Changed(next Settings, g Group) bool {
 	a, b := s.Groups[g], next.Groups[g]
 	if a.Enabled != b.Enabled || !maps.Equal(a.Options, b.Options) {
 		return true
+	}
+	for id, u := range next.Connections {
+		if _, exists := s.Connections[id]; !exists && (u.selected(g) || b.Options[RecentlyAdded] && u.RecentlyAdded) {
+			return true
+		}
 	}
 	for id, old := range s.Connections {
 		u := next.Connections[id]

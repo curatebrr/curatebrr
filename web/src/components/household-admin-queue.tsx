@@ -1,3 +1,4 @@
+import { useFeatures } from "@/lib/groups"
 import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useId, useState } from "react"
 import { Settings } from "@/components/request-defaults"
@@ -16,6 +17,7 @@ import { requestOptions } from "@/lib/requests"
 import { useSessionGuard } from "@/lib/ui-hooks"
 
 export function ApprovalQueue() {
+  const f = useFeatures()
   const queue = useQuery(approvalQueue)
   const pending = queue.data?.length
   const accounts = useQuery({ ...requesters, enabled: !!pending })
@@ -60,7 +62,9 @@ export function ApprovalQueue() {
                 account={accounts.data.find(account => account.id === item.requesterId)}
                 servers={servers.data.filter(
                   server =>
-                    server.arrGeneration !== undefined && server.kind === (item.kind === "movie" ? "radarr" : "sonarr")
+                    f.allows("requests", server.id) &&
+                    server.arrGeneration !== undefined &&
+                    server.kind === (item.kind === "movie" ? "radarr" : "sonarr")
                 )}
                 onDecision={setMessage}
               />
@@ -262,6 +266,7 @@ function DestinationSummary({ item, server }: { item: Approval; server?: Connect
   const options = useQuery(requestOptions(server && !d.managed ? server.id : ""))
   useSessionGuard(options.error)
   const profile = options.data?.qualityProfiles.find(p => p.id === d.qualityProfileId)
+  const { tags, rules } = useFeatures()
   const included = ruleTags(item)
   return (
     <dl>
@@ -304,14 +309,18 @@ function DestinationSummary({ item, server }: { item: Approval; server?: Connect
           )}
         </>
       )}
-      {!!included?.length && (
+      {tags && rules && !!included?.length && (
         <>
           <dt>Rule tags</dt>
           <dd>{included.map(tag => tag.label).join(", ")}</dd>
         </>
       )}
-      <dt>Manual tags</dt>
-      <dd>{item.edits.tags?.map(tag => tag.label).join(", ") || "None"}</dd>
+      {tags && (
+        <>
+          <dt>Manual tags</dt>
+          <dd>{item.edits.tags?.map(tag => tag.label).join(", ") || "None"}</dd>
+        </>
+      )}
     </dl>
   )
 }
@@ -333,6 +342,7 @@ function DestinationEditor({
   onCancel: () => void
   onReview: () => void
 }) {
+  const { tags, rules } = useFeatures()
   const explicit = edits.overrideConnectionId
   const id = explicit || (item.edits.overrideConnectionId ? "" : item.destination.connectionId)
   const server = servers.find(server => server.id === id)
@@ -356,7 +366,7 @@ function DestinationEditor({
               })
             }
           >
-            <option value="">Use request rules</option>
+            <option value="">{rules ? "Use request rules" : "Use server defaults"}</option>
             {explicit && !server && (
               <option value={explicit} disabled>
                 Unavailable
@@ -380,7 +390,7 @@ function DestinationEditor({
         {options.isSuccess && server && (
           <Settings
             defaults
-            emptyLabel={explicit ? "Use server defaults" : "Use request rules"}
+            emptyLabel={explicit || !rules ? "Use server defaults" : "Use request rules"}
             options={options.data}
             profile={edits.qualityProfileId ? String(edits.qualityProfileId) : ""}
             root={edits.rootFolderPath}
@@ -389,7 +399,7 @@ function DestinationEditor({
           />
         )}
       </div>
-      {(server || edits.tags?.length) && (
+      {tags && (server || edits.tags?.length) && (
         <TagPicker
           key={id}
           connectionId={server?.id ?? ""}

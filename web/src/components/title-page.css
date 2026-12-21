@@ -48,6 +48,8 @@
 @media(min-width:1024px) {
   .title-record .title-layout {grid-template-areas:"poster head sources" "body body body";grid-template-columns:160px minmax(0,1fr) minmax(290px,35%);gap:0 22px;}
   .title-record .source-overview {align-self:center;}
+  .title-record .title-layout:has(.source-overview:empty) {grid-template-areas:"poster head" "body body";grid-template-columns:160px minmax(0,1fr);}
+  .title-record .source-overview:empty {display:none;}
   .title-record.has-hero .source-overview {padding-top:92px;}
   .title-record .title-evidence {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 24px;}
   .title-evidence>:is([aria-labelledby=events-heading],:only-child,:has(.file-comparison)) {grid-column:1/-1;}
