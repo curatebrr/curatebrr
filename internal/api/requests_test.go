@@ -136,11 +136,11 @@ func (f *movieAPI) call(method, target string, value any, signedIn bool) *httpte
 	return w
 }
 
-func (f *movieAPI) restart() {
+func (f *movieAPI) restart(options ...store.Option) {
 	f.t.Helper()
 	require.NoError(f.t, f.db.Close())
 	var err error
-	f.db, err = store.Open(f.t.Context(), f.path)
+	f.db, err = store.Open(f.t.Context(), f.path, options...)
 	require.NoError(f.t, err)
 	f.requests = requests.New(f.db, zerolog.New(&f.logs), f.transport, requests.WithClock(musicBrainzClock))
 	f.router, err = api.NewRouter(auth.New(f.db, false), connections.New(f.db, nil, zerolog.Nop()), api.WithRequests(f.requests.Routes()), api.WithActivity(http.HandlerFunc(f.requests.Activity)), api.WithActivityOpen(http.HandlerFunc(f.requests.OpenActivity)))

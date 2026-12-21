@@ -232,3 +232,34 @@ func TestOptOutWhileDetailsAreInFlight(t *testing.T) {
 	close(resume)
 	<-done
 }
+
+func TestFanartReadinessAcrossRestart(t *testing.T) {
+	const poster = "https://assets.fanart.tv/movie/snow.jpg"
+	f := newMovieAPI(t, requestTransport(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/base/api/v3/movie/lookup", r.URL.Path)
+		return radarrResponse(200, `[{"tmdbId":42,"title":"Snow","posterUrl":"`+poster+`"}]`), nil
+	}))
+	for _, tt := range []struct {
+		name                   string
+		key, selected, visible bool
+	}{
+		{"missing key", false, true, false},
+		{"configured", true, true, true},
+		{"opted out with key", true, false, false},
+		{"key removed", false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.selected {
+				chooseSources(t, f.db, groups.Fanart, groups.RemotePosters)
+			} else {
+				chooseSources(t, f.db, groups.RemotePosters)
+			}
+			f.restart(store.WithProviders(groups.Providers{Fanart: tt.key}))
+			w := f.call("GET", "/api/requests/search?term=Snow&connectionId="+f.connection.ID, nil, true)
+			require.Equal(t, 200, w.Code, w.Body.String())
+			require.Contains(t, w.Body.String(), "Snow")
+			require.Equal(t, tt.visible, strings.Contains(w.Header().Get("Curatebrr-Sources"), "fanart"))
+			require.Equal(t, tt.visible, strings.Contains(w.Body.String(), poster))
+		})
+	}
+}

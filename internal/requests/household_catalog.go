@@ -199,7 +199,7 @@ func (s *Service) householdCatalog(w http.ResponseWriter, r *http.Request) {
 		result = discovery
 	}
 	access := s.responseSources(ctx, w, true)
-	if discovery != nil && !access.Enabled(groups.TMDBAPI) {
+	if discovery != nil && !access.VideoDiscovery {
 		err = errCatalogUnavailable
 	}
 	for i := range discovery {
