@@ -4,9 +4,10 @@ import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 
-export default async function ({ api, navigate, assert, upstream, wait, until, restart }) {
+export default async function ({ api, appURL, navigate, assert, upstream, until, restart, capture, page }) {
   await navigate("Connections")
-  await wait(500)
+  await page.getByText("Radarr", { exact: true }).first().waitFor()
+  await capture("connections-before", "Owner can open Connections before making any choice")
   const { scratch } = JSON.parse(readFileSync(".evidence/verify/instance.json", "utf8"))
   const writer = join(scratch, "fixture.test")
   execFileSync("go", ["test", "-c", "-o", writer, "./web/e2e"], { env: { ...process.env, CGO_ENABLED: "0" } })
@@ -47,7 +48,7 @@ export default async function ({ api, navigate, assert, upstream, wait, until, r
   assert.ok(!upstream.requests().slice(start).some(r => /^\/(plex-down|discord|lidarr|sonarr)\//.test(r.path)))
 
   const film = { tmdbId: 81011, title: "New Snow", year: 2024 }
-  const added = { ...film, id: 9041, monitored: true, hasFile: false }
+  const added = { ...film, id: 9041, path: "/server/library/Movies/New Snow", monitored: true, hasFile: false }
   const folder = "/server/library/Movies/New Snow"
   const scan = "/silo/api/v2/scan"
   const movie = "/radarr/api/v3/movie"
@@ -65,26 +66,55 @@ export default async function ({ api, navigate, assert, upstream, wait, until, r
   }))
   fixture("quiet-held", folder)
   const input = { tmdbId: film.tmdbId, connectionId: connections.find(c => c.kind === "radarr").id, qualityProfileId: 4, rootFolderPath: "/radarr" }
+  // The poller can reuse its last sample. Wait for a fresh poll before starting the writes.
+  const live = read("streams")
+  await until(() => callCount(sessions, "GET"), "Silo received the sessions poll")
+  const began = Date.parse(upstream.requests().slice(before).find(r => r.path === sessions).at)
   const dispatch = api("POST", "/api/servers/" + silo.id + "/send-held")
   const submit = api("POST", "/api/requests", input)
-  const live = read("streams")
-  await until(() => callCount(scan) && callCount(movie) && callCount(sessions, "GET"), "All three calls reached their destinations")
+  await until(() => callCount(scan) && callCount(movie), "All three calls reached their destinations")
   choose(0)
+  assert.ok(Date.now() - began < 3000, "All upstream replies must still be pending when saving")
+  const late = { id: 9042, title: "Late arrival", tmdbId: 81012, path: "/server/library/Movies/Late arrival", hasFile: true }
+  late.movieFile = { id: 123, path: late.path + "/movie.mkv", size: 123 }
+  const gap = { id: 99001, movieId: late.id, movie: late, date: new Date().toISOString(),
+    eventType: "downloadFolderImported", data: { importedPath: late.movieFile.path } }
+  const nudge = async () => {
+    const response = await fetch(appURL + "/webhooks/arr/" + input.connectionId, {
+      method: "POST",
+      headers: { Authorization: "Basic " + Buffer.from("fixture-webhook-user:fixture-webhook-password").toString("base64") },
+      body: JSON.stringify({ eventType: "Download" }),
+    })
+    assert.equal(response.status, 204)
+  }
+  await nudge()
   for (const path of ["requests", "streams", "ui/activity"]) assert.equal((await read(path)).status, 404)
   const [sent, accepted] = await Promise.all([dispatch, submit, live])
   assert.equal(sent.status, 202, sent.text)
   assert.ok(accepted.status >= 200 && accepted.status < 300, accepted.text)
+  const history = "/radarr/api/v3/history/since"
+  assert.equal(callCount(history, "GET"), 0)
   upstream.clearRoutes()
-  upstream.route("GET " + movie, 200, [added])
+  upstream.route("GET " + movie, 200, [added, late])
+  upstream.route("GET " + history, 200, [gap])
+  upstream.route("GET " + movie + "/" + late.id, 200, late)
   choose(7)
+  await nudge()
+  await until(() => callCount(movie + "/" + late.id, "GET") > 0, "Poll read the late import")
+  await until(() => {
+    try { fixture("runtime-history", late.path); return true } catch { return false }
+  }, "Late import updated inventory without queueing")
   assert.equal((await read("servers")).json.items.find(c => c.id === silo.id).readyCount, 0)
   assert.doesNotMatch((await read("streams")).text, /Gap viewer/)
   assert.match((await read("requests")).text, /New Snow/)
+  const polls = callCount(history, "GET")
   await restart()
   assert.equal((await read("groups")).json.chosen, true)
   assert.match((await read("requests")).text, /New Snow/)
   assert.equal((await read("servers")).json.items.find(c => c.id === silo.id).readyCount, 0)
-  await wait(1000)
+  await until(() => callCount(history, "GET") > polls, "Restart polled the overlap again")
+  fixture("runtime-history", late.path)
+  assert.equal(callCount(movie + "/" + late.id, "GET"), 1)
   assert.equal(callCount(scan), 1)
   assert.equal(callCount(movie), 1)
   console.log("Switched off during Radarr add, Silo scan and Silo playback. One add, one scan, no stale session across restart.")

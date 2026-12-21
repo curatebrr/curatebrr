@@ -41,8 +41,8 @@ func (s *Store) GroupSettings(ctx context.Context, p groups.Providers) (_ GroupS
 	return snapshot, tx.Commit()
 }
 
-func groupRows(ctx context.Context, tx *sql.Tx, query string, read func(*sql.Rows) error) error {
-	rows, err := tx.QueryContext(ctx, query)
+func groupRows(ctx context.Context, tx *sql.Tx, query string, read func(*sql.Rows) error, args ...any) error {
+	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
 	}

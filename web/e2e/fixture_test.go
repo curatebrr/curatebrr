@@ -39,6 +39,23 @@ func TestUIFixture(t *testing.T) {
 	db, err := store.Open(t.Context(), filepath.Join(config.Directory, "curatebrr.db"), store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
+	if config.Mode == "runtime-history" {
+		connections, err := db.Connections(t.Context())
+		require.NoError(t, err)
+		for _, source := range connections {
+			if source.Kind != "radarr" {
+				continue
+			}
+			seen, err := db.ArrHasHistoryID(t.Context(), source.ID, 99001)
+			require.NoError(t, err)
+			require.True(t, seen)
+			pending, err := db.PendingRefreshFolder(t.Context(), config.Folder)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			return
+		}
+		t.Fatal("Missing Radarr fixture")
+	}
 	if config.Mode == "runtime" {
 		mask, err := strconv.Atoi(config.Folder)
 		require.NoError(t, err)

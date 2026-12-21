@@ -187,30 +187,11 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	}
 	// Check the observed vector inside the same transaction as target capture.
 	// Nil observations mean a held delivery, which requires no pending activity.
-	activity, err := tx.QueryContext(ctx, "SELECT connection_id, revision FROM refresh_pending WHERE folder = ?", folder)
+	matches, err := s.matchesPending(ctx, tx, folder, observed)
 	if err != nil {
 		return nil, err
 	}
-	count, valid := 0, true
-	for activity.Next() {
-		var source, revision string
-		if err := activity.Scan(&source, &revision); err != nil {
-			return nil, errors.Join(err, activity.Close())
-		}
-		count++
-		found := false
-		for _, previous := range observed {
-			if previous.ConnectionID == source && previous.Revision == revision {
-				found = true
-				break
-			}
-		}
-		valid = valid && found
-	}
-	if err := errors.Join(activity.Err(), activity.Close()); err != nil {
-		return nil, err
-	}
-	if !valid || (len(observed) > 0 && count == 0) {
+	if !matches {
 		return nil, ErrRefreshChanged
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,

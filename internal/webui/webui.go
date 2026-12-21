@@ -227,7 +227,7 @@ func (s *Service) readSnapshot(ctx context.Context, servers bool) (snapshot, err
 		return data, err
 	}
 	data.pending = slices.DeleteFunc(data.pending, func(row store.PendingRefresh) bool {
-		return !rt.Allows(groups.Refreshes, row.ConnectionID) || row.CompareOnly && !rt.CompareWrites()
+		return !rt.AllowsPending(row)
 	})
 	data.held = slices.DeleteFunc(data.held, func(h store.HeldRefresh) bool { return !rt.AllowsHold(h) })
 	if servers {

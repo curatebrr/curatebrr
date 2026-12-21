@@ -54,12 +54,10 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 		return nil
 	}
 	folder, activity := pending[0].Folder, pending[0].ActivityAt
-	observed := make(map[string]string, len(pending))
 	for _, row := range pending {
 		if row.Folder != folder {
 			return errors.New("held activity must share one folder")
 		}
-		observed[row.ConnectionID] = row.Revision
 		if row.ActivityAt.After(activity) {
 			activity = row.ActivityAt
 		}
@@ -72,24 +70,9 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 	if err := currentConnection(ctx, tx, c); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT connection_id, revision FROM refresh_pending WHERE folder = ?", folder)
-	if err != nil {
+	matches, err := s.matchesPending(ctx, tx, folder, pending)
+	if err != nil || !matches {
 		return err
-	}
-	count, matches := 0, true
-	for rows.Next() {
-		var source, revision string
-		if err := rows.Scan(&source, &revision); err != nil {
-			return errors.Join(err, rows.Close())
-		}
-		count++
-		matches = matches && observed[source] == revision
-	}
-	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-		return err
-	}
-	if count == 0 || !matches {
-		return nil
 	}
 	var ordinaryHold int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = FALSE`, c.ID, folder).Scan(&ordinaryHold); err != nil {

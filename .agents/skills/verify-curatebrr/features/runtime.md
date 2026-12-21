@@ -6,7 +6,7 @@ Owners can preview choices without activating them. This journey uses the store 
 
 - `runtime-masks` checks the eight combinations of Requests, Playback and Refreshes with optional work switched off. Connections remains accessible. Only the selected media server appears.
 - `runtime-pause` waits for a Radarr add, a targeted Silo scan and a Silo sessions read to reach the loopback stub. It turns all groups off before those replies arrive, resumes and restarts the same binary on the same database.
-- `runtime-recovery` checks the stored request, held count, live sessions and upstream writes. The add and scan must occur once each.
+- `runtime-recovery` checks the stored request, held count, live sessions and upstream writes. The add and scan must occur once each. A webhook during the pause starts no poll. Late history updates inventory on resume without queuing a scan, even when the next startup poll sees it again.
 
 ## How to get to it (user POV)
 

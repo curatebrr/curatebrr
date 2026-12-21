@@ -216,3 +216,26 @@ func TestPausedAlbumRechecksReleaseBeforeSending(t *testing.T) {
 	require.NoError(t, err)
 	require.Empty(t, pending)
 }
+
+func TestPausedSourceDoesNotBlockAnotherArrInSameFolder(t *testing.T) {
+	ctx := t.Context()
+	f := newPassFixture(t)
+	other, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Other movies", URL: "http://other.invalid"}, "other")
+	require.NoError(t, err)
+	f.importTitle(t)
+	f.now = f.now.Add(time.Minute)
+	snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+	require.NoError(t, err)
+	snap.Settings.Connections[f.source.ID] = groups.Uses{Refreshes: true, Paused: true}
+	require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+	title := f.title()
+	require.NoError(t, f.db.SaveArrPoll(ctx, other, f.now, []store.ArrEvent{{
+		HistoryID: 2, TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: f.now, Payload: json.RawMessage(`{"data":{"importedPath":"/Movies/Test {tmdb-7}/movie.mkv"}}`),
+	}}, []store.ArrTitle{title}, false))
+	require.NoError(t, f.service.Dispatch(ctx, f.now.Add(time.Hour)))
+	require.Equal(t, 1, f.refreshes)
+	pending, err := f.db.PendingRefreshes(ctx)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, f.source.ID, pending[0].ConnectionID)
+}

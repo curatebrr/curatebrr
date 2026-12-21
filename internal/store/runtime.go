@@ -277,6 +277,11 @@ func (r Runtime) CompareWrites() bool {
 	return r.Option(groups.Refreshes, groups.Comparison) && !r.Option(groups.Refreshes, groups.ReportOnly)
 }
 
+// AllowsPending reports whether this source's part of a folder is active.
+func (r Runtime) AllowsPending(p PendingRefresh) bool {
+	return r.Allows(groups.Refreshes, p.ConnectionID) && (!p.CompareOnly || r.CompareWrites())
+}
+
 // AllowsHold checks the destination and the options needed by this delivery.
 func (r Runtime) AllowsHold(h HeldRefresh) bool {
 	return r.Allows(groups.Refreshes, h.ServerID) && (!h.Retry || r.Option(groups.Refreshes, groups.Retries)) && (!h.CompareOnly || r.CompareWrites())

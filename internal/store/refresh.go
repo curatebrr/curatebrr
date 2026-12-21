@@ -116,7 +116,7 @@ func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, id, folder string, 
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_pending WHERE connection_id = ? AND folder = ?", id, folder); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision,occurred_at) VALUES (?, ?, ?, ?,?)",
+	_, err := tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision, occurred_at) VALUES (?, ?, ?, ?, ?)",
 		id, folder, s.now().UTC().Format(time.RFC3339Nano), rand.Text(), occurred.UTC().Format(time.RFC3339Nano))
 	return err
 }
@@ -266,4 +266,34 @@ func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, source Connection
 		}
 	}
 	return nil
+}
+
+// matchesPending checks the same active subset for target capture and holds.
+// An observed source paused in flight still owns its revision. Ignore a paused
+// neighbor that the scheduler never reserved. Held delivery requires an empty
+// folder so it cannot retire another source's obligation.
+func (s *Store) matchesPending(ctx context.Context, tx *sql.Tx, folder string, pending []PendingRefresh) (bool, error) {
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	observed := make(map[string]string, len(pending))
+	for _, p := range pending {
+		observed[p.ConnectionID] = p.Revision
+	}
+	count, valid := 0, true
+	err = groupRows(ctx, tx, "SELECT connection_id, revision, compare_only FROM refresh_pending WHERE folder = ?", func(rows *sql.Rows) error {
+		var p PendingRefresh
+		if err := rows.Scan(&p.ConnectionID, &p.Revision, &p.CompareOnly); err != nil {
+			return err
+		}
+		revision, included := observed[p.ConnectionID]
+		if len(pending) > 0 && !included && !rt.AllowsPending(p) {
+			return nil
+		}
+		count++
+		valid = valid && included && revision == p.Revision
+		return nil
+	}, folder)
+	return valid && (len(pending) == 0 || count > 0), err
 }

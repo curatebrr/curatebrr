@@ -178,8 +178,11 @@ func (s *Service) schedule(ctx context.Context, now time.Time, completed chan<- 
 	}
 	count := 0
 	var deadline time.Time
+	// Independent Arr instances can share a folder. Only reserve active
+	// revisions so completing this attempt cannot consume another use's work.
+	rows = slices.DeleteFunc(rows, func(row store.PendingRefresh) bool { return !rt.AllowsPending(row) })
 	for _, group := range folders(rows) {
-		if !pendingAllowed(rt, group.rows) || s.covered(group.rows) {
+		if s.covered(group.rows) {
 			continue
 		}
 		due := group.latest.Add(s.quietPeriod)

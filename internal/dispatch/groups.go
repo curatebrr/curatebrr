@@ -14,7 +14,7 @@ import (
 
 func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 	for _, row := range rows {
-		if !rt.Allows(groups.Refreshes, row.ConnectionID) || row.CompareOnly && !rt.CompareWrites() {
+		if !rt.AllowsPending(row) {
 			return false
 		}
 	}
