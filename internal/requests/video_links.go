@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -23,7 +24,8 @@ func (s *Service) videoLinks(ctx context.Context, identity string, info *request
 		}) {
 			continue
 		}
-		link, err := s.videoLink(ctx, server, evidence.LibraryID, identity, info.Kind == "series")
+		reader := s.guarded(func(rt store.Runtime) bool { return rt.Allows(groups.Requests, server.ID) })
+		link, err := reader.videoLink(ctx, server, evidence.LibraryID, identity, info.Kind == "series")
 		if err != nil {
 			s.log.Debug().Err(err).Str("connectionId", server.ID).Str("libraryId", evidence.LibraryID).Str("identity", identity).Msg("Native title link omitted")
 		}

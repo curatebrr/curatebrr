@@ -24,6 +24,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/redact"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
@@ -136,7 +137,7 @@ func fail(w http.ResponseWriter, status int, err error) {
 }
 
 func (s *Service) connection(w http.ResponseWriter, r *http.Request, id string) (store.Connection, string, bool) {
-	c, key, err := s.db.ConnectionWithCredential(r.Context(), id)
+	c, key, err := s.requestConnection(r.Context(), id)
 	if err != nil {
 		fail(w, http.StatusNotFound, errors.New("arr connection unavailable"))
 		return c, "", false
@@ -156,6 +157,13 @@ func (s *Service) exchange(ctx context.Context, c store.Connection, key, method,
 }
 
 func (s *Service) exchangeArr(ctx context.Context, c store.Connection, key, method, endpoint string, query url.Values, input, target any) error {
+	transport := store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
+		return rt.Allows(groups.Requests, c.ID) && currentRequest(ctx, rt)
+	})
+	return sendArr(ctx, transport, c, key, method, endpoint, query, input, target)
+}
+
+func sendArr(ctx context.Context, transport http.RoundTripper, c store.Connection, key, method, endpoint string, query url.Values, input, target any) error {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	base, err := url.Parse(c.URL)
@@ -189,7 +197,10 @@ func (s *Service) exchangeArr(ctx context.Context, c store.Connection, key, meth
 		password, _ := address.User.Password()
 		r.SetBasicAuth(address.User.Username(), password)
 	}
-	response, err := s.transport.RoundTrip(r)
+	response, err := transport.RoundTrip(r)
+	if errors.Is(err, store.ErrPaused) {
+		return store.ErrPaused
+	}
 	if err != nil {
 		return &upstreamError{message: arrName(c) + " request failed"}
 	}
@@ -461,6 +472,12 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("choose one title and one compatible destination"))
 		return
 	}
+	ctx, err := s.beginRequest(r.Context(), false)
+	if err != nil {
+		fail(w, 409, store.ErrPaused)
+		return
+	}
+	r = r.WithContext(ctx)
 	lock := &s.movieMu
 	switch input.mediaKind() {
 	case "music":
@@ -471,7 +488,7 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 	lock.Lock()
 	unlock := sync.OnceFunc(lock.Unlock)
 	defer unlock()
-	rules, revision, ok := s.ruleSnapshot(w, r)
+	rules, revision, ok := s.ruleSnapshot(w, r, s.effectiveRules)
 	if !ok {
 		return
 	}
@@ -487,7 +504,7 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 			fail(w, 502, err)
 			return
 		}
-		_, current, ok := s.ruleSnapshot(w, r)
+		_, current, ok := s.ruleSnapshot(w, r, s.effectiveRules)
 		if !ok {
 			return
 		}

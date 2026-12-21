@@ -8,6 +8,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrApprovalChanged asks the owner to reload a stale revision or destination.
@@ -135,6 +137,13 @@ func (s *Store) updatePendingApproval(ctx context.Context, owner string, a Appro
 		return Approval{}, err
 	}
 	defer rollbackConnection(tx, &err)
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return Approval{}, err
+	}
+	if !rt.Option(groups.Requests, groups.Household) || state != "declined" && !rt.Allows(groups.Requests, a.Destination.ConnectionID) {
+		return Approval{}, ErrRequestDenied
+	}
 	var isOwner bool
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM users WHERE id=? AND role=?)", owner, RoleOwner).Scan(&isOwner); err != nil {
 		return Approval{}, err

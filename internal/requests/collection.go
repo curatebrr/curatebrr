@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
@@ -161,6 +162,11 @@ func (s *Service) submitCollection(w http.ResponseWriter, r *http.Request, c sto
 	result := collectionMonitoring{TMDBID: collection.ID, Name: collection.Name, Monitoring: "monitored"}
 	records := make([]store.MovieRequest, 0, len(targets))
 	for _, id := range targets {
+		rt, runtimeErr := s.db.Runtime(r.Context())
+		if runtimeErr != nil || !currentRequest(r.Context(), rt) || !rt.Allows(groups.Requests, c.ID) {
+			fail(w, 409, store.ErrPaused)
+			return
+		}
 		record, err := s.db.MovieRequestForTitle(r.Context(), owner, c.ID, c.ArrGeneration, id)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			fail(w, 500, errors.New("saved movie request unavailable"))

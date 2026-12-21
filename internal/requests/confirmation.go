@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -174,7 +175,7 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 }
 
 func (info *requestInfo) confirm(required []store.ArrFile, coverage fileCoverage, catalog *requestCatalog) {
-	if len(required) == 0 {
+	if len(required) == 0 || !catalog.runtime.Option(groups.Requests, groups.Availability) {
 		return
 	}
 	counts := map[string]int{}

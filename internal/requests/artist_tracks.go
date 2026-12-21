@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -91,6 +92,13 @@ func (a ArtistTracks) only(match func(ArtistTrack) bool) (*ArtistTrack, bool) {
 // a managed artist; when Lidarr cannot list them, plays keep an unknown album
 // rather than failing the read.
 func (s *Service) ArtistTracks(ctx context.Context, mbid string) (ArtistTracks, error) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return ArtistTracks{}, err
+	}
+	if !rt.Ready(groups.Requests) {
+		return ArtistTracks{}, ErrArtistNotFound
+	}
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		return ArtistTracks{}, err
@@ -98,7 +106,7 @@ func (s *Service) ArtistTracks(ctx context.Context, mbid string) (ArtistTracks, 
 	var failures error
 	var answered []lidarrCredential
 	for _, listed := range connections {
-		if listed.Kind != "lidarr" {
+		if listed.Kind != "lidarr" || !rt.Allows(groups.Requests, listed.ID) {
 			continue
 		}
 		// The endpoint and key come from one read, so an edit between reads cannot pair them wrongly.

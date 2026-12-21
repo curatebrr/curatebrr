@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -95,7 +96,7 @@ type activityEvidence struct {
 
 func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest, error) {
 	result := activityDigest{Movies: []activityTitle{}, Episodes: []activitySeries{}, Albums: []activityAlbum{}, Unavailable: map[string]string{}}
-	catalog := s.newRequestCatalog(ctx)
+	catalog := s.catalogFor(ctx, groups.Refreshes)
 	if catalog.err != nil {
 		return result, catalog.err
 	}
@@ -245,6 +246,9 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 			}
 		}
 	}
+	if catalog.runtime.Chosen && !catalog.runtime.Resolution.AlbumConfirmation {
+		return result, nil
+	}
 	rows, err := s.db.AlbumConfirmations(ctx, since)
 	if err != nil {
 		return result, err
@@ -295,6 +299,19 @@ func (s *Service) activityNativeURL(server store.Connection, libraryID, identity
 func (s *Service) OpenActivity(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	query := r.URL.Query()
+	allowed := func(rt store.Runtime) bool {
+		serverID := query.Get("connectionId")
+		if source := query.Get("lidarrId"); source != "" {
+			return albumAllowed(source, serverID)(rt)
+		}
+		return rt.Option(groups.Refreshes, groups.Confirmation) && rt.Allows(groups.Refreshes, serverID)
+	}
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil || !allowed(rt) {
+		http.NotFound(w, r)
+		return
+	}
+	s = s.guarded(allowed)
 	server, credential, err := s.db.ConnectionWithCredential(r.Context(), query.Get("connectionId"))
 	if err != nil || (server.Kind != "plex" && server.Kind != "silo") {
 		reason := "unsupported server kind"

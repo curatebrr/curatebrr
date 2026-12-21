@@ -16,6 +16,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -249,6 +250,10 @@ func releaseCoverage(album Album) MusicCoverage {
 	return MusicCoverage{Albums: 1, Tracks: tracks, Known: tracks > 0, Releases: []MusicReleaseScope{scope}}
 }
 func (s *Service) artistCoverage(ctx context.Context, c store.Connection, key string, artist Artist) (MusicCoverage, error) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Requests, groups.Availability) {
+		return MusicCoverage{}, err
+	}
 	if artist.ID <= 0 {
 		return MusicCoverage{}, nil
 	}
@@ -488,13 +493,17 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 		if err != nil {
 			return record, 0, err
 		}
+		revision, _ := ctx.Value(requestRevision{}).(int64)
+		resuming := revision > 0 && record.Action == "search"
 		ids := make([]int64, 0, len(albums))
 		allMonitored := true
 		for _, album := range albums {
 			if !profile.allowsAlbum(album) {
 				continue
 			}
-			ids = append(ids, album.ID)
+			if !resuming || !album.Monitored {
+				ids = append(ids, album.ID)
+			}
 			allMonitored = allMonitored && album.Monitored
 		}
 		if record.State == "accepted" && record.Problem == "" && artist.Monitored && artist.MonitorNewItems == "all" && allMonitored {
@@ -505,16 +514,19 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 			return record, 0, err
 		}
 		resource["monitored"], resource["monitorNewItems"] = true, "all"
-		if missing := missingTags(artist.Tags, tags); len(missing) > 0 {
+		missing := missingTags(artist.Tags, tags)
+		if len(missing) > 0 {
 			resource["tags"] = append(artist.Tags, missing...)
 		}
 		record, err = s.saveMusicAction(ctx, record, "search")
 		if err != nil {
 			return record, 0, err
 		}
-		var updated Artist
-		if err := s.exchange(ctx, c, key, "PUT", "/api/v1/artist/"+strconv.FormatInt(artist.ID, 10), nil, resource, &updated); err != nil {
-			return record, 0, err
+		if !resuming || !artist.Monitored || artist.MonitorNewItems != "all" || len(missing) > 0 {
+			var updated Artist
+			if err := s.exchange(ctx, c, key, "PUT", "/api/v1/artist/"+strconv.FormatInt(artist.ID, 10), nil, resource, &updated); err != nil {
+				return record, 0, err
+			}
 		}
 		if len(ids) > 0 {
 			if err := s.exchange(ctx, c, key, "PUT", "/api/v1/album/monitor", nil, map[string]any{"albumIds": ids, "monitored": true}, nil); err != nil {
@@ -829,7 +841,7 @@ func (s *Service) respondMusic(w http.ResponseWriter, r *http.Request, status in
 	_ = json.Unmarshal(record.Album, &album)
 	artist.ArrURL, album.ArrURL, album.Artist.ArrURL = "", "", ""
 	coverage := MusicCoverage{}
-	c, key, connectionErr := s.db.ConnectionWithCredential(r.Context(), record.ConnectionID)
+	c, key, connectionErr := s.requestConnection(r.Context(), record.ConnectionID)
 	current := connectionErr == nil && c.Kind == "lidarr" && c.ArrGeneration == record.ArrGeneration
 	if current {
 		if artist.ID > 0 {
@@ -851,8 +863,11 @@ func (s *Service) respondMusic(w http.ResponseWriter, r *http.Request, status in
 	if record.ReleaseGroupID != "" {
 		coverage = releaseCoverage(album)
 	}
-	reader := musicStatusReader{Service: s}
-	library := reader.musicStatus(r.Context(), record.ArtistMbid, artist.ArtistName, record.ReleaseGroupID, album.Title, coverage)
+	library := MusicLibraryStatus{Status: musicUnknown, Servers: []MusicServerStatus{}}
+	if !errors.Is(connectionErr, store.ErrPaused) {
+		reader := musicStatusReader{Service: s}
+		library = reader.musicStatus(r.Context(), record.ArtistMbid, artist.ArtistName, record.ReleaseGroupID, album.Title, coverage)
+	}
 	if libraryErr != nil {
 		library.Status, library.CompletenessKnown, library.Problem = musicUnknown, false, libraryErr.Error()
 	}
@@ -881,7 +896,7 @@ func (s *Service) getMusic(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(record.Artist, &artist)
 	_ = json.Unmarshal(record.Album, &album)
 	var libraryErr error
-	c, key, connectionErr := s.db.ConnectionWithCredential(r.Context(), record.ConnectionID)
+	c, key, connectionErr := s.requestConnection(r.Context(), record.ConnectionID)
 	if connectionErr == nil && c.Kind == "lidarr" && c.ArrGeneration == record.ArrGeneration {
 		current, _, readErr := s.managedArtist(r.Context(), c, key, record.ArtistMbid)
 		libraryErr = readErr

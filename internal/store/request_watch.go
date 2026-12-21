@@ -54,13 +54,13 @@ func (s *Store) OwnerRequestWatches(ctx context.Context, owner string) (map[stri
 // Seek distinct viewers and episode pairs through indexes, skipping repeat plays.
 func (s *Store) requestWatches(ctx context.Context, requested string, args []any, series bool) (map[string]*RequestWatch, error) {
 	identity := "tmdb_id"
-	scope := ""
+	scope := " AND " + eligiblePlay
 	episodes := ""
 	watched := "1"
 	episodeJoin := ""
 	if series {
 		identity = "tvdb_id"
-		scope = ` AND p.season_number IS NOT NULL AND p.episode_number IS NOT NULL AND p.season_number IN (SELECT value FROM json_each(r.seasons))`
+		scope += ` AND p.season_number IS NOT NULL AND p.episode_number IS NOT NULL AND p.season_number IN (SELECT value FROM json_each(r.seasons))`
 		episodes = `,episodes(request_id,identity,seasons,total,season,episode,watched) AS (
  SELECT r.id,r.identity,r.seasons,r.total,p.season_number,p.episode_number,1
  FROM requested r JOIN watch_plays p ON p.id=(SELECT p.id FROM watch_plays p WHERE p.tvdb_id=r.identity AND p.completed=TRUE` + scope + ` ORDER BY p.season_number,p.episode_number LIMIT 1)

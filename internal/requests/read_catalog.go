@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -20,6 +21,7 @@ type catalogIdentityKey struct {
 }
 
 type requestCatalog struct {
+	runtime       store.Runtime
 	now           time.Time
 	compareTimes  map[string]string
 	watches       map[string]*store.RequestWatch
@@ -42,9 +44,23 @@ type requestCatalogServer struct {
 }
 
 func (s *Service) newRequestCatalog(ctx context.Context) *requestCatalog {
+	return s.catalogFor(ctx, groups.Requests)
+}
+
+func (s *Service) catalogFor(ctx context.Context, group groups.Group) *requestCatalog {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return &requestCatalog{err: err}
+	}
 	all, err := s.db.Connections(ctx)
-	index := &requestCatalog{now: s.db.RequestTime(), connections: make(map[string]store.Connection, len(all)), err: err}
+	index := &requestCatalog{runtime: rt, now: s.db.RequestTime(), connections: make(map[string]store.Connection, len(all)), err: err}
 	for _, c := range all {
+		if !rt.Allows(group, c.ID) || group == groups.Refreshes && !rt.Option(group, groups.Confirmation) {
+			continue
+		}
+		if !rt.Option(group, groups.Mapping) {
+			c.Mapping = store.PathMapping{}
+		}
 		index.connections[c.ID] = c
 		if !c.MediaServer() || len(c.SelectedLibraries) == 0 {
 			continue

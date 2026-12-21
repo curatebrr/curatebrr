@@ -44,7 +44,11 @@ func (s *Service) requestHousehold(ctx context.Context, requester string, input 
 	if err != nil || prior.ID != "" {
 		return prior, err
 	}
-	rules, err := s.db.RequestRules(ctx)
+	ctx, err = s.beginRequest(ctx, true)
+	if err != nil {
+		return a, err
+	}
+	rules, err := s.effectiveRules(ctx)
 	if err != nil {
 		return a, err
 	}
@@ -60,10 +64,13 @@ func (s *Service) requestHousehold(ctx context.Context, requester string, input 
 	a.Scope.Title = title.Title
 	a.Scope.Source = source.ConnectionID
 	_, d, previewErr := s.previewApproval(ctx, a)
-	current, rulesErr := s.db.RequestRules(ctx)
+	current, rulesErr := s.effectiveRules(ctx)
 	live, sourceErr := s.db.HouseholdSource(ctx, a.Kind)
 	if previewErr != nil || rulesErr != nil || !reflect.DeepEqual(rules, current) || sourceErr != nil || live != source {
 		d = store.ApprovalDestination{Reason: "Review the request rules and destination before approving.", NeedsReview: true}
+	}
+	if _, err := s.beginRequest(ctx, true); err != nil {
+		return a, err
 	}
 	a.Destination = d
 	created, fresh, err := s.db.SubmitHousehold(ctx, a)

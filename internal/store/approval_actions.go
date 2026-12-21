@@ -9,6 +9,8 @@ import (
 	"errors"
 	"slices"
 	"strings"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrActionUncertain means a prior dispatch still needs upstream evidence.
@@ -58,6 +60,13 @@ func (s *Store) ReserveApprovalActions(ctx context.Context, a Approval, actions 
 		return false, err
 	}
 	defer rollbackConnection(tx, &err)
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	if !rt.Option(groups.Requests, groups.Household) || !rt.Allows(groups.Requests, a.Destination.ConnectionID) {
+		return false, ErrRequestDenied
+	}
 	if a.Automatic {
 		if err := checkAutomaticPolicy(ctx, tx, a); err != nil {
 			return false, err

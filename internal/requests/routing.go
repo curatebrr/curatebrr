@@ -15,6 +15,7 @@ import (
 	"strconv"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
@@ -67,7 +68,7 @@ func (s *Service) preview(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("choose one title and one compatible destination"))
 		return
 	}
-	rules, err := s.db.RequestRules(r.Context())
+	rules, err := s.effectiveRules(r.Context())
 	if err != nil {
 		s.log.Error().Err(err).Msg("Preview rules unavailable")
 		fail(w, 500, errors.New("request rules unavailable"))
@@ -185,6 +186,16 @@ func (s *Service) metadata(ctx context.Context, input submission) (tmdb.Details,
 
 func (s *Service) resolve(ctx context.Context, rules []store.RequestRule, input submission, live bool) (preview, error) {
 	var result preview
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return result, err
+	}
+	if !rt.Ready(groups.Requests) || !currentRequest(ctx, rt) ||
+		len(input.Tags) > 0 && !rt.Option(groups.Requests, groups.Tags) ||
+		input.Choice != "" && !rt.Option(groups.Requests, groups.Rules) {
+		return result, store.ErrPaused
+	}
+	ctx = pinRequest(ctx, rt)
 	details, collection, err := s.metadata(ctx, input)
 	if err != nil {
 		if input.CollectionID != 0 {
@@ -213,7 +224,7 @@ func (s *Service) resolve(ctx context.Context, rules []store.RequestRule, input 
 			}
 			lookup = provisional.ConnectionID
 		}
-		source, key, err := s.db.ConnectionWithCredential(ctx, lookup)
+		source, key, err := s.requestConnection(ctx, lookup)
 		if err != nil || source.Kind != "sonarr" {
 			s.log.Warn().Err(err).Str("connectionId", lookup).Msg("Sonarr lookup connection unavailable")
 			return result, errors.New("choose a Sonarr connection to look up this series")
@@ -244,7 +255,7 @@ func (s *Service) resolve(ctx context.Context, rules []store.RequestRule, input 
 			return result, nil
 		}
 	}
-	c, key, err := s.db.ConnectionWithCredential(ctx, result.ConnectionID)
+	c, key, err := s.requestConnection(ctx, result.ConnectionID)
 	if err != nil || c.Kind != arrKind(input.mediaKind()) {
 		s.log.Warn().Err(err).Str("connectionId", result.ConnectionID).Msg("Routing destination unavailable or incompatible")
 		result.Problem = "The destination is missing or incompatible. Fix the rule or choose another connection."

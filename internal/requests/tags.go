@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -30,6 +31,14 @@ func mergeTags(first, second []store.RequestTag) ([]store.RequestTag, error) {
 }
 
 func (s *Service) arrTags(ctx context.Context, c store.Connection, key string) ([]store.RequestTag, error) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !rt.Option(groups.Requests, groups.Tags) || !currentRequest(ctx, rt) {
+		return nil, store.ErrPaused
+	}
+	ctx = pinRequest(ctx, rt)
 	path := "/api/v3/tag"
 	if c.Kind == "lidarr" {
 		path = "/api/v1/tag"

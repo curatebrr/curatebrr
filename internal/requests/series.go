@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -613,6 +614,11 @@ func (s *Service) searchSeriesGaps(ctx context.Context, c store.Connection, key 
 // Reconcile reads requested series and searches newly discovered seasons in scope.
 // It never scans files or refreshes media servers.
 func (s *Service) Reconcile(ctx context.Context, id string) error {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Allows(groups.Requests, id) {
+		return err
+	}
+	ctx = pinRequest(ctx, rt)
 	c, key, err := s.db.ConnectionWithCredential(ctx, id)
 	if err != nil {
 		return err
@@ -624,9 +630,23 @@ func (s *Service) Reconcile(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
+	var owner string
+	if len(records) > 0 && !rt.Option(groups.Requests, groups.Household) {
+		owner, err = s.db.OwnerID(ctx)
+		if err != nil {
+			return err
+		}
+	}
 	var failures error
 	for _, record := range records {
-		failures = errors.Join(failures, s.reconcileSeriesRequest(ctx, c, key, record))
+		if owner != "" && record.OwnerID != owner {
+			continue
+		}
+		err := s.reconcileSeriesRequest(ctx, c, key, record)
+		if errors.Is(err, store.ErrPaused) {
+			break
+		}
+		failures = errors.Join(failures, err)
 	}
 	return failures
 }
@@ -642,6 +662,16 @@ func (s *Service) reconcileSeriesRequest(ctx context.Context, c store.Connection
 		return nil
 	}
 	updated, pollErr := s.reconcileSeries(ctx, c, key, record)
+	if errors.Is(pollErr, store.ErrPaused) {
+		if slices.Equal(record.Seasons, updated.Seasons) {
+			return pollErr
+		}
+		_, err := s.db.SaveSeriesRequest(context.WithoutCancel(ctx), updated)
+		if err != nil {
+			return err
+		}
+		return pollErr
+	}
 	if pollErr != nil {
 		updated.Problem = pollErr.Error()
 	} else if updated.State != "failed" {

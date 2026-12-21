@@ -6,6 +6,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // HouseholdSource identifies the lookup instance independently of destination rules.
@@ -38,6 +40,13 @@ func (s *Store) SaveHouseholdSource(ctx context.Context, kind string, source Hou
 	if kind != "movie" && kind != "tv" {
 		return ErrRuleDestinationChanged
 	}
+	rt, err := s.Runtime(ctx)
+	if err != nil {
+		return err
+	}
+	if !rt.Option(groups.Requests, groups.Household) || source.ConnectionID != "" && !rt.Allows(groups.Requests, source.ConnectionID) {
+		return ErrRuleDestinationChanged
+	}
 	if source.ConnectionID == "" {
 		_, err := s.db.ExecContext(ctx, "DELETE FROM household_sources WHERE kind=?", kind)
 		return err
@@ -60,11 +69,19 @@ func (s *Store) SaveHouseholdSource(ctx context.Context, kind string, source Hou
 // HouseholdSource resolves an explicit default or the only configured instance of this kind.
 func (s *Store) HouseholdSource(ctx context.Context, kind string) (HouseholdSource, error) {
 	var source HouseholdSource
-	err := s.db.QueryRowContext(ctx, `SELECT MIN(c.id),MIN(c.arr_generation) FROM connections c
+	rt, err := s.Runtime(ctx)
+	if err != nil {
+		return source, err
+	}
+	if !rt.Option(groups.Requests, groups.Household) {
+		return source, ErrRuleDestinationChanged
+	}
+	err = s.db.QueryRowContext(ctx, `SELECT MIN(c.id),MIN(c.arr_generation) FROM connections c
  LEFT JOIN household_sources h ON h.kind=?
  WHERE ((?='movie' AND c.kind='radarr') OR (?='tv' AND c.kind='sonarr'))
+ AND (NOT ? OR (c.use_requests AND NOT c.paused))
  AND (h.kind IS NULL OR (h.connection_id=c.id AND h.arr_generation=c.arr_generation))
- HAVING count(*)=1`, kind, kind, kind).Scan(&source.ConnectionID, &source.Generation)
+ HAVING count(*)=1`, kind, kind, kind, rt.Chosen).Scan(&source.ConnectionID, &source.Generation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return source, ErrRuleDestinationChanged
 	}

@@ -14,16 +14,24 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
+
+func albumAllowed(sourceID, serverID string) func(store.Runtime) bool {
+	return func(rt store.Runtime) bool {
+		return !rt.Chosen || rt.Resolution.AlbumConfirmation && rt.Allows(groups.Refreshes, sourceID) && rt.Allows(groups.Refreshes, serverID)
+	}
+}
 
 // AlbumScope reads one imported release group's expected tracks with the same
 // targeted Lidarr album call as the music request page. An album Lidarr no
 // longer has returns an unknown scope.
 func (s *Service) AlbumScope(ctx context.Context, c store.Connection, key string, check store.AlbumCheck) (store.AlbumScope, error) {
+	transport := store.Guard(s.db, s.transport, albumAllowed(c.ID, check.ServerID))
 	var albums []Album
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/album", url.Values{"foreignAlbumId": {check.ReleaseGroupID}}, nil, &albums); err != nil {
+	if err := sendArr(ctx, transport, c, key, "GET", "/api/v1/album", url.Values{"foreignAlbumId": {check.ReleaseGroupID}}, nil, &albums); err != nil {
 		return store.AlbumScope{}, albumReadFailure(err)
 	}
 	for _, album := range albums {
@@ -39,6 +47,14 @@ func (s *Service) AlbumScope(ctx context.Context, c store.Connection, key string
 // library covering the refreshed folder. It judges completeness exactly as
 // music status does and reports the most identified tracks one edition shows.
 func (s *Service) AlbumTracks(ctx context.Context, c store.Connection, credential string, check store.AlbumCheck, scope store.AlbumScope) (int, bool, store.AlbumMatch, error) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return 0, false, store.AlbumMatch{}, err
+	}
+	if !rt.Option(groups.Refreshes, groups.Mapping) {
+		c.Mapping = store.PathMapping{}
+	}
+	s = s.guarded(albumAllowed(check.ConnectionID, c.ID))
 	folder, eligible := connections.EligiblePath(c, check.Folder)
 	if !eligible {
 		return 0, false, store.AlbumMatch{}, &plex.Error{Kind: plex.ErrOutsideLibrary}

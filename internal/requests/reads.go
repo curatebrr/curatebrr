@@ -15,6 +15,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -85,7 +86,7 @@ func (s *Service) movieRead(ctx context.Context, record store.MovieRequest, cata
 	}
 	watch := catalog.watches[record.ID]
 	var watchErr error
-	if !catalog.watchesLoaded {
+	if !catalog.watchesLoaded && catalog.runtime.Option(groups.Playback, groups.Recording) {
 		watch, watchErr = s.db.MovieRequestWatch(ctx, record.TMDBID)
 	}
 	if watchErr != nil {
@@ -118,7 +119,7 @@ func (s *Service) seriesRead(ctx context.Context, record store.SeriesRequest, ca
 	}
 	watch := catalog.watches[record.ID]
 	var watchErr error
-	if !catalog.watchesLoaded {
+	if !catalog.watchesLoaded && catalog.runtime.Option(groups.Playback, groups.Recording) {
 		watch, watchErr = s.db.SeriesRequestWatch(ctx, record.TVDBID, record.Seasons, record.Progress.Total)
 	}
 	if watchErr != nil {
@@ -224,6 +225,9 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 		return evidence, s.catalogAgreement(ctx, c, store.ArrTitle{ExternalID: identity}, scope, info, catalog)
 	}
 	evidence.title = title
+	if len(catalog.servers) == 0 && len(catalog.fileServers) == 0 {
+		return evidence, nil
+	}
 	observations, err := s.db.RequestConfirmations(ctx, c, title.ID)
 	if err != nil {
 		return evidence, err
@@ -247,8 +251,22 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 }
 
 func (s *Service) titleStatus(w http.ResponseWriter, r *http.Request) {
-	c, _, ok := s.connection(w, r, r.URL.Query().Get("connectionId"))
+	connectionID := r.URL.Query().Get("connectionId")
+	catalog := s.newRequestCatalog(r.Context())
+	if catalog.err != nil {
+		respondRequest(w, nil, catalog.err)
+		return
+	}
+	c, ok := catalog.connections[connectionID]
+	refreshOnly := !ok && catalog.runtime.Allows(groups.Refreshes, connectionID)
+	if refreshOnly {
+		var err error
+		c, err = s.db.Connection(r.Context(), connectionID)
+		ok = err == nil
+		catalog = &requestCatalog{runtime: catalog.runtime, connections: map[string]store.Connection{connectionID: c}}
+	}
 	if !ok {
+		fail(w, 404, errors.New("arr connection unavailable"))
 		return
 	}
 	identity := r.URL.Query().Get("identity")
@@ -263,8 +281,10 @@ func (s *Service) titleStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	info := requestInfo{Kind: kind}
-	catalog := s.newRequestCatalog(r.Context())
-	_, err = s.libraryInfo(r.Context(), c.ID, c.ArrGeneration, identity, 0, r.URL.Query().Get("slug"), nil, &info, catalog)
+	evidence, err := s.libraryInfo(r.Context(), c.ID, c.ArrGeneration, identity, 0, r.URL.Query().Get("slug"), nil, &info, catalog)
+	if refreshOnly && evidence.title != nil {
+		info.Title = evidence.title.Name
+	}
 	if err == nil {
 		s.videoLinks(r.Context(), identity, &info, catalog)
 		for _, entry := range catalog.servers {
@@ -304,7 +324,9 @@ func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	catalog.watchesLoaded = true
-	catalog.watches, err = s.db.OwnerRequestWatches(r.Context(), owner)
+	if catalog.runtime.Option(groups.Playback, groups.Recording) {
+		catalog.watches, err = s.db.OwnerRequestWatches(r.Context(), owner)
+	}
 	if err != nil {
 		s.log.Error().Err(err).Msg("Request watched progress unavailable")
 	}

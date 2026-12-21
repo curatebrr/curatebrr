@@ -15,6 +15,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -258,6 +259,10 @@ func (s *musicStatusReader) musicStatus(ctx context.Context, artistID, artistNam
 		scope = "known Lidarr albums"
 	}
 	result := MusicLibraryStatus{Status: musicUnknown, CoverageScope: scope, Servers: []MusicServerStatus{}}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Requests, groups.Availability) {
+		return result
+	}
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		result.Problem = "Plex connections unavailable"
@@ -265,7 +270,7 @@ func (s *musicStatusReader) musicStatus(ctx context.Context, artistID, artistNam
 	}
 	read := musicReadEvidence{}
 	for _, saved := range connections {
-		if saved.Kind != "plex" {
+		if saved.Kind != "plex" || !rt.Allows(groups.Requests, saved.ID) {
 			continue
 		}
 		server := MusicServerStatus{ConnectionID: saved.ID, Name: saved.Name, Status: musicUnknown, CoverageScope: scope, Libraries: []MusicLibraryEvidence{}}
@@ -274,7 +279,10 @@ func (s *musicStatusReader) musicStatus(ctx context.Context, artistID, artistNam
 			server.Problem = "Plex connection unavailable"
 			server.read.unknown = true
 		} else {
-			server = s.musicServerStatus(ctx, connection, credential, artistID, artistName, releaseID, releaseName, scope, expected)
+			reader := *s
+			reader.Service = s.guarded(func(rt store.Runtime) bool { return rt.Allows(groups.Requests, connection.ID) })
+			server = reader.musicServerStatus(ctx, connection, credential, artistID, artistName, releaseID, releaseName, scope, expected)
+			s.artists, s.identities = reader.artists, reader.identities
 		}
 		result.Servers = append(result.Servers, server)
 		read.merge(server.read)
