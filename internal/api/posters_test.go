@@ -17,6 +17,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
@@ -101,5 +102,16 @@ func TestPlaysAndStreamsCarryArrPosters(t *testing.T) {
 				}
 			}
 		})
+	}
+
+	chooseSources(t, db, groups.TVDBImages)
+	for _, path := range []string{"/api/plays?limit=8", "/api/streams"} {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+		req.Header.Set("X-API-Key", "poster-key")
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, req)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		require.NotContains(t, w.Body.String(), moviePoster)
+		require.Contains(t, w.Body.String(), seriesPoster)
 	}
 }

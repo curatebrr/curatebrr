@@ -3,6 +3,7 @@
 package tmdb_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -11,12 +12,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
 
 func fixtureClient(t *testing.T, responses map[string]string) *tmdb.Client {
 	t.Helper()
-	return tmdb.New("secret", transport(func(r *http.Request) (*http.Response, error) {
+	return testClient(transport(func(r *http.Request) (*http.Response, error) {
 		path := r.URL.Path
 		require.Contains(t, responses, path)
 		body := responses[path]
@@ -106,4 +108,10 @@ func TestMovieAndCollectionRequireExactIdentity(t *testing.T) {
 			require.ErrorIs(t, err, tmdb.ErrNotFound)
 		})
 	}
+}
+
+func testClient(rt http.RoundTripper) *tmdb.Client {
+	return tmdb.New("secret", rt, func(context.Context) groups.SourceAccess {
+		return groups.SourceAccess{Legacy: true}
+	})
 }

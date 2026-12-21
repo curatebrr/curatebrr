@@ -23,6 +23,13 @@ info:
     subscriptions change. An unchosen install keeps its existing routes.
     The preview operation never saves a choice.
 
+    After group settings are saved, catalog responses can include the
+    Curatebrr-Sources header. Its comma-separated tokens start with selected,
+    followed by permitted source names and library when request availability
+    is ready. Household catalog responses can include only selected, tmdbApi
+    and tmdbImages. A disabled source supplies no remote image URLs, including
+    on saved records. The header is absent before a selection.
+
     Jellyfin and Emby profile routes reject API keys. Owners and enabled
     requesters link only their own profiles under /auth/profiles. A fresh
     proof of the exact installation and profile can sign in the linked local
@@ -316,7 +323,9 @@ paths:
       description: >-
         Owner-only image. Use the MusicBrainz artist, release group or track ID,
         or unknown with identifying metadata. Follow posterUrl for playback.
-        An unknown or ambiguous match may have no image.
+        An unknown or ambiguous match may have no image. The current selection
+        applies to cached images, provider lookups and redirects. A disabled
+        provider does not prevent an eligible Plex library supplying artwork.
       security: [{apiKey: []}, {session: []}]
       parameters:
         - {in: path, name: kind, required: true, schema: {type: string, enum: [artist, album, track]}}
@@ -676,8 +685,10 @@ paths:
         Trending movies, trending TV and upcoming movies from TMDB, each card marked with the Radarr
         or Sonarr connections that already have it (managedBy) or could request it (targets), and
         upcoming albums from each Lidarr connection's calendar. Reads the arr libraries on each call
-        to mark cards and never refreshes or scans anything. status is unavailable when TMDB cannot
-        be read or has no application credential; the album row is read either way.
+        to mark cards and never refreshes or scans anything. After selection, video requires
+        TMDB API access and an eligible video arr. The album row requires an eligible Lidarr
+        and works independently. Only eligible rows appear. If enabled video discovery fails,
+        status is unavailable and the album row can still be read.
       security: [{session: []}, {apiKey: []}]
       responses:
         "200":
@@ -793,7 +804,7 @@ paths:
     get:
       operationId: searchRequestTitles
       summary: Look up movies, TV, artists or releases through the selected arr
-      description: Uses arr lookup. Lidarr returns artists and albums groups, falling back to MusicBrainz release groups when album lookup is empty. Bare music MBIDs resolve as artists when matched, otherwise as release groups; artist, release-group and release URLs resolve directly. No TMDB search fallback. Movie and TV posterUrl comes from remote arr lookup images. Managed Sonarr lookup hits read per-season statistics from the managed series endpoint; absent series or unavailable statistics have no season availability counts.
+      description: Uses arr lookup. Lidarr returns artists and album groups, falling back to MusicBrainz release groups when enabled and album lookup is empty. Bare music MBIDs resolve as artists when matched, otherwise as release groups; artist, release-group and release URLs resolve directly. No TMDB search fallback. Movie and TV posterUrl comes from permitted remote arr lookup images. Managed Sonarr lookup hits read per-season statistics from the managed series endpoint; absent series or unavailable statistics have no season availability counts.
       security: [{session: []}, {apiKey: []}]
       parameters:
         - {in: query, name: connectionId, required: true, schema: {type: string}}

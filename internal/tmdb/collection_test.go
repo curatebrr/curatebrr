@@ -18,7 +18,7 @@ type transport func(*http.Request) (*http.Response, error)
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCollectionReleaseOrder(t *testing.T) {
-	client := tmdb.New("secret", transport(func(r *http.Request) (*http.Response, error) {
+	client := testClient(transport(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, "/3/collection/10", r.URL.Path)
 		require.Equal(t, "secret", r.URL.Query().Get("api_key"))
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":10,"name":"Collection","poster_path":"/poster.jpg","backdrop_path":"/backdrop.jpg","parts":[{"id":9},{"id":3,"release_date":"2020-01-01"},{"id":1,"release_date":"2000-01-01"},{"id":2,"release_date":"2020-01-01"},{"id":8},{"id":0},{"id":-1}]}`))}, nil
@@ -37,7 +37,7 @@ func TestCollectionReleaseOrder(t *testing.T) {
 func TestMovieCollectionPresence(t *testing.T) {
 	for _, value := range []string{`null`, `{"id":0}`, `{"id":-1}`, `{"id":10,"name":"Collection"}`} {
 		t.Run(value, func(t *testing.T) {
-			client := tmdb.New("secret", transport(func(*http.Request) (*http.Response, error) {
+			client := testClient(transport(func(*http.Request) (*http.Response, error) {
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":1,"belongs_to_collection":` + value + `}`))}, nil
 			}))
 			details, err := client.Movie(t.Context(), 1)
@@ -51,7 +51,7 @@ func TestMovieCollectionPresence(t *testing.T) {
 			}
 		})
 	}
-	client := tmdb.New("secret", transport(func(*http.Request) (*http.Response, error) {
+	client := testClient(transport(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: 404, Body: io.NopCloser(strings.NewReader(`{}`))}, nil
 	}))
 	_, err := client.Collection(t.Context(), 10)

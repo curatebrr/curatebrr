@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"image"
 	_ "image/gif" // Register the accepted raster formats with image.DecodeConfig.
 	_ "image/jpeg"
@@ -22,7 +23,27 @@ import (
 
 const maxResponseBytes = 2 << 20
 
-func (s *Service) fetch(ctx context.Context, src Sources) []byte {
+type fetcher struct {
+	client    http.Client
+	fanartKey string
+}
+
+type permittedReads struct {
+	base  http.RoundTripper
+	allow func(*http.Request) bool
+}
+
+func (p permittedReads) RoundTrip(r *http.Request) (*http.Response, error) {
+	if !p.allow(r) {
+		return nil, errors.New("artwork source unavailable")
+	}
+	if p.base == nil {
+		return http.DefaultTransport.RoundTrip(r)
+	}
+	return p.base.RoundTrip(r)
+}
+
+func (s *fetcher) fetch(ctx context.Context, src Sources) []byte {
 	if src.PlexURL != "" {
 		if body := s.picture(ctx, src.PlexURL, src.PlexToken); body != nil {
 			return body
@@ -49,7 +70,7 @@ func (s *Service) fetch(ctx context.Context, src Sources) []byte {
 	return nil
 }
 
-func (s *Service) cover(ctx context.Context, src Sources) []byte {
+func (s *fetcher) cover(ctx context.Context, src Sources) []byte {
 	// Plex album GUIDs don't distinguish editions from release groups.
 	// Try every edition before falling back to a group's representative cover.
 	for _, target := range []struct{ kind, id string }{{"release", src.ReleaseID}, {"release-group", src.ReleaseGroupID}} {
@@ -74,7 +95,7 @@ func validID(id string) bool {
 	return len(id) == 36 && uuid.Validate(id) == nil
 }
 
-func (s *Service) artist(ctx context.Context, id string) []byte {
+func (s *fetcher) artist(ctx context.Context, id string) []byte {
 	body, _ := s.get(ctx, "https://webservice.fanart.tv/v3.2/music/"+id, "api-key", s.fanartKey)
 	var artist struct {
 		Photos []struct {
@@ -120,7 +141,7 @@ func archiveRedirect(req *http.Request, via []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
-func (s *Service) picture(ctx context.Context, address, token string) []byte {
+func (s *fetcher) picture(ctx context.Context, address, token string) []byte {
 	body, oversized := s.get(ctx, address, "X-Plex-Token", token)
 	if oversized && token != "" {
 		// Ask the same Plex server to scale a large original. Only a server-local
@@ -137,7 +158,7 @@ func (s *Service) picture(ctx context.Context, address, token string) []byte {
 	return body
 }
 
-func (s *Service) get(ctx context.Context, address, header, value string) ([]byte, bool) {
+func (s *fetcher) get(ctx context.Context, address, header, value string) ([]byte, bool) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
 		return nil, false

@@ -5,6 +5,8 @@ package requests
 import (
 	"encoding/json"
 	"net/url"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 type lookupImage struct {
@@ -97,4 +99,9 @@ func (a *Album) UnmarshalJSON(data []byte) error {
 	*a = Album(value.plain)
 	a.PosterURL = lookupPoster(value.Images, a.PosterURL)
 	return nil
+}
+
+func (a *Album) filterArt(access groups.SourceAccess) {
+	a.PosterURL = access.Poster(a.PosterURL)
+	a.Artist.PosterURL = access.Poster(a.Artist.PosterURL)
 }

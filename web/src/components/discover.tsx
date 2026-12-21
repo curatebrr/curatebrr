@@ -49,6 +49,7 @@ export function DiscoverScreen() {
   const [request, setRequest] = useState<TitleTarget>()
   const [album, setAlbum] = useState<UpcomingAlbum>()
   const discovery = useQuery(discoverOptions)
+  const albumsOnly = discovery.data?.rows.length === 1 && discovery.data.rows[0].name === "Upcoming albums"
   const registry = useQuery(connectionOptions)
   const lidarrs = registry.data?.filter(c => c.kind === "lidarr") ?? []
   const source = lidarrs.find(c => c.id === album?.connectionId)
@@ -61,7 +62,12 @@ export function DiscoverScreen() {
     registry.data?.find(c => c.id === connectionId)?.name || (kind === "movie" ? "Radarr" : "Sonarr")
   return (
     <section className="catalog-workspace">
-      <Heading title="Discover" description="Trending movies and TV, upcoming movies and albums." />
+      <Heading
+        title="Discover"
+        description={
+          albumsOnly ? "Upcoming albums from Lidarr." : "Trending movies and TV, upcoming movies and albums."
+        }
+      />
       <QueryStatus pending={discovery.isPending} error={discovery.error} retry={discovery.refetch} />
       {discovery.data?.status === "unavailable" && (
         <div className="search-intro" role="status">

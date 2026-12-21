@@ -16,6 +16,7 @@ import (
 	_ "time/tzdata" // History groups days in the browser's zone, even in a minimal container.
 	"unicode/utf8"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/watch"
@@ -41,6 +42,7 @@ type historyPlay struct {
 
 // Posters finds the arr posters saved for "tmdb:N" and "tvdb:N" title identities.
 type Posters interface {
+	OutsideSources(context.Context) (groups.SourceAccess, error)
 	TitlePosters(ctx context.Context, identities []string) (map[string]string, error)
 }
 
@@ -58,7 +60,7 @@ func posterIdentity(mediaType *string, tmdbID, tvdbID *int64) string {
 }
 
 // postersFor reads the stored posters for the given identities in one query.
-func postersFor(ctx context.Context, posters Posters, identities []string) (map[string]string, error) {
+func postersFor(ctx context.Context, w http.ResponseWriter, posters Posters, identities []string) (map[string]string, error) {
 	wanted := make([]string, 0, len(identities))
 	seen := make(map[string]bool, len(identities))
 	for _, identity := range identities {
@@ -67,7 +69,23 @@ func postersFor(ctx context.Context, posters Posters, identities []string) (map[
 			wanted = append(wanted, identity)
 		}
 	}
-	return posters.TitlePosters(ctx, wanted)
+	found, err := posters.TitlePosters(ctx, wanted)
+	if err != nil {
+		return found, err
+	}
+	access, err := posters.OutsideSources(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if sources := access.BrowserSources(false); sources != "" {
+		w.Header().Set("Curatebrr-Sources", sources)
+	}
+	for id, raw := range found {
+		if access.Poster(raw) == "" {
+			delete(found, id)
+		}
+	}
+	return found, nil
 }
 
 // posterURL is the poster stored for an identity, or nil.
@@ -204,7 +222,7 @@ func playsHandler(db *store.Store, artists Artists, options *routerOptions) http
 		for i, play := range plays {
 			identities[i] = posterIdentity(play.MediaType, play.TMDBID, play.TVDBID)
 		}
-		posters, err := postersFor(r.Context(), db, identities)
+		posters, err := postersFor(r.Context(), w, db, identities)
 		if err != nil {
 			http.Error(w, `{"error":"Plays unavailable"}`, http.StatusInternalServerError)
 			return
@@ -355,7 +373,7 @@ func WithStreams(source StreamSource, artists Artists, posters Posters) Option {
 			for i, stream := range list.Items {
 				identities[i] = posterIdentity(stream.MediaType, stream.TMDBID, stream.TVDBID)
 			}
-			found, err := postersFor(r.Context(), posters, identities)
+			found, err := postersFor(r.Context(), w, posters, identities)
 			if err != nil {
 				http.Error(w, `{"error":"Streams unavailable"}`, http.StatusInternalServerError)
 				return

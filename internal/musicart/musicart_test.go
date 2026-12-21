@@ -313,3 +313,22 @@ func TestCancelOnlyAbandonedLookup(t *testing.T) {
 		<-stopped
 	})
 }
+
+func TestOptOutBetweenCoverAndRedirect(t *testing.T) {
+	s := New(t.TempDir(), "", zerolog.Nop())
+	var calls []string
+	enabled := true
+	s.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Host)
+		enabled = false
+		return redirect("https://archive.org/cover.jpg"), nil
+	})
+	_, err := s.Image(t.Context(), "album", func(context.Context) Sources {
+		return Sources{
+			ReleaseGroupID: "cd32881d-aaf8-4132-bee0-023fbaef0435",
+			Allow:          func(*http.Request) bool { return enabled },
+		}
+	})
+	require.Error(t, err)
+	require.Equal(t, []string{"coverartarchive.org"}, calls)
+}

@@ -1,3 +1,4 @@
+import { useOutsideSources } from "@/lib/outside-sources"
 import "./title-page.css"
 import { Poster } from "@/components/poster"
 import { AppLogo } from "@/components/app-logo"
@@ -70,13 +71,14 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
     episodeSeasons.length && episodeSeasons.every(s => s.statistics?.totalEpisodeCount !== undefined)
       ? episodeSeasons.reduce((sum, s) => sum + (s.statistics?.totalEpisodeCount ?? 0), 0)
       : undefined
-  const details = useQuery(tmdbDetails(kind, id))
+  const { allows, image } = useOutsideSources()
+  const details = useQuery({ ...tmdbDetails(kind, id), enabled: id > 0 && allows("tmdbApi") })
   const data = title && titleData(title)
   const status = useQuery(titleStatus(connection?.id ?? "", kind, id, data?.titleSlug))
   const arrReason =
     lookup.error?.message || (lookup.isSuccess && !title ? `No matching title returned by ${arr}.` : undefined)
   useSessionGuard(details.error || status.error)
-  const info = details.data?.status === "available" ? details.data : undefined
+  const info = allows("tmdbApi") && details.data?.status === "available" ? details.data : undefined
   const managed = !!data && data.id > 0
   const arrHref = managed && connection ? arrTitleHref(connection.url, kind, data.titleSlug) : undefined
   const knownName = info?.title || data?.title || record?.title || listed?.title
@@ -135,12 +137,12 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
       name: "Open in TVDB",
       href: `https://thetvdb.com/dereferrer/series/${id}`,
       logo: "/tvdb.svg",
-      visible: kind === "tv" && id > 0,
+      visible: allows("tvdbImages") && kind === "tv" && id > 0,
     },
   ].filter(provider => provider.visible)
   const overview = info?.overview || data?.overview
-  const posterUrl = info?.posterUrl || data?.posterUrl || record?.posterUrl || listed?.posterUrl
-  const backdrop = info?.backdropUrl !== failedBackdrop ? info?.backdropUrl : undefined
+  const posterUrl = [info?.posterUrl, data?.posterUrl, record?.posterUrl, listed?.posterUrl].map(image).find(Boolean)
+  const backdrop = info?.backdropUrl !== failedBackdrop ? image(info?.backdropUrl) : undefined
   return (
     <article
       className={`catalog-workspace title-page title-record${backdrop ? " has-hero" : ""}`}
@@ -245,7 +247,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
           {info?.collection && <p className="small muted">Part of {info.collection.name}</p>}
           <QueryStatus pending={registry.isPending} error={registry.error} retry={registry.refetch} />
           <QueryStatus pending={false} error={status.error} retry={status.refetch} />
-          {details.data?.status === "unavailable" && (
+          {allows("tmdbApi") && details.data?.status === "unavailable" && (
             <p className="small muted">
               {details.data.reason.includes("application credential")
                 ? "TMDB details unavailable"

@@ -57,6 +57,8 @@ Use [Runtime gates](features/runtime.md) to check saved combinations and an in-f
 
 ## Feature settings upgrade
 
+Use [Outside sources](features/sources.md) to run `drive sources` with bundled fixture keys and check server and browser traffic for all seven switches.
+
 Use [Group settings](features/groups.md) to run `start --empty --tmdb --upgrade-from <pre-0052 binary>`, then doctor and `drive groups`. The setup journey saves connections through the old UI. The candidate previews all eight combinations and checks the Home reads at both widths.
 
 ## Owner upgrade

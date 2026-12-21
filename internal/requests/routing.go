@@ -151,17 +151,14 @@ func (s *Service) metadata(ctx context.Context, input submission) (tmdb.Details,
 	if input.mediaKind() == "music" {
 		return tmdb.Details{}, tmdb.Collection{}, nil
 	}
-	key, err := s.db.TMDBKey(ctx)
-	if err != nil {
-		s.log.Error().Err(err).Msg("Routing TMDB credential unavailable")
-	}
-	if err != nil || key == "" {
+	client := s.videoClient(ctx)
+	if client == nil {
 		if input.CollectionID != 0 {
 			return tmdb.Details{}, tmdb.Collection{}, errors.New("TMDB application credential unavailable")
 		}
 		return tmdb.Details{}, tmdb.Collection{}, nil
 	}
-	client := tmdb.New(key, s.transport)
+	var err error
 	if input.CollectionID != 0 {
 		collection, err := client.Collection(ctx, input.CollectionID)
 		if err != nil {

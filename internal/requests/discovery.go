@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sync"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
@@ -50,30 +51,57 @@ func (s *Service) Discovery() http.Handler {
 func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	ctx := r.Context()
+	access := s.sources(ctx)
+	var albums discoveryRow
+	var wg sync.WaitGroup
+	if access.AlbumDiscovery {
+		wg.Go(func() { albums = s.upcomingAlbums(ctx) })
+	}
+	rows := []discoveryRow{}
+	status := "available"
+	if access.VideoDiscovery {
+		rows, status = s.videoRows(ctx, access)
+	}
+	wg.Wait()
+	current := s.responseSources(ctx, w, false)
+	if !current.VideoDiscovery {
+		rows, status = []discoveryRow{}, "available"
+	} else if !current.Enabled(groups.TMDBImages) {
+		for i := range rows {
+			for j := range rows[i].Cards {
+				rows[i].Cards[j].PosterURL = ""
+			}
+		}
+	}
+	if access.AlbumDiscovery && current.AlbumDiscovery {
+		for i := range albums.Albums {
+			albums.Albums[i].filterArt(current)
+		}
+		rows = append(rows, albums)
+	}
+	respond(w, 200, map[string]any{"status": status, "rows": rows})
+}
+
+func (s *Service) videoRows(ctx context.Context, access groups.SourceAccess) ([]discoveryRow, string) {
 	rows := []discoveryRow{
 		{Name: "Trending movies", Kind: "movie", Row: "trending", Status: "unknown", Cards: []discoveryCard{}},
 		{Name: "Trending TV", Kind: "tv", Row: "trending", Status: "unknown", Cards: []discoveryCard{}},
 		{Name: "Upcoming movies", Kind: "movie", Row: "upcoming", Status: "unknown", Cards: []discoveryCard{}},
 	}
-	var albums discoveryRow
 	var wg sync.WaitGroup
-	wg.Go(func() { albums = s.upcomingAlbums(ctx) })
-	key, err := s.db.TMDBKey(ctx)
-	if err != nil || key == "" {
+	client := s.videoClient(ctx)
+	if client == nil {
 		for i := range rows {
 			rows[i].Reason = "TMDB application credential unavailable"
 		}
-		wg.Wait()
-		respond(w, 200, map[string]any{"status": "unavailable", "rows": append(rows, albums)})
-		return
+		return rows, "unavailable"
 	}
-	client := tmdb.New(key, s.transport)
 	var images tmdb.Images
 	var imageErr error
 	var arrs []arrTitles
 	var arrErr error
 	wg.Go(func() { images, imageErr = client.Images(ctx) })
-	wg.Go(func() { arrs, arrErr = s.readArrTitles(ctx) })
+	wg.Go(func() { arrs, arrErr = s.readArrTitles(ctx, access) })
 	cards := make([][]tmdb.Card, len(rows))
 	failures := make([]error, len(rows))
 	for i := range rows {
@@ -110,7 +138,7 @@ func (s *Service) discover(w http.ResponseWriter, r *http.Request) {
 			offer(card, arrs)
 		}
 	}
-	respond(w, 200, map[string]any{"status": status, "rows": append(rows, albums)})
+	return rows, status
 }
 
 func mapTVDB(ctx context.Context, client *tmdb.Client, cards []tmdb.Card, row *discoveryRow) {
@@ -155,7 +183,7 @@ type arrTitles struct {
 	managed    map[int64]bool
 }
 
-func (s *Service) readArrTitles(ctx context.Context) ([]arrTitles, error) {
+func (s *Service) readArrTitles(ctx context.Context, access groups.SourceAccess) ([]arrTitles, error) {
 	all, err := s.db.Connections(ctx)
 	if err != nil {
 		s.log.Error().Err(err).Msg("Discovery connection list unavailable")
@@ -163,7 +191,7 @@ func (s *Service) readArrTitles(ctx context.Context) ([]arrTitles, error) {
 	}
 	var arrs []arrTitles
 	for _, c := range all {
-		if c.Kind == "radarr" || c.Kind == "sonarr" {
+		if (c.Kind == "radarr" || c.Kind == "sonarr") && access.Allows(groups.Requests, c.ID) {
 			arrs = append(arrs, arrTitles{connection: c, managed: map[int64]bool{}})
 		}
 	}

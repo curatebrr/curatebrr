@@ -1,3 +1,4 @@
+import { useOutsideSources } from "@/lib/outside-sources"
 import { type ReactNode, useRef, useLayoutEffect, useState } from "react"
 export function Poster({
   data,
@@ -15,7 +16,8 @@ export function Poster({
   const art = Array.from(data.title).reduce((sum, char) => sum + char.charCodeAt(0), 0) % 5
   const [loadedUrl, setLoadedUrl] = useState<string>()
   const [failed, setFailed] = useState<string[]>([])
-  const image = [musicUrl, data.posterUrl].find(url => url && !failed.includes(url))
+  const { image: permitted } = useOutsideSources()
+  const image = [musicUrl, data.posterUrl].map(permitted).find(url => url && !failed.includes(url))
   // Native lazy loading can fetch a whole horizontal shelf. Keep the card and link
   // in place, but only start the image once the poster enters its visible strip.
   const frame = useRef<HTMLDivElement>(null)

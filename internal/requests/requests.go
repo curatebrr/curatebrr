@@ -405,6 +405,10 @@ func (s *Service) search(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadGateway, err)
 		return
 	}
+	access := s.responseSources(r.Context(), w, false)
+	for i := range movies {
+		movies[i].PosterURL = access.Poster(movies[i].PosterURL)
+	}
 	respond(w, http.StatusOK, movies)
 }
 
@@ -414,6 +418,7 @@ func (s *Service) authorize(next http.Handler) http.Handler {
 			fail(w, http.StatusForbidden, errors.New("owner access required"))
 			return
 		}
+		s.responseSources(r.Context(), w, false)
 		next.ServeHTTP(w, r)
 	})
 }

@@ -72,6 +72,7 @@ func (s *Service) movieRead(ctx context.Context, record store.MovieRequest, cata
 	if err := json.Unmarshal(record.Movie, &movie); err != nil {
 		return movieRecord{}, err
 	}
+	movie.PosterURL = catalog.runtime.OutsideSources().Poster(movie.PosterURL)
 	if string(record.Movie) != "null" {
 		data, err := json.Marshal(movie)
 		if err != nil {
@@ -101,6 +102,7 @@ func (s *Service) seriesRead(ctx context.Context, record store.SeriesRequest, ca
 	if err := json.Unmarshal(record.Series, &series); err != nil {
 		return seriesRecord{}, err
 	}
+	series.PosterURL = catalog.runtime.OutsideSources().Poster(series.PosterURL)
 	if string(record.Series) != "null" {
 		data, err := json.Marshal(series)
 		if err != nil {
@@ -129,7 +131,7 @@ func (s *Service) seriesRead(ctx context.Context, record store.SeriesRequest, ca
 	}
 	return seriesRecord{record, info}, err
 }
-func musicRead(record store.MusicRequest) (musicRecord, error) {
+func musicRead(record store.MusicRequest, access groups.SourceAccess) (musicRecord, error) {
 	var artist Artist
 	var album Album
 	if err := json.Unmarshal(record.Artist, &artist); err != nil {
@@ -138,14 +140,16 @@ func musicRead(record store.MusicRequest) (musicRecord, error) {
 	if err := json.Unmarshal(record.Album, &album); err != nil {
 		return musicRecord{}, err
 	}
+	artist.PosterURL = access.Poster(artist.PosterURL)
+	album.filterArt(access)
 	var err error
-	if artist.ForeignArtistID != "" {
+	if artist.ForeignArtistID != "" || !access.Legacy && string(record.Artist) != "null" {
 		record.Artist, err = json.Marshal(artist)
 	}
 	if err != nil {
 		return musicRecord{}, err
 	}
-	if album.ForeignAlbumID != "" {
+	if album.ForeignAlbumID != "" || !access.Legacy && string(record.Album) != "null" {
 		record.Album, err = json.Marshal(album)
 	}
 	if err != nil {
@@ -402,7 +406,7 @@ func (s *Service) savedMusicRead(record store.MusicRequest, catalog *requestCata
 			return musicRecord{}, err
 		}
 	}
-	return musicRead(record)
+	return musicRead(record, catalog.runtime.OutsideSources())
 }
 
 func (s *Service) catalogAgreement(ctx context.Context, source store.Connection, title store.ArrTitle, scope *store.SeriesProgress, info *requestInfo, catalog *requestCatalog) error {

@@ -1,3 +1,4 @@
+import { useOutsideSources } from "@/lib/outside-sources"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
 import { AlertTriangle, Search } from "lucide-react"
@@ -189,7 +190,7 @@ export function Art({
   name,
   square,
   small,
-  poster,
+  poster: source,
 }: {
   name: string
   square?: boolean
@@ -197,6 +198,7 @@ export function Art({
   poster?: string | null
 }) {
   const [failed, setFailed] = useState<string>()
+  const poster = useOutsideSources().image(source)
   const style = `watch-art${square ? " square" : ""}${small ? " small" : ""}`
   if (poster && poster !== failed)
     return <img className={style} src={poster} alt="" loading="lazy" onError={() => setFailed(poster)} />
