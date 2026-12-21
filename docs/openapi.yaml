@@ -30,6 +30,51 @@ servers:
   - url: /curatebrr
     description: Example when baseUrl is /curatebrr/
 paths:
+  /api/groups:
+    get:
+      operationId: readGroupSettings
+      summary: Inspect the owner's staged feature settings
+      description: |
+        No groups are active through this interface yet. With chosen false,
+        settings shows the compatibility choices for this installation,
+        including disabled provider keys. Existing workers and screens keep
+        their current behavior. No connection is tested.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Local settings and readiness
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GroupPreview"}
+        "401": {description: Sign in required}
+        "403": {description: Owner required}
+        "500": {description: Settings unavailable}
+  /api/groups/preview:
+    post:
+      operationId: previewGroupSettings
+      summary: Resolve a complete set of proposed choices without saving
+      description: |
+        Edit the settings object from GET /api/groups and send that object
+        alone. Include every option, source and current connection ID.
+        The preview makes no outside calls. It cannot enable or pause work.
+        The existing JSON body limit is 16 KiB.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/GroupSettings"}
+      responses:
+        "200":
+          description: Proposed settings with the current installation origin and revisions
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/GroupPreview"}
+        "400": {description: Invalid option, unsupported use, incomplete inventory or invalid body}
+        "401": {description: Sign in required}
+        "403": {description: Owner required}
+        "415": {description: Use application/json}
+        "500": {description: Settings unavailable}
   /api/auth/requesters:
     get:
       summary: List household accounts and their permissions as owner
@@ -2341,6 +2386,145 @@ components:
       required: true
       schema: {type: string}
   schemas:
+    GroupPreview:
+      type: object
+      required: [active, chosen, origin, revisions, settings, resolved]
+      properties:
+        active: {type: boolean, enum: [false], description: Runtime enforcement is staged}
+        chosen: {type: boolean, description: Whether choices have been persisted}
+        origin: {type: string, enum: [fresh, existing], description: Schema origin when migration 0052 ran}
+        revisions:
+          type: object
+          description: Empty until chosen. Each group's revision is independent of connection identity.
+          additionalProperties: {type: integer, format: int64}
+        settings: {$ref: "#/components/schemas/GroupSettings"}
+        resolved:
+          type: object
+          required: [groups, sources, recentlyAdded, videoDiscovery, albumDiscovery, albumConfirmation]
+          properties:
+            groups:
+              type: object
+              required: [requests, playback, refreshes]
+              additionalProperties:
+                type: object
+                required: [state, options, connections]
+                properties:
+                  state: {$ref: "#/components/schemas/GroupState"}
+                  options:
+                    type: object
+                    additionalProperties: {$ref: "#/components/schemas/GroupState"}
+                  connections:
+                    type: object
+                    description: Eligible IDs. Also require ready group and applicable option before work.
+                    additionalProperties: {type: boolean}
+            sources:
+              type: object
+              additionalProperties: {$ref: "#/components/schemas/GroupState"}
+            recentlyAdded:
+              type: object
+              description: Independently selected Plex or Silo connections with selected libraries
+              additionalProperties: {type: boolean}
+            videoDiscovery: {type: boolean, description: Discover with a video Arr and the TMDB API source enabled with a configured key}
+            albumDiscovery: {type: boolean, description: Discover with a Lidarr calendar}
+            albumConfirmation: {type: boolean, description: Confirmation with a Lidarr webhook and Plex}
+    GroupState:
+      type: string
+      enum: ["off", needsSetup, ready]
+      description: Local readiness only. Outages never change a choice.
+    GroupSettings:
+      type: object
+      additionalProperties: false
+      required: [groups, sources, connections]
+      properties:
+        groups:
+          type: object
+          required: [requests, playback, refreshes]
+          additionalProperties: false
+          properties:
+            requests:
+              type: object
+              additionalProperties: false
+              required: [enabled, options]
+              properties:
+                enabled: {type: boolean}
+                options:
+                  type: object
+                  required: [discover, availability, household, tags, rules, recentlyAdded, discord, anchor, mapping]
+                  additionalProperties: false
+                  properties:
+                    discover: {type: boolean}
+                    availability: {type: boolean}
+                    household: {type: boolean}
+                    tags: {type: boolean}
+                    rules: {type: boolean}
+                    recentlyAdded: {type: boolean}
+                    discord: {type: boolean}
+                    anchor: {type: boolean}
+                    mapping: {type: boolean}
+            playback:
+              type: object
+              additionalProperties: false
+              required: [enabled, options]
+              properties:
+                enabled: {type: boolean}
+                options:
+                  type: object
+                  required: [recording, tautulli, recentlyAdded, discord, anchor, mapping]
+                  additionalProperties: false
+                  properties:
+                    recording: {type: boolean}
+                    tautulli: {type: boolean}
+                    recentlyAdded: {type: boolean}
+                    discord: {type: boolean}
+                    anchor: {type: boolean}
+                    mapping: {type: boolean}
+            refreshes:
+              type: object
+              additionalProperties: false
+              required: [enabled, options]
+              properties:
+                enabled: {type: boolean}
+                options:
+                  type: object
+                  required: [confirmation, retries, comparison, reportOnly, recentlyAdded, discord, anchor, mapping]
+                  additionalProperties: false
+                  properties:
+                    confirmation: {type: boolean}
+                    retries: {type: boolean}
+                    comparison: {type: boolean}
+                    reportOnly: {type: boolean}
+                    recentlyAdded: {type: boolean}
+                    discord: {type: boolean}
+                    anchor: {type: boolean}
+                    mapping: {type: boolean}
+        sources:
+          type: object
+          required: [tmdbApi, tmdbImages, tvdbImages, musicBrainz, fanart, coverArtArchive, remotePosters]
+          additionalProperties: false
+          properties:
+            tmdbApi: {type: boolean}
+            tmdbImages: {type: boolean}
+            tvdbImages: {type: boolean}
+            musicBrainz: {type: boolean}
+            fanart: {type: boolean}
+            coverArtArchive: {type: boolean}
+            remotePosters: {type: boolean}
+        connections:
+          type: object
+          description: |
+            Keyed by saved connection ID. Arrs support Requests and Refreshes.
+            Media servers and Discord support all three for supported actions.
+            Tautulli supports Playback only. Pause retains selections.
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [requests, playback, refreshes, recentlyAdded, paused]
+            properties:
+              requests: {type: boolean}
+              playback: {type: boolean}
+              refreshes: {type: boolean}
+              recentlyAdded: {type: boolean, description: Plex and Silo only}
+              paused: {type: boolean}
     ProfileError:
       type: object
       additionalProperties: false

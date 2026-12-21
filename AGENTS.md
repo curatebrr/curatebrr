@@ -1,18 +1,24 @@
-# AGENTS.md
+# curatebrr
+
+## What this is
 
 curatebrr is a coordinator for Plex, Silo, Jellyfin, Emby and the arrs, written in the style of the autobrr projects. Read `README.md` for the overview and `docs/ideas/curatebrr.md` for the product brief. Current rules are in tests, checks and this file.
+
+## How to run it and its one check
+
+Run `make build` then `bin/curatebrr serve`. Run `make lint` for the local check.
 
 ## How it ships
 
 Use GitHub issues in `curatebrr/curatebrr`. Work is done when merged to `develop`. Preserve human authorship and co-author trailers when squashing.
 
-## Domain terms
+## Where terms live
 
 Use the terms in `GLOSSARY.md` for UI copy and documentation.
 
 Keep an arr import, a title present in a media server catalog, a current file match and a confirmation distinct. Name the source of each status. Show missing evidence as Unknown.
 
-## Project rules
+## Rules that no lint, type or test can hold
 
 - Keep the cobra CLI in `cmd/curatebrr`, application code in `internal/`, frontend code in `web/`, and only reusable code in `pkg/`.
 - Use zerolog with lumberjack rotation. Log constant messages with typed fields; never use `Msgf`.

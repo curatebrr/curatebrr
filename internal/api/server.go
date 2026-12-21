@@ -27,6 +27,7 @@ import (
 type Option func(*routerOptions)
 
 type routerOptions struct {
+	groups       http.Handler
 	baseURL      string
 	tautulli     http.Handler
 	musicArt     http.Handler
@@ -160,6 +161,9 @@ func NewRouter(signIn auth.Service, registry *connections.Service, options ...Op
 	r.Route("/api", func(r chi.Router) {
 		r.Use(signIn.RequireOwner)
 		r.Use(compressLists)
+		if configured.groups != nil {
+			r.Mount("/groups", configured.groups)
+		}
 		if configured.tautulli != nil {
 			r.Mount("/watch/tautulli", configured.tautulli)
 		}
