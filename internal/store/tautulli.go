@@ -73,6 +73,22 @@ func writeTautulli(ctx context.Context, tx *sql.Tx, state TautulliImport) error 
 	return err
 }
 
+// TautulliTargetPaused holds a known import until an eligible connection covers that Plex installation.
+func (s *Store) TautulliTargetPaused(ctx context.Context, state TautulliImport) (bool, error) {
+	return tautulliTargetPaused(ctx, s.db, state)
+}
+
+func tautulliTargetPaused(ctx context.Context, db requestQueryer, state TautulliImport) (bool, error) {
+	if state.PlexID == "" {
+		return false, nil
+	}
+	var paused bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connections c WHERE c.id=? AND NOT `+recordingConnection+`)
+ AND NOT EXISTS(SELECT 1 FROM connections c JOIN watch_sync w ON w.connection_id=c.id
+ WHERE c.kind='plex' AND w.server_id=? AND w.server_revision=c.revision AND w.credential_revision=c.credential_revision AND `+recordingConnection+`)`, state.PlexID, state.ServerID).Scan(&paused)
+	return paused, err
+}
+
 // StartTautulli persists the request before waking the background worker.
 func (s *Store) StartTautulli(ctx context.Context, c Connection) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -109,6 +125,13 @@ func (s *Store) StartTautulli(ctx context.Context, c Connection) (err error) {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM tautulli_import_rows WHERE connection_id=?`, c.ID); err != nil {
 			return err
 		}
+	}
+	paused, err := tautulliTargetPaused(ctx, tx, state)
+	if err != nil {
+		return err
+	}
+	if paused {
+		return ErrPaused
 	}
 	state.Offset, state.PassNew, state.PassTotal, state.PassChanged = 0, 0, 0, false
 	state.Status, state.Error = "running", ""

@@ -27,6 +27,9 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 	if err != nil || state.Status != "running" {
 		return err
 	}
+	if paused, err := s.db.TautulliTargetPaused(ctx, state); err != nil || paused {
+		return err
+	}
 	var connection store.Connection
 	defer func() {
 		if err != nil && ctx.Err() == nil {

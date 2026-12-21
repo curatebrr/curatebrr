@@ -200,6 +200,8 @@ func TestTautulliPauseInFlightAndResume(t *testing.T) {
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reads.Add(1)
 		switch r.URL.Path {
+		case "/other/identity":
+			_, _ = fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"unrelated"}}`)
 		case "/plex/identity":
 			_, _ = fmt.Fprint(w, `{"MediaContainer":{"machineIdentifier":"server"}}`)
 		case "/plex/status/sessions/history/all":
@@ -269,7 +271,18 @@ func TestTautulliPauseInFlightAndResume(t *testing.T) {
 	db, err = store.Open(ctx, path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	chooseUses(t, db, func(s groups.Settings) { s.Connections[source.ID] = groups.Uses{Playback: true} })
+	create("plex", "/other")
+	chooseUses(t, db, func(s groups.Settings) {
+		s.Connections[source.ID] = groups.Uses{Playback: true}
+		s.Connections[plex.ID] = groups.Uses{Playback: true, Paused: true}
+	})
+	require.ErrorIs(t, db.StartTautulli(ctx, source), store.ErrPaused)
+	require.NoError(t, poll())
+	require.EqualValues(t, 4, reads.Load())
+	state, err = db.TautulliImport(ctx, source.ID)
+	require.NoError(t, err)
+	require.Equal(t, "running", state.Status)
+	chooseUses(t, db, func(s groups.Settings) { s.Connections[plex.ID] = groups.Uses{Playback: true} })
 	require.NoError(t, poll())
 	state, err = db.TautulliImport(ctx, source.ID)
 	require.NoError(t, err)
