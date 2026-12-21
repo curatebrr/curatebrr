@@ -54,10 +54,14 @@ func (s *Service) RecentlyAdded(ctx context.Context, filter string) ([]Addition,
 	if err != nil {
 		return nil, nil, err
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
 	var pages []*recentPage
 	var wg sync.WaitGroup
 	for _, source := range connections {
-		if source.Kind != "plex" && source.Kind != "silo" {
+		if (source.Kind != "plex" && source.Kind != "silo") || rt.Chosen && !rt.Resolution.RecentlyAdded[source.ID] {
 			continue
 		}
 		c, key, err := s.db.ConnectionWithCredential(ctx, source.ID)
@@ -100,6 +104,13 @@ func (s *Service) RecentlyAdded(ctx context.Context, filter string) ([]Addition,
 	}
 	merged := mergeAdditions(items)
 	s.completeServerMarks(ctx, merged, pages)
+	current, err := s.db.Runtime(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if current.Chosen && (!rt.Chosen || !maps.Equal(rt.Resolution.RecentlyAdded, current.Resolution.RecentlyAdded)) {
+		return nil, nil, store.ErrPaused
+	}
 	return merged, unavailable, nil
 }
 
@@ -226,7 +237,7 @@ func recentTypes(server, library string) []string {
 
 func (s *Service) siloAdditions(ctx context.Context, c store.Connection, key string, page *recentPage) ([]Addition, error) {
 	library, kind := page.library, page.kind
-	client, err := silo.New(c, key, 15*time.Second, s.log, s.transport)
+	client, err := silo.New(c, key, 15*time.Second, s.log, s.recentTransport(c.ID))
 	if err != nil {
 		return nil, err
 	}
@@ -267,7 +278,7 @@ func positiveID(id string) *int64 {
 
 func (s *Service) plexAdditions(ctx context.Context, c store.Connection, key string, page *recentPage) ([]Addition, error) {
 	library, kind := page.library, page.kind
-	client, err := plex.New(c, key, 15*time.Second, s.log, s.transport)
+	client, err := plex.New(c, key, 15*time.Second, s.log, s.recentTransport(c.ID))
 	if err != nil {
 		return nil, err
 	}

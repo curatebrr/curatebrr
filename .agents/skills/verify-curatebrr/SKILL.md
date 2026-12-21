@@ -51,6 +51,10 @@ Use a development machine with disposable test data. The live helper needs Linux
 
 Isolation: one instance per checkout. A second `start` refuses while one runs. Separate worktrees get separate instances, ports, scratch dirs and evidence, so they can run side by side. Never drive a curatebrr you did not start (for example a user's instance on port 7477).
 
+## Saved feature choices
+
+Use [Runtime gates](features/runtime.md) to check saved combinations and an in-flight pause across restart on a fresh seeded instance. The fixture uses only the disposable database.
+
 ## Feature settings upgrade
 
 Use [Group settings](features/groups.md) to run `start --empty --tmdb --upgrade-from <pre-0052 binary>`, then doctor and `drive groups`. The setup journey saves connections through the old UI. The candidate previews all eight combinations and checks the Home reads at both widths.
@@ -185,6 +189,7 @@ If an earlier `start` or instance died (crash, killed terminal, interrupted seed
 - `journeys/recently-added.mjs`: Home additions from four libraries, type filters, title links, a failed read and Retry at both widths. On a fresh `start --tmdb`, run `fixture watching` then `fixture managed-title` first.
 - `journeys/smoke.mjs`: every screen at 390px, 768px and 1440px on the seed.
 - `journeys/phone-first.mjs`: 390px text floor, 16px form fields, no overflow, editor footers in view, the More drawer's attention counts and Sign out, skip link, and the desktop sidebar’s top collapse and expand controls, focus and tablet resize on the seed.
+- `journeys/runtime.mjs` checks group and option gates, per-connection choices and a clean restart after a mid-call pause.
 - `journeys/mismatches-refresh.mjs`: rejected refresh, one targeted Silo scan, read-only Check now.
 - `journeys/libraries.mjs` checks selected library counts, Retry, Unknown, cache reuse and an empty selection. Run `fixture libraries` first on a fresh seed. It connects Plex music and TV beside Silo movies and TV. The stub answers Plex section totals only for the matching type, start 0 and size 0. Silo catalog totals require the matching library and type, `limit=1` and `skip_total=false`.
 - `journeys/held-refresh.mjs`: Media servers held send; run `fixture quiet-held` first.

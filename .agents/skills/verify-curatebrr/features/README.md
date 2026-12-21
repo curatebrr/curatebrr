@@ -33,6 +33,7 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 | Feature | Live journey | Last proven |
 | --- | --- | --- |
 | [Group settings](./groups.md) | `journeys/groups-setup.mjs`, `journeys/groups.mjs` | live, 2026-12-21 |
+| [Feature groups at runtime](./runtime.md) | `journeys/runtime.mjs` | live, 2026-12-21 |
 | [Home](./home.md) | `journeys/home-dashboard.mjs`, `journeys/home.mjs`, `journeys/recently-added.mjs` | live, 2026-12-11, Recently added 2026-12-12 |
 | [Sign-in and account](./sign-in-and-account.md) | `journeys/base-url.mjs`; `--empty` drive; `journeys/account-linking.mjs`; `journeys/profile-sign-in.mjs`; full flow in `web/e2e/auth.mjs` | subpaths 2026-12-18, live setup, API key, sign-out and wrong password; regression lane, 2026-11-25; linked accounts and Viewers live, 2026-12-11 |
 | [Activity](./activity.md) | `journeys/activity.mjs` | live, 2026-11-30 |

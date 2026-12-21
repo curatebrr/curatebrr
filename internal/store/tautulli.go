@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // TautulliImport is the committed page boundary and safe, public import result.
@@ -71,6 +73,22 @@ func writeTautulli(ctx context.Context, tx *sql.Tx, state TautulliImport) error 
 	return err
 }
 
+// TautulliTargetPaused holds a known import until an eligible connection covers that Plex installation.
+func (s *Store) TautulliTargetPaused(ctx context.Context, state TautulliImport) (bool, error) {
+	return tautulliTargetPaused(ctx, s.db, state)
+}
+
+func tautulliTargetPaused(ctx context.Context, db requestQueryer, state TautulliImport) (bool, error) {
+	if state.PlexID == "" {
+		return false, nil
+	}
+	var paused bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connections c WHERE c.id=? AND NOT `+recordingConnection+`)
+ AND NOT EXISTS(SELECT 1 FROM connections c JOIN watch_sync w ON w.connection_id=c.id
+ WHERE c.kind='plex' AND w.server_id=? AND w.server_revision=c.revision AND w.credential_revision=c.credential_revision AND `+recordingConnection+`)`, state.PlexID, state.ServerID).Scan(&paused)
+	return paused, err
+}
+
 // StartTautulli persists the request before waking the background worker.
 func (s *Store) StartTautulli(ctx context.Context, c Connection) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -78,7 +96,7 @@ func (s *Store) StartTautulli(ctx context.Context, c Connection) (err error) {
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err = watchConnection(ctx, tx, c); err != nil {
+	if _, err = s.recording(ctx, tx, c); err != nil {
 		return err
 	}
 	var raw string
@@ -107,6 +125,13 @@ func (s *Store) StartTautulli(ctx context.Context, c Connection) (err error) {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM tautulli_import_rows WHERE connection_id=?`, c.ID); err != nil {
 			return err
 		}
+	}
+	paused, err := tautulliTargetPaused(ctx, tx, state)
+	if err != nil {
+		return err
+	}
+	if paused {
+		return ErrPaused
 	}
 	state.Offset, state.PassNew, state.PassTotal, state.PassChanged = 0, 0, 0, false
 	state.Status, state.Error = "running", ""
@@ -176,7 +201,11 @@ func (s *Store) FailTautulli(ctx context.Context, id, run, message string) (err 
 	if err = json.Unmarshal([]byte(raw), &state); err != nil {
 		return err
 	}
-	if state.RunID == run && state.Status == "running" {
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if state.RunID == run && state.Status == "running" && rt.recordingAllowed(ctx, id) {
 		state.Status, state.Error = "error", message
 		if err = writeTautulli(ctx, tx, state); err != nil {
 			return err
@@ -192,10 +221,14 @@ func (s *Store) SaveTautulli(ctx context.Context, source, plex Connection, state
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err = watchConnection(ctx, tx, source); err != nil {
+	rt, err := s.recording(ctx, tx, source)
+	if err != nil {
 		return err
 	}
 	if plex.ID != "" {
+		if !rt.Allows(groups.Playback, plex.ID) {
+			return ErrPaused
+		}
 		if err = watchConnection(ctx, tx, plex); err != nil {
 			return err
 		}
@@ -231,6 +264,10 @@ func (s *Store) SaveTautulli(ctx context.Context, source, plex Connection, state
 			}
 			entry := *row.Entry
 			p := &entry.Play
+			if !recordedPlay(rt, source.ID, *p) || !recordedPlay(rt, plex.ID, *p) {
+				state.SkippedCutoff++
+				continue
+			}
 			overlap := false
 			if p.EndedAt >= state.Cutoff {
 				overlap, err = tautulliOverlap(ctx, tx, state.ServerID, entry)
@@ -273,6 +310,11 @@ func (s *Store) SaveTautulli(ctx context.Context, source, plex Connection, state
 			}
 		}
 		if len(kept) > 0 {
+			if rt.Chosen {
+				if _, err = tx.ExecContext(ctx, `INSERT INTO watch_sync(connection_id,server_id,last_status,updated_at) VALUES(?,?,?,?) ON CONFLICT(connection_id) DO NOTHING`, plex.ID, state.ServerID, "Imported", s.now().UTC().Format(WatchTimeFormat)); err != nil {
+					return err
+				}
+			}
 			if err = saveWatchPlays(ctx, tx, plex, state.ServerID, kept); err != nil {
 				return err
 			}
@@ -315,7 +357,7 @@ func (s *Store) RecorderCutoff(ctx context.Context, serverID string, began time.
 
 // PlexImportGUIDs includes current connections to the same Plex installation.
 func (s *Store) PlexImportGUIDs(ctx context.Context, id, serverID string) (map[string]string, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT g.guid, MIN(g.identity) FROM plex_guids g JOIN connections c ON c.id=g.server_id LEFT JOIN watch_sync w ON w.connection_id=c.id WHERE c.kind='plex' AND (c.id=? OR (w.server_id=? AND w.server_revision=c.revision AND w.credential_revision=c.credential_revision)) GROUP BY g.guid HAVING COUNT(DISTINCT g.identity)=1`, id, serverID)
+	rows, err := s.db.QueryContext(ctx, `SELECT g.guid, MIN(g.identity) FROM plex_guids g JOIN connections c ON c.id=g.server_id LEFT JOIN watch_sync w ON w.connection_id=c.id WHERE c.kind='plex' AND `+recordingConnection+` AND (c.id=? OR (w.server_id=? AND w.server_revision=c.revision AND w.credential_revision=c.credential_revision)) GROUP BY g.guid HAVING COUNT(DISTINCT g.identity)=1`, id, serverID)
 	if err != nil {
 		return nil, err
 	}

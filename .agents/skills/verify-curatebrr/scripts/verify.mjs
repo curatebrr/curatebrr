@@ -498,6 +498,32 @@ async function runUpstream(scratch) {
 }
 
 
+function launchServer(instance, executable, log) {
+  const out = openSync(log, "a")
+  return spawn(executable, ["--config-dir", instance.scratch, "serve"], {
+    detached: true,
+    stdio: ["ignore", out, out],
+    env: { PATH: process.env.PATH, HOME: process.env.HOME, ...instance.launchEnv },
+  })
+}
+
+// Keep the same disposable database, origin and loopback upstream across a clean restart.
+async function restart(instance) {
+  const { app, scratch, localURL } = instance
+  assert.ok(owned(app))
+  process.kill(app.pid, "SIGTERM")
+  await until(() => !owned(app), "curatebrr did not shut down")
+  const child = launchServer(instance, path.join(scratch, "curatebrr"), app.log)
+  await once(child, "spawn")
+  child.unref()
+  instance.app = { ...app, ...claim(child, scratch) }
+  writeFileSync(INSTANCE, JSON.stringify(instance, null, 2))
+  await until(async () => {
+    if (!owned(instance.app)) throw new Error("curatebrr exited on restart")
+    try { return (await get(localURL + "/health")).ok } catch { return false }
+  }, "curatebrr did not restart")
+}
+
 async function start() {
   const existing = readInstance()
   if (existing) {
@@ -584,37 +610,31 @@ async function start() {
     const offset = new Date().getUTCHours() - 12
     const zone = offset === 0 ? "Etc/GMT" : `Etc/GMT${offset > 0 ? "+" : ""}${offset}`
     const log = path.join(scratch, "app.log")
-    const out = openSync(log, "a")
-    const launch = executable => spawn(executable, ["--config-dir", scratch, "serve"], {
-      detached: true,
-      stdio: ["ignore", out, out],
-      env: {
-        PATH: process.env.PATH,
-        HOME: process.env.HOME,
-        CURATEBRR__HOST: "127.0.0.1",
-        CURATEBRR__PORT: String(port),
-        // Proofs read routine debug lines, such as each watch poll.
-        CURATEBRR__LOG_LEVEL: "DEBUG",
-        CURATEBRR__PUBLIC_URL: instance.publicOrigin,
-        CURATEBRR__BASE_URL: instance.prefix || "/",
-        CURATEBRR__SECURE_COOKIE: String(flag("--swizzin")),
-        ...(flag("--anchor") ? { CURATEBRR__ANCHOR_PATH: path.join(scratch, "anchor") } : {}),
-        CURATEBRR__ARR_POLL_INTERVAL: "24h",
-        CURATEBRR__WATCH_POLL_INTERVAL: option("--watch-interval") || "24h",
-        CURATEBRR__WATCH_PLEX_POLL_INTERVAL: option("--plex-interval") || "10s",
-        CURATEBRR__PASS_INTERVAL: "24h",
-        CURATEBRR__REFRESH_QUIET_PERIOD: "2m",
-        CURATEBRR__COMPARE_TIME: "23:59",
-        CURATEBRR__TIME_ZONE: zone,
-        CURATEBRR__TMDB_API_KEY: tmdb ? "verify-tmdb-key" : "",
-        // Any outbound call that is not to the loopback stub fails fast; with --tmdb or --plex-tv only
-        // TMDB and plex.tv reach the stub's fake.
-        HTTPS_PROXY: tls ? `http://127.0.0.1:${listening.proxyPort}` : "http://127.0.0.1:9",
-        HTTP_PROXY: "http://127.0.0.1:9",
-        NO_PROXY: "127.0.0.1,localhost",
-        ...(tls ? { SSL_CERT_FILE: path.join(scratch, "tls-cert.pem") } : {}),
-      },
-    })
+    instance.launchEnv = {
+      CURATEBRR__HOST: "127.0.0.1",
+      CURATEBRR__PORT: String(port),
+      // Proofs read routine debug lines, such as each watch poll.
+      CURATEBRR__LOG_LEVEL: "DEBUG",
+      CURATEBRR__PUBLIC_URL: instance.publicOrigin,
+      CURATEBRR__BASE_URL: instance.prefix || "/",
+      CURATEBRR__SECURE_COOKIE: String(flag("--swizzin")),
+      ...(flag("--anchor") ? { CURATEBRR__ANCHOR_PATH: path.join(scratch, "anchor") } : {}),
+      CURATEBRR__ARR_POLL_INTERVAL: "24h",
+      CURATEBRR__WATCH_POLL_INTERVAL: option("--watch-interval") || "24h",
+      CURATEBRR__WATCH_PLEX_POLL_INTERVAL: option("--plex-interval") || "10s",
+      CURATEBRR__PASS_INTERVAL: "24h",
+      CURATEBRR__REFRESH_QUIET_PERIOD: "2m",
+      CURATEBRR__COMPARE_TIME: "23:59",
+      CURATEBRR__TIME_ZONE: zone,
+      CURATEBRR__TMDB_API_KEY: tmdb ? "verify-tmdb-key" : "",
+      // Any outbound call that is not to the loopback stub fails fast; with --tmdb or --plex-tv only
+      // TMDB and plex.tv reach the stub's fake.
+      HTTPS_PROXY: tls ? `http://127.0.0.1:${listening.proxyPort}` : "http://127.0.0.1:9",
+      HTTP_PROXY: "http://127.0.0.1:9",
+      NO_PROXY: "127.0.0.1,localhost",
+      ...(tls ? { SSL_CERT_FILE: path.join(scratch, "tls-cert.pem") } : {}),
+    }
+    const launch = executable => launchServer(instance, executable, log)
     if (previous) {
       const old = launch(path.resolve(previous))
       await once(old, "spawn")
@@ -761,8 +781,8 @@ function upstreamRequests(instance) {
 function fixture() {
   const instance = requireInstance()
   const [mode, folder = ""] = args
-  if (!["quiet-held", "libraries", "recent-tv", "managed-title", "managed-title-cleanup", "digest-native-links", "album-import", "token-rotation", "plex-watch", "play-libraries", "tautulli", "title-watch", "watching", "people"].includes(mode))
-    fail("usage: fixture quiet-held <folder> | libraries [empty] | recent-tv | managed-title | managed-title-cleanup | digest-native-links | album-import | token-rotation | plex-watch | play-libraries | tautulli | title-watch | watching | people")
+  if (!["runtime", "quiet-held", "libraries", "recent-tv", "managed-title", "managed-title-cleanup", "digest-native-links", "album-import", "token-rotation", "plex-watch", "play-libraries", "tautulli", "title-watch", "watching", "people"].includes(mode))
+    fail("usage: fixture runtime <mask> | quiet-held <folder> | libraries [empty] | recent-tv | managed-title | managed-title-cleanup | digest-native-links | album-import | token-rotation | plex-watch | play-libraries | tautulli | title-watch | watching | people")
   if (!instance.seeded) fail("fixture modes build on the seed; start without --empty")
   execFileSync("go", ["test", "./web/e2e", "-run", "^TestUIFixture$", "-count=1"], {
     cwd: ROOT,
@@ -914,7 +934,7 @@ async function drive() {
     }
     await page.getByRole("heading", { name: "Home", exact: true }).waitFor()
     const journey = (await import(pathToFileURL(journeyFile).href)).default
-    await journey({ page, context, origin: instance.publicOrigin, appURL, localURL: instance.localURL, capture, navigate, api, upstream, assert, wait, until })
+    await journey({ restart: () => restart(instance), page, context, origin: instance.publicOrigin, appURL, localURL: instance.localURL, capture, navigate, api, upstream, assert, wait, until })
     report.status = "PASSED"
   } catch (error) {
     report.status = "FAILED"

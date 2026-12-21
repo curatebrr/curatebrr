@@ -9,6 +9,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -47,6 +48,11 @@ func (s *Service) Run(ctx context.Context, ticks <-chan time.Time) {
 func (s *Service) checkWaitingMusic(ctx context.Context) bool {
 	s.musicMu.Lock()
 	defer s.musicMu.Unlock()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Ready(groups.Requests) {
+		return true
+	}
+	ctx = pinRequest(ctx, rt)
 	records, err := s.db.WaitingMusicRequests(ctx)
 	if err != nil {
 		s.log.Error().Err(err).Msg("Waiting music requests unavailable")
@@ -57,7 +63,14 @@ func (s *Service) checkWaitingMusic(ctx context.Context) bool {
 		if ctx.Err() != nil {
 			return true
 		}
+		if !rt.Allows(groups.Requests, record.ConnectionID) || len(record.PendingTags) > 0 && !rt.Option(groups.Requests, groups.Tags) {
+			waiting = true
+			continue
+		}
 		updated, applyErr := s.applyWaitingMusic(ctx, record)
+		if errors.Is(applyErr, store.ErrPaused) {
+			return true
+		}
 		if applyErr != nil {
 			updated.State, updated.Problem = "waiting", applyErr.Error()
 			if musicTargetChanged(applyErr) {

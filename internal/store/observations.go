@@ -35,7 +35,8 @@ func (s *Store) RecordObservations(ctx context.Context, c Connection, server, pr
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err = watchConnection(ctx, tx, c); err != nil {
+	rt, err := s.recording(ctx, tx, c)
+	if err != nil {
 		return err
 	}
 	if server == "" {
@@ -68,7 +69,7 @@ func (s *Store) RecordObservations(ctx context.Context, c Connection, server, pr
 		if sample.Play.NativeItemID == nil {
 			continue
 		}
-		if sample.Viewer.NativeID != profile {
+		if sample.Viewer.NativeID != profile || !recordedPlay(rt, c.ID, sample.Play) {
 			return ErrConnectionChanged
 		}
 		if old.NativeItemID != nil && *old.NativeItemID == *sample.Play.NativeItemID && old.LibraryID != nil && *old.LibraryID == *sample.Play.LibraryID {

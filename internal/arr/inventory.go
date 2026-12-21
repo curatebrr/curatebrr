@@ -5,7 +5,14 @@ package arr
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/url"
 	"path"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -74,4 +81,94 @@ func (c client) currentTitles(ctx context.Context) ([]store.ArrTitle, error) {
 		titles = append(titles, title)
 	}
 	return titles, nil
+}
+
+// RefreshStillDue checks paused work against current files before sending a scan.
+func RefreshStillDue(ctx context.Context, source store.Connection, key string, target store.RefreshConfirmation, transport http.RoundTripper, log zerolog.Logger) (bool, error) {
+	c := client{connection: source, credential: key, transport: transport, log: log, requestTimeout: requestTimeout}
+	endpoint := "/api/v3/movie/"
+	if source.Kind == "sonarr" {
+		endpoint = "/api/v3/series/"
+	}
+	var resource titleResource
+	err := c.read(ctx, endpoint+strconv.FormatInt(target.TitleID, 10), nil, &resource)
+	if errors.Is(err, ErrNotFound) {
+		return target.Removal, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if resource.ID != target.TitleID {
+		return false, ErrResponse
+	}
+	current, err := c.files(ctx, resource)
+	if err != nil {
+		return false, err
+	}
+	if current.FilesUnavailable {
+		return false, ErrResponse
+	}
+	if target.Title.ExternalID != "" && current.ExternalID != target.Title.ExternalID {
+		return false, nil
+	}
+	if target.Title.Removed {
+		return false, nil
+	}
+	for _, absent := range target.Absent {
+		if slices.ContainsFunc(current.Files, func(f store.ArrFile) bool { return f.Path == absent }) {
+			return false, nil
+		}
+	}
+	if target.Removal || len(target.Absent) > 0 {
+		return true, nil
+	}
+	for _, f := range target.PausedFiles {
+		if path.Dir(f.Path) == target.Folder && slices.Contains(current.Files, f) {
+			return true, nil
+		}
+	}
+	return len(target.PausedFiles) == 0 && current.Path == target.Folder, nil
+}
+
+// MusicStillDue rechecks an identified release or artist in Lidarr. A rename
+// can still require a scan of the old path after the move.
+func MusicStillDue(ctx context.Context, source store.Connection, key string, event store.LidarrActivity, transport http.RoundTripper, log zerolog.Logger) (bool, error) {
+	c := client{connection: source, credential: key, transport: transport, log: log, requestTimeout: requestTimeout}
+	removal := event.Kind == "AlbumDelete" || event.Kind == "ArtistDelete"
+	if event.Album != "" {
+		var albums []struct {
+			ForeignAlbumID string `json:"foreignAlbumId"`
+		}
+		if err := c.read(ctx, "/api/v1/album", url.Values{"foreignAlbumId": {event.Album}}, &albums); err != nil {
+			return false, err
+		}
+		if albums == nil {
+			return false, ErrResponse
+		}
+		for _, album := range albums {
+			if strings.EqualFold(album.ForeignAlbumID, event.Album) {
+				return !removal, nil
+			}
+		}
+		return removal, nil
+	}
+	if event.Artist != "" {
+		var artists []struct {
+			ForeignArtistID string `json:"foreignArtistId"`
+		}
+		if err := c.read(ctx, "/api/v1/artist", url.Values{"mbId": {event.Artist}}, &artists); err != nil {
+			return false, err
+		}
+		if artists == nil {
+			return false, ErrResponse
+		}
+		for _, artist := range artists {
+			if strings.EqualFold(artist.ForeignArtistID, event.Artist) {
+				return event.Kind != "ArtistDelete", nil
+			}
+		}
+		return removal, nil
+	}
+	// A path-only webhook has no lookup key. Preserve the original folder intent.
+	return true, nil
 }

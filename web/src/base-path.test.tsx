@@ -98,6 +98,7 @@ test("an existing session follows a sign-in return and a legacy request redirect
   await waitFor(() =>
     expect(history.location.href).toBe("/media/apps/curate/movie/17431?connectionId=radarr%2Fone&requestId=moon")
   )
+  await screen.findByRole("heading", { name: "Movie · TMDB 17431" })
 })
 
 test.each([

@@ -13,6 +13,28 @@ CHECK = HERE / "scripts" / "check.sh"
 
 # name, config, property TLC must report, code break, model text, replacement
 MUTANTS = [
+    ("overwrite-paused-destination", "Destinations", "NoLostRefresh",
+     "a later import discards a paused destination's earlier work",
+     r"retained' = Pending \ eligible", "retained' = {}"),
+    ("send-replaced-target", "Destinations", "OnlyOwed",
+     "skip the current file check on resume",
+     r"snapshot[v] = 0 \/ current[v] = snapshot[v]", "TRUE"),
+    ("forget-paused-receipt", "Destinations", "OnlyOwed",
+     "dispatch an earlier revision again after its receipt",
+     "delivered[v] # current[v]", "TRUE"),
+    ("receipt-cancels-retry", "Destinations", "RetryHeld",
+     "treat the original receipt as covering a held retry after pause",
+     r"delivered[v] # current[v] \/ RetryDue(v)", r"delivered[v] # current[v] \/ (RetryDue(v) /\ snapshot[v] = 0)"),
+    ("paused-folder-sent", "Pause", "NoPausedSend",
+     "refreshServer starts another request after a pause",
+     'IF phase = "paused" THEN "failhold" ELSE "await"', '"await"'),
+    ("paused-held-sent", "Pause", "NoPausedSend",
+     "refreshHeld sends a claimed delivery after a pause",
+     'IF phase = "paused" THEN "finish" ELSE "await"', '"await"'),
+    ("paused-folder-dropped", "Pause", "NoLostRefresh",
+     "paused server forgets the unsent delivery",
+     'IF phase = "paused" THEN "failhold" ELSE "await"',
+     'IF phase = "paused" THEN "done" ELSE "await"'),
     ("complete-ignores-connection-fence", "Safety", "NoLostRefresh",
      "CompleteRefresh consumes pending rows after an old-credential rejection",
      "/\\ IF \\A v \\in Servers : ~wstale[w][v]",
@@ -49,11 +71,12 @@ MUTANTS = [
 
 def main() -> int:
     only = set(sys.argv[1:])
-    source = (MODEL / "RefreshQueue.tla").read_text()
     failed = 0
     for name, config, prop, code_break, old, new in MUTANTS:
         if only and name not in only:
             continue
+        module = "Destinations.tla" if config == "Destinations" else "RefreshQueue.tla"
+        source = (MODEL / module).read_text()
         if source.count(old) != 1:
             print(f"MUTANT {name}: its model text is gone; update it to the current model")
             failed += 1
@@ -61,12 +84,13 @@ def main() -> int:
         work = pathlib.Path(tempfile.mkdtemp(prefix=f"refresh-queue-{name}-"))
         for cfg in MODEL.glob("*.cfg"):
             shutil.copy(cfg, work)
-        (work / "RefreshQueue.tla").write_text(source.replace(old, new))
+        (work / module).write_text(source.replace(old, new))
         run = subprocess.run(["bash", str(CHECK), "--model", str(work), config],
                              capture_output=True, text=True)
         text = run.stdout + run.stderr
         temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
-        if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal):
+        action = prop == "NoPausedSend" and "Action property NoPausedSend is violated" in text
+        if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal or action):
             print(f"MUTANT {name}: caught by {prop} ({code_break})")
             shutil.rmtree(work)
         else:

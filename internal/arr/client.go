@@ -87,6 +87,9 @@ func (c client) read(ctx context.Context, endpoint string, query url.Values, tar
 	// One exchange, without redirects. The context bounds headers and body.
 	response, err := c.transport.RoundTrip(r)
 	if err != nil {
+		if errors.Is(err, store.ErrPaused) {
+			return store.ErrPaused
+		}
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return &Error{Kind: ErrTimeout}
 		}

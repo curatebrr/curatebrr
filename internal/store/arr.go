@@ -10,6 +10,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrArrPollStale rejects a snapshot taken before its source changed.
@@ -166,15 +168,43 @@ func (s *Store) ArrTitles(ctx context.Context, id string) ([]ArrTitle, error) {
 	return all, rows.Err()
 }
 
+func (r Runtime) trigger(id string, at time.Time) bool {
+	return r.Allows(groups.Refreshes, id) && !at.Before(r.Since(groups.Refreshes, id))
+}
+
+// InventoryDue reports whether both consumers stopped since the last snapshot.
+func (s *Store) InventoryDue(ctx context.Context, id string) (bool, error) {
+	var due bool
+	err := s.db.QueryRowContext(ctx, "SELECT inventory_due FROM arr_progress WHERE connection_id=?", id).Scan(&due)
+	return due, err
+}
+
+// RestoreInventory refreshes stored titles without synthesizing events or
+// moving the incremental cursor. Late history still goes through trigger.
+func (s *Store) RestoreInventory(ctx context.Context, source Connection, titles []ArrTitle, observed Runtime) error {
+	return s.saveArrPoll(ctx, source, time.Time{}, nil, titles, false, &observed)
+}
+
 // SaveArrPoll commits current files and progress together with any incremental
 // history. An interrupted initial import is retried without sending refreshes.
-func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.Time, events []ArrEvent, titles []ArrTitle, backfill bool) (err error) {
+func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.Time, events []ArrEvent, titles []ArrTitle, backfill bool) error {
+	return s.saveArrPoll(ctx, source, cursor, events, titles, backfill, nil)
+}
+
+func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.Time, events []ArrEvent, titles []ArrTitle, backfill bool, restore *Runtime) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer rollbackConnection(tx, &err)
 	id := source.ID
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !rt.Allows(groups.Refreshes, id) && !rt.Allows(groups.Requests, id) {
+		return nil
+	}
 	// Check inside the write transaction so replacement and commit cannot race.
 	// A generation also fences A-to-B-to-A edits, unlike a URL comparison.
 	var generation, removalRevision int64
@@ -192,6 +222,17 @@ func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.
 	if err != nil {
 		return err
 	}
+	if restore != nil {
+		for _, g := range []groups.Group{groups.Requests, groups.Refreshes} {
+			if rt.Revisions[g] != restore.Revisions[g] || !rt.Since(g, id).Equal(restore.Since(g, id)) {
+				return ErrArrPollStale
+			}
+		}
+		// Retain identities for existing pending work, including removals.
+		if _, err := tx.ExecContext(ctx, "UPDATE arr_titles SET removed=TRUE WHERE connection_id=?", id); err != nil {
+			return err
+		}
+	}
 	if backfill {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM arr_titles WHERE connection_id = ? AND removed = 0", id); err != nil {
 			return err
@@ -207,7 +248,7 @@ func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.
 		if backfill {
 			event.Backfill = true
 		}
-		if err := s.insertArrEvent(ctx, tx, source, event, !unavailable[event.TitleID]); err != nil {
+		if err := s.insertArrEvent(ctx, tx, rt, source, event, !unavailable[event.TitleID] && rt.trigger(id, event.Date)); err != nil {
 			return err
 		}
 	}
@@ -216,7 +257,8 @@ func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.
 			return err
 		}
 	}
-	if backfill {
+	switch {
+	case backfill:
 		var historyCount int64
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM arr_history_ids WHERE connection_id = ?", id).Scan(&historyCount); err != nil {
 			return err
@@ -230,7 +272,9 @@ func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO arr_progress (connection_id, cursor, backfilled_at, history_count, title_count, file_count)
 			VALUES (?, ?, ?, ?, ?, ?)`, id, cursor.UTC().Format(time.RFC3339Nano), cursor.UTC().Format(time.RFC3339Nano), historyCount, titleCount, files)
-	} else {
+	case restore != nil:
+		_, err = tx.ExecContext(ctx, "UPDATE arr_progress SET inventory_due=FALSE WHERE connection_id=?", id)
+	default:
 		_, err = tx.ExecContext(ctx, "UPDATE arr_progress SET cursor = ? WHERE connection_id = ?", cursor.UTC().Format(time.RFC3339Nano), id)
 	}
 	if err != nil {
@@ -243,7 +287,7 @@ func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.
 	return nil
 }
 
-func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, source Connection, event ArrEvent, queue bool) error {
+func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent, queue bool) error {
 	id := source.ID
 	if event.HistoryID != 0 {
 		var count int
@@ -263,7 +307,7 @@ func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, source Connectio
 		return err
 	}
 	if queue {
-		return s.queueArrEvent(ctx, tx, source, event)
+		return s.queueArrEvent(ctx, tx, rt, source, event)
 	}
 	return nil
 }
@@ -294,7 +338,14 @@ func (s *Store) SaveArrWebhook(ctx context.Context, source Connection, event Arr
 	if generation != source.ArrGeneration {
 		return ErrArrPollStale
 	}
-	if err := s.insertArrEvent(ctx, tx, source, event, true); err != nil {
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !rt.Allows(groups.Refreshes, id) && !rt.Allows(groups.Requests, id) {
+		return nil
+	}
+	if err := s.insertArrEvent(ctx, tx, rt, source, event, rt.trigger(id, event.Date)); err != nil {
 		return err
 	}
 	if err := saveArrTitle(ctx, tx, id, title); err != nil {
@@ -387,24 +438,30 @@ func (s *Store) TitlePosters(ctx context.Context, identities []string) (map[stri
 	if len(identities) == 0 {
 		return posters, nil
 	}
+	rt, err := s.Runtime(ctx)
+	if err != nil {
+		return nil, err
+	}
 	args := make([]any, len(identities))
 	for i, identity := range identities {
 		args[i] = identity
 	}
 	in := "?" + strings.Repeat(",?", len(identities)-1)
-	query := "SELECT external_id, poster_url FROM arr_titles WHERE poster_url IS NOT NULL AND external_id IN (" + in + ") ORDER BY removed DESC, connection_id DESC, arr_id DESC" //nolint:gosec // only placeholders are joined.
+	query := "SELECT connection_id, external_id, poster_url FROM arr_titles WHERE poster_url IS NOT NULL AND external_id IN (" + in + ") ORDER BY removed DESC, connection_id DESC, arr_id DESC" //nolint:gosec // only placeholders are joined.
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var identity, poster string
-		if err := rows.Scan(&identity, &poster); err != nil {
+		var id, identity, poster string
+		if err := rows.Scan(&id, &identity, &poster); err != nil {
 			return nil, err
 		}
 		// Later rows win, so a title the arr still has replaces a removed one.
-		posters[identity] = poster
+		if rt.Active(id) {
+			posters[identity] = poster
+		}
 	}
 	return posters, rows.Err()
 }

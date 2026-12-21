@@ -19,6 +19,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
+
 	_ "modernc.org/sqlite" // Register the pure-Go SQLite driver.
 )
 
@@ -27,6 +29,7 @@ var migrations embed.FS
 
 // Store owns the application database and encrypted connection credentials.
 type Store struct {
+	providers   groups.Providers
 	db          *sql.DB
 	freshSchema bool
 	credentials cipher.AEAD

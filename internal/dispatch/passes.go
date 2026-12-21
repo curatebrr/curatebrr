@@ -8,12 +8,14 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -47,13 +49,20 @@ func (s *Service) Pass(ctx context.Context, now time.Time) error {
 		return nil
 	}
 	defer s.passMu.Unlock()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Refreshes, groups.Confirmation) {
+		return err
+	}
 	rows, err := s.db.PendingConfirmations(ctx)
 	if err != nil {
 		return err
 	}
 	const grace = time.Hour
-	groups := make(map[string][]store.RefreshConfirmation)
+	folders := make(map[string][]store.RefreshConfirmation)
 	for _, row := range rows {
+		if !rt.Allows(groups.Refreshes, row.ServerID) || !rt.Allows(groups.Refreshes, row.ConnectionID) {
+			continue
+		}
 		// A manual attempt retains its old terminal receipt until accepted.
 		if row.State == store.ConfirmationPending && !row.FinishedAt.IsZero() {
 			continue
@@ -64,13 +73,13 @@ func (s *Service) Pass(ctx context.Context, now time.Time) error {
 		if !row.DailyScanAfter.IsZero() && !now.After(row.DailyScanAfter) {
 			continue
 		}
-		groups[row.ServerID+":"+row.Folder] = append(groups[row.ServerID+":"+row.Folder], row)
+		folders[row.ServerID+":"+row.Folder] = append(folders[row.ServerID+":"+row.Folder], row)
 	}
 	var workers sync.WaitGroup
 	var mu sync.Mutex
 	var result error
 	var mismatches []discord.Mismatch
-	for _, group := range groups {
+	for _, group := range folders {
 		workers.Go(func() {
 			found, err := s.passFolder(ctx, now, group)
 			mu.Lock()
@@ -133,6 +142,12 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 	if c.Revision != rows[0].ServerRevision {
 		return nil, result
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Refreshes, groups.Confirmation) || !rt.Allows(groups.Refreshes, c.ID) {
+		return nil, err
+	}
+	ctx = rt.PinRefresh(ctx)
+	c = rt.RefreshServer(c)
 	_, eligible := refreshPath(c, rows[0].Folder)
 	if !eligible {
 		return nil, result
@@ -148,6 +163,9 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 	readRetried := false
 	readCtx := silo.WithRetryObserver(ctx, func() { readRetried = true })
 	for _, row := range rows {
+		if !rt.Allows(groups.Refreshes, row.ConnectionID) {
+			continue
+		}
 		row.CredentialRevision = c.CredentialRevision
 		files, err := s.confirmationFiles(readCtx, c, credential, row)
 		if err != nil {
@@ -168,6 +186,8 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 			if now.Before(row.FirstSentAt.Add(2 * time.Hour)) {
 				continue
 			}
+			next.State, next.FinishedAt = store.ConfirmationMismatch, now.UTC()
+		case !rt.Option(groups.Refreshes, groups.Retries):
 			next.State, next.FinishedAt = store.ConfirmationMismatch, now.UTC()
 		case row.State == store.ConfirmationPending:
 			available, err := s.gate.Available(ctx, c)
@@ -195,7 +215,7 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 			retry = true
 		}
 		if next.State == store.ConfirmationMismatch {
-			mismatches = append(mismatches, discord.Mismatch{TitleKey: row.Title.Key, Title: row.Title.Name,
+			mismatches = append(mismatches, discord.Mismatch{SourceID: row.ConnectionID, TitleKey: row.Title.Key, Title: row.Title.Name,
 				Server: discord.MediaServer{ID: c.ID, Name: c.Name}, Expected: fmt.Sprint(row.Expected, row.Absent), Seen: fmt.Sprint(files)})
 		}
 	}
@@ -298,7 +318,7 @@ func (s *Service) confirmationFiles(ctx context.Context, c store.Connection, cre
 			}); ok {
 				seen, callErr = reader.Files(ctx, c, candidate)
 			} else {
-				client, err := silo.New(c, credential, 15*time.Second, s.log, s.transport, silo.WithRateLimitRetry())
+				client, err := silo.New(c, credential, 15*time.Second, s.log, s.refreshTransport(c, groups.Confirmation), silo.WithRateLimitRetry())
 				if err != nil {
 					return nil, err
 				}
@@ -313,7 +333,7 @@ func (s *Service) confirmationFiles(ctx context.Context, c store.Connection, cre
 			files = append(files, store.ArrFile{Path: file.Path, Size: file.Size})
 		}
 	} else {
-		client, err := plex.New(c, credential, 15*time.Second, s.log, s.transport)
+		client, err := plex.New(c, credential, 15*time.Second, s.log, s.refreshTransport(c, groups.Confirmation))
 		if err != nil {
 			return nil, err
 		}
@@ -368,6 +388,17 @@ func withoutMissingTitle(err error) error {
 }
 
 func (s *Service) notifyMismatches(ctx context.Context, mismatches []discord.Mismatch) error {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Refreshes, groups.Discord) || !rt.Option(groups.Refreshes, groups.Confirmation) {
+		return err
+	}
+	mismatches = slices.DeleteFunc(mismatches, func(m discord.Mismatch) bool {
+		return !rt.Allows(groups.Refreshes, m.Server.ID) || !rt.Allows(groups.Refreshes, m.SourceID)
+	})
+	if len(mismatches) == 0 {
+		return nil
+	}
+	ctx = rt.PinRefresh(ctx)
 	servers, err := s.db.Connections(ctx)
 	if err != nil {
 		return err
@@ -377,12 +408,12 @@ func (s *Service) notifyMismatches(ctx context.Context, mismatches []discord.Mis
 	}
 	var result error
 	for _, c := range servers {
-		if c.Kind != "discord" {
+		if c.Kind != "discord" || !rt.Allows(groups.Refreshes, c.ID) {
 			continue
 		}
 		n := s.mismatchNotifiers[c.ID]
 		if n == nil {
-			n = discord.New(s.db, c.ID, s.transport, discord.WithPublicURL(s.publicURL))
+			n = discord.New(s.db, c.ID, s.refreshTransport(c, groups.Confirmation), discord.WithPublicURL(s.publicURL))
 			s.mismatchNotifiers[c.ID] = n
 		}
 		result = errors.Join(result, n.Mismatches(ctx, mismatches))

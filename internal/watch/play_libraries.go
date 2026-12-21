@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -50,15 +51,20 @@ func (s *Service) fillPlayLibraries(ctx context.Context, id string, pass *librar
 	if c.Kind != "plex" && c.Kind != "silo" {
 		return nil
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Allows(groups.Playback, id) || !rt.Option(groups.Playback, groups.Recording) {
+		return err
+	}
+	ctx = rt.PlaybackContext(ctx)
 	hasPlays, err := s.db.HasPlays(ctx, c.Kind)
 	if err != nil || !hasPlays {
 		return err
 	}
 	var client libraryServer
 	if c.Kind == "plex" {
-		client, err = plex.New(c, key, 15*time.Second, s.log, s.transport)
+		client, err = plex.New(c, key, 15*time.Second, s.log, s.playbackTransport(rt, id))
 	} else {
-		client, err = silo.New(c, key, 15*time.Second, s.log, s.transport, silo.WithRequestInterval(s.siloInterval), silo.WithRateLimitRetry())
+		client, err = silo.New(c, key, 15*time.Second, s.log, s.playbackTransport(rt, id), silo.WithRequestInterval(s.siloInterval), silo.WithRateLimitRetry())
 	}
 	if err != nil {
 		return err

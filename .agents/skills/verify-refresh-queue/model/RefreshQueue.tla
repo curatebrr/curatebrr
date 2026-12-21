@@ -16,6 +16,7 @@
 EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS
+    ExercisePause,
     Sources,      \* arr connections (Radarr, Sonarr, Lidarr) reporting activity in the folder
     Servers,      \* eligible media-server connections for the folder or changed files
     Slots,        \* how many folder dispatches may be in flight at once (model bound)
@@ -29,6 +30,7 @@ CONSTANTS
 None == 0
 
 VARIABLES
+    phase,
     \* --- durable state (SQLite) ---
     pending,   \* refresh_pending: [Sources -> revision or None]; one row per source and folder.
                \* The code's revision is rand.Text(); only uniqueness matters, so the
@@ -96,6 +98,7 @@ Owes(v) == covered[v] < acts
 
 -----------------------------------------------------------------------------
 Init ==
+    /\ phase = "running"
     /\ pending = [s \in Sources |-> None]
     /\ held = [v \in Servers |-> None]
     /\ hretry = [v \in Servers |-> FALSE]
@@ -123,6 +126,7 @@ Init ==
 \* store.queueFolder inside the arr event transaction (internal/store/refresh.go):
 \* DELETE this source's row for the folder, INSERT a fresh revision.
 ArrActivity(s) ==
+    /\ phase # "paused"
     /\ acts < MaxActivity
     /\ pending' = [pending EXCEPT ![s] = acts + 1]
     /\ acts' = acts + 1
@@ -173,6 +177,7 @@ HoldIfObserved(v, obs) ==
 \* schedule: under Service.mu, read PendingRefreshes, skip a covered group,
 \* reserve its revisions in inFlight and start refreshFolder.
 ScheduleFolder(w) ==
+    /\ phase # "paused"
     /\ wstate[w] = "free"
     /\ CurrentRows # {}
     /\ ~Covered(CurrentRows)
@@ -223,7 +228,7 @@ SecondCheck(w, v) ==
 \* Only credit activity visible at SecondCheck, even for folder refreshes.
 SendRefresh(w, v) ==
     /\ wstate[w] = "busy" /\ wpc[w][v] = "send"
-    /\ SetPc(w, v, "await")
+    /\ SetPc(w, v, IF phase = "paused" THEN "failhold" ELSE "await")
     /\ UNCHANGED <<retryState, durable, avail, wrows, wstate, wstale, wheld, wsnap, heldW, covered, budgets>>
 
 \* The media server accepts (nil or silo.ErrPathNotFound).
@@ -302,6 +307,7 @@ SetH(v, step) == hpc' = [hpc EXCEPT ![v] = step]
 \* schedule reads PendingRefreshes and HeldRefreshes in separate queries, so
 \* activity can land between them; SendHeldNowPressed covers that case too.
 ScheduleHeld(v) ==
+    /\ phase # "paused"
     /\ hpc[v] = "idle" /\ held[v] # None /\ CurrentRows = {}
     /\ hrev' = [hrev EXCEPT ![v] = held[v]]
     /\ SetH(v, "pendcheck")
@@ -310,6 +316,7 @@ ScheduleHeld(v) ==
 
 \* SendHeldNow (the web UI's send-now): any held row without heldFlight.
 SendHeldNowPressed(v) ==
+    /\ phase # "paused"
     /\ hpc[v] = "idle" /\ held[v] # None
     /\ hrev' = [hrev EXCEPT ![v] = held[v]]
     /\ SetH(v, "pendcheck")
@@ -356,7 +363,7 @@ ClaimHeld(v) ==
 \* Credit only work visible at claim. A partial delivery retains the hold.
 HeldSend(v) ==
     /\ hpc[v] = "send"
-    /\ SetH(v, "await")
+    /\ SetH(v, IF phase = "paused" THEN "finish" ELSE "await")
     /\ UNCHANGED <<retryState, durable, avail, folderW, hrev, hsnap, hstale, covered, budgets>>
 
 HeldAccepted(v) ==
@@ -409,6 +416,7 @@ HeldRelease(v) ==
 \* Service.Pass reads PendingConfirmations before any slow title HTTP reads.
 \* Its SQL skips folders with refresh_pending rows or this server's held row.
 ReadConfirmations(v) ==
+    /\ phase # "paused"
     /\ ppc[v] = "idle" /\ confirmation[v] = "pending"
     /\ CurrentRows = {} /\ held[v] = None
     /\ passReads < MaxRetryPasses
@@ -418,6 +426,7 @@ ReadConfirmations(v) ==
 
 \* passFolder takes heldFlight, which does not block refreshServer.
 BeginPass(v) ==
+    /\ phase # "paused"
     /\ ppc[v] = "listed" /\ hpc[v] = "idle"
     /\ ppc' = [ppc EXCEPT ![v] = "reading"]
     /\ SetH(v, "pass")
@@ -492,7 +501,7 @@ HeldStep(v) ==
     \/ ClaimHeld(v) \/ HeldSend(v) \/ HeldAccepted(v) \/ HeldRejected(v) \/ HeldFailed(v)
     \/ HeldRecordSent(v) \/ HeldRelease(v)
 
-Next ==
+Work ==
     \/ \E s \in Sources : ArrActivity(s)
     \/ \E v \in Servers : GateFlips(v)
     \/ Restart
@@ -517,7 +526,28 @@ Fairness ==
         /\ WF_vars(HeldRecordSent(v)) /\ WF_vars(HeldRelease(v))
         /\ WF_vars(ReadConfirmations(v)) /\ WF_vars(BeginPass(v)) /\ WF_vars(AdvanceRetry(v)) /\ WF_vars(PassDelivery(v))
 
-Spec == Init /\ [][Next]_vars /\ Fairness
+\* SaveGroupSettings commits without consuming pending or held work.
+Pause ==
+    /\ ExercisePause /\ phase = "running"
+    /\ phase' = "paused"
+    /\ UNCHANGED vars
+
+Resume ==
+    /\ phase = "paused"
+    /\ phase' = "resumed"
+    /\ UNCHANGED vars
+
+Next == Pause \/ Resume \/ (Work /\ UNCHANGED phase)
+
+\* The owner may leave work paused indefinitely. Delivery is checked
+\* on runs where the owner resumes. In-flight responses can finish.
+state == <<phase, vars>>
+Spec == Init /\ [][Next]_state /\ Fairness /\ WF_state(Resume)
+
+NoPausedSend == [][phase = "paused" =>
+    (\A v \in Servers :
+        (hpc[v] # "await" => hpc'[v] # "await") /\
+        (\A w \in Slots : wpc[w][v] # "await" => wpc'[w][v] # "await"))]_state
 
 \* Sources, servers and dispatch slots are interchangeable in every action, so
 \* the safety configs check one representative of each relabelling. TLC's

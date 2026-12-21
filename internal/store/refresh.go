@@ -7,10 +7,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"path"
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // PendingRefresh owns one source's latest activity for a containing folder.
@@ -19,18 +22,22 @@ type PendingRefresh struct {
 	ConnectionID string
 	Folder       string
 	ActivityAt   time.Time
+	OccurredAt   time.Time
+	retained     []string
 	Revision     string
 	CompareOnly  bool
 }
 
+const pendingSelect = "SELECT connection_id, folder, activity_at, revision, compare_only, occurred_at, retained_servers FROM refresh_pending"
+
 // PendingRefreshes returns queued activity ordered by folder and source.
 func (s *Store) PendingRefreshes(ctx context.Context) ([]PendingRefresh, error) {
-	return s.pendingRefreshes(ctx, "SELECT connection_id, folder, activity_at, revision, compare_only FROM refresh_pending ORDER BY folder, connection_id")
+	return s.pendingRefreshes(ctx, pendingSelect+" ORDER BY folder, connection_id")
 }
 
 // PendingRefreshFolder returns a folder's queued activity ordered by source.
 func (s *Store) PendingRefreshFolder(ctx context.Context, folder string) ([]PendingRefresh, error) {
-	return s.pendingRefreshes(ctx, "SELECT connection_id, folder, activity_at, revision, compare_only FROM refresh_pending WHERE folder = ? ORDER BY connection_id", folder)
+	return s.pendingRefreshes(ctx, pendingSelect+" WHERE folder = ? ORDER BY connection_id", folder)
 }
 
 func (s *Store) pendingRefreshes(ctx context.Context, query string, arguments ...any) ([]PendingRefresh, error) {
@@ -41,18 +48,39 @@ func (s *Store) pendingRefreshes(ctx context.Context, query string, arguments ..
 	defer rows.Close()
 	all := make([]PendingRefresh, 0)
 	for rows.Next() {
-		var pending PendingRefresh
-		var date string
-		if err := rows.Scan(&pending.ConnectionID, &pending.Folder, &date, &pending.Revision, &pending.CompareOnly); err != nil {
-			return nil, err
-		}
-		pending.ActivityAt, err = time.Parse(time.RFC3339Nano, date)
+		pending, err := scanPending(rows)
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, pending)
 	}
 	return all, rows.Err()
+}
+
+func scanPending(rows interface{ Scan(...any) error }) (PendingRefresh, error) {
+	var pending PendingRefresh
+	var err error
+	var date, retained string
+	var occurred sql.NullString
+	if err := rows.Scan(&pending.ConnectionID, &pending.Folder, &date, &pending.Revision, &pending.CompareOnly, &occurred, &retained); err != nil {
+		return pending, err
+	}
+	if retained != "[]" {
+		if err := json.Unmarshal([]byte(retained), &pending.retained); err != nil {
+			return pending, err
+		}
+	}
+	pending.ActivityAt, err = time.Parse(time.RFC3339Nano, date)
+	if err != nil {
+		return pending, err
+	}
+	if occurred.Valid {
+		pending.OccurredAt, err = time.Parse(time.RFC3339Nano, occurred.String)
+		if err != nil {
+			return pending, err
+		}
+	}
+	return pending, nil
 }
 
 // CompleteRefresh preserves activity committed while an older request was in flight.
@@ -100,17 +128,52 @@ func (s *Store) signalRefresh() {
 	}
 }
 
-func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, id, folder string) error {
+func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, rt Runtime, id, folder string, occurred time.Time) error {
 	if !path.IsAbs(folder) || path.Clean(folder) == "/" {
 		return nil
 	}
 	folder = path.Clean(folder)
+	now := s.now().UTC()
+	retained, err := rt.retainedServers(ctx, tx, id, folder, occurred, now)
+	if err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_pending WHERE connection_id = ? AND folder = ?", id, folder); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision) VALUES (?, ?, ?, ?)",
-		id, folder, s.now().UTC().Format(time.RFC3339Nano), rand.Text())
+	_, err = tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision, occurred_at, retained_servers) VALUES (?, ?, ?, ?, ?, ?)",
+		id, folder, now.Format(time.RFC3339Nano), rand.Text(), occurred.UTC().Format(time.RFC3339Nano), retained)
 	return err
+}
+
+// A new event owns the quiet deadline. For destinations excluded from that
+// event, carry forward any earlier obligation in the same transaction.
+func (r Runtime) retainedServers(ctx context.Context, tx *sql.Tx, id, folder string, occurred, received time.Time) (string, error) {
+	var retained []string
+	var previous PendingRefresh
+	for key := range r.gaps {
+		if key.group != groups.Refreshes || r.outsidePauses(groups.Refreshes, key.id, occurred, received) {
+			continue
+		}
+		if previous.ActivityAt.IsZero() {
+			row, err := scanPending(tx.QueryRowContext(ctx, pendingSelect+" WHERE connection_id=? AND folder=?", id, folder))
+			if errors.Is(err, sql.ErrNoRows) {
+				return "[]", nil
+			}
+			if err != nil {
+				return "", err
+			}
+			previous = row
+		}
+		if r.Owed(key.id, previous) {
+			retained = append(retained, key.id)
+		}
+	}
+	if len(retained) == 0 {
+		return "[]", nil
+	}
+	data, err := json.Marshal(retained)
+	return string(data), err
 }
 
 type arrRefresh struct {
@@ -235,7 +298,7 @@ func resolveArrRefresh(source Connection, event ArrEvent) (arrRefresh, error) {
 	return arrRefresh{files, cleaned, absent, fallback, removal}, nil
 }
 
-func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, source Connection, event ArrEvent) error {
+func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent) error {
 	if event.Backfill {
 		return nil
 	}
@@ -247,10 +310,17 @@ func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, source Connection
 		return err
 	}
 	for _, folder := range resolved.folders {
-		if err := s.queueFolder(ctx, tx, source.ID, folder); err != nil {
+		if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Date); err != nil {
 			return err
 		}
-		if err := queueFiles(ctx, tx, source, event, folder, resolved.files); err != nil {
+		for server := range rt.Resolution.Groups[groups.Refreshes].Connections {
+			if rt.trigger(server, event.Date) {
+				if _, err := tx.ExecContext(ctx, "DELETE FROM paused_targets WHERE server_id=? AND connection_id=? AND folder=? AND title_id=?", server, source.ID, folder, event.TitleID); err != nil {
+					return err
+				}
+			}
+		}
+		if err := queueFiles(ctx, tx, rt, source, event, folder, resolved.files); err != nil {
 			return err
 		}
 		if err := queueConfirmationTarget(ctx, tx, source, event, folder, resolved.absent, resolved.fallback, resolved.removal); err != nil {
@@ -258,4 +328,34 @@ func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, source Connection
 		}
 	}
 	return nil
+}
+
+// matchesPending checks the same active subset for target capture and holds.
+// An observed source paused in flight still owns its revision. Ignore a paused
+// neighbor that the scheduler never reserved. Held delivery requires an empty
+// folder so it cannot retire another source's obligation.
+func (s *Store) matchesPending(ctx context.Context, tx *sql.Tx, folder string, pending []PendingRefresh) (bool, error) {
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return false, err
+	}
+	observed := make(map[string]string, len(pending))
+	for _, p := range pending {
+		observed[p.ConnectionID] = p.Revision
+	}
+	count, valid := 0, true
+	err = groupRows(ctx, tx, "SELECT connection_id, revision, compare_only FROM refresh_pending WHERE folder = ?", func(rows *sql.Rows) error {
+		var p PendingRefresh
+		if err := rows.Scan(&p.ConnectionID, &p.Revision, &p.CompareOnly); err != nil {
+			return err
+		}
+		revision, included := observed[p.ConnectionID]
+		if len(pending) > 0 && !included && !rt.AllowsPending(p) {
+			return nil
+		}
+		count++
+		valid = valid && included && revision == p.Revision
+		return nil
+	}, folder)
+	return valid && (len(pending) == 0 || count > 0), err
 }

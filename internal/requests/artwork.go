@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/musicart"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -27,14 +28,16 @@ type artworkLookup struct {
 	*Service
 	ArtworkQuery
 	connections []store.Connection
+	plexGroup   groups.Group
 }
 
 // ArtworkSources resolves the selected library's artwork on a cache miss.
 // A playing track uses its parent album, never the artist's photo.
 func (s *Service) ArtworkSources(ctx context.Context, q ArtworkQuery, connections []store.Connection) musicart.Sources {
-	lookup := artworkLookup{s, q, connections}
+	lookup := artworkLookup{s, q, connections, groups.Requests}
 	switch q.Kind {
 	case "track":
+		lookup.plexGroup = groups.Playback
 		if src := lookup.playingAlbum(ctx); src.PlexURL != "" {
 			return src
 		}
@@ -55,8 +58,16 @@ func (s *Service) ArtworkSources(ctx context.Context, q ArtworkQuery, connection
 
 func (a artworkLookup) servers(ctx context.Context, kind string) iter.Seq2[store.Connection, string] {
 	return func(yield func(store.Connection, string) bool) {
+		group := groups.Requests
+		if kind == "plex" {
+			group = a.plexGroup
+		}
+		rt, err := a.db.Runtime(ctx)
+		if err != nil {
+			return
+		}
 		for _, listed := range a.connections {
-			if listed.Kind != kind {
+			if listed.Kind != kind || !rt.Allows(group, listed.ID) {
 				continue
 			}
 			c, key, err := a.db.ConnectionWithCredential(ctx, listed.ID)
@@ -68,6 +79,10 @@ func (a artworkLookup) servers(ctx context.Context, kind string) iter.Seq2[store
 			}
 		}
 	}
+}
+
+func (a artworkLookup) plexReader(id string) *Service {
+	return a.guarded(func(rt store.Runtime) bool { return rt.Allows(a.plexGroup, id) })
 }
 
 var (
@@ -124,8 +139,8 @@ func (a artworkLookup) playingAlbum(ctx context.Context) musicart.Sources {
 	if a.ServerID == "" || !metadataKey.MatchString(a.RatingKey) {
 		return musicart.Sources{}
 	}
-	reader := musicStatusReader{Service: a.Service}
 	for c, key := range a.servers(ctx, "plex") {
+		reader := musicStatusReader{Service: a.plexReader(c.ID)}
 		if !slices.ContainsFunc(c.Libraries, func(lib store.Library) bool { return selectedMusicLibrary(c, lib) }) {
 			continue
 		}
@@ -138,7 +153,7 @@ func (a artworkLookup) playingAlbum(ctx context.Context) musicart.Sources {
 				Items []playingTrack `json:"Metadata"`
 			} `json:"MediaContainer"`
 		}
-		err = a.musicPlexRead(ctx, c, key, "/library/metadata/"+a.RatingKey, url.Values{"includeGuids": {"1"}}, &result)
+		err = reader.musicPlexRead(ctx, c, key, "/library/metadata/"+a.RatingKey, url.Values{"includeGuids": {"1"}}, &result)
 		if err != nil || len(result.Container.Items) != 1 {
 			continue
 		}
@@ -166,7 +181,7 @@ func (a artworkLookup) albumMetadata(ctx context.Context, c store.Connection, ke
 	if len(parent.musicBrainzIDs()) > 0 || !metadataKey.MatchString(item.ParentRatingKey) {
 		return parent
 	}
-	albums, err := a.musicMetadata(ctx, c, key, "/library/metadata/"+item.ParentRatingKey, url.Values{"includeGuids": {"1"}}, "album", nil)
+	albums, err := a.plexReader(c.ID).musicMetadata(ctx, c, key, "/library/metadata/"+item.ParentRatingKey, url.Values{"includeGuids": {"1"}}, "album", nil)
 	if err != nil || len(albums) != 1 || albums[0].RatingKey != item.ParentRatingKey ||
 		(plex.WatchItem{LibrarySectionID: albums[0].LibrarySectionID}).LibraryID() != item.LibraryID() ||
 		(item.ParentGUID != "" && albums[0].GUID != item.ParentGUID) {
@@ -239,7 +254,7 @@ func (a artworkLookup) candidates(ctx context.Context, kind, name, id string) ([
 				continue
 			}
 			query := url.Values{"type": {kind}, "title": {name}, "includeGuids": {"1"}}
-			candidates, err := a.musicMetadata(ctx, c, key, "/library/sections/"+url.PathEscape(lib.ID)+"/all", query, a.Kind, nil)
+			candidates, err := a.plexReader(c.ID).musicMetadata(ctx, c, key, "/library/sections/"+url.PathEscape(lib.ID)+"/all", query, a.Kind, nil)
 			if err != nil {
 				continue
 			}

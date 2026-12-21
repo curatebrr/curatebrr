@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // RequestTarget is where an arr adds a title: one quality profile and root folder.
@@ -76,6 +78,13 @@ func (s *Store) saveRequestDefaults(ctx context.Context, kind, connection string
 			err = errors.Join(err, rollbackErr)
 		}
 	}()
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !rt.Allows(groups.Requests, connection) {
+		return ErrPaused
+	}
 	key := "requests." + kind + "." + connection
 	result, err := tx.ExecContext(ctx, "UPDATE settings SET value = ? WHERE key = ?", string(value), key)
 	if err != nil {

@@ -64,6 +64,10 @@ func (s *Service) previewApproval(ctx context.Context, a store.Approval) (submis
 		input.TVDBID = a.ExternalID
 	}
 	var d store.ApprovalDestination
+	ctx, err := s.beginRequest(ctx, true)
+	if err != nil {
+		return input, d, err
+	}
 	var source store.HouseholdSource
 	if a.Scope.Household && input.OverrideConnectionID == "" {
 		current, err := s.db.HouseholdSource(ctx, a.Kind)
@@ -73,7 +77,7 @@ func (s *Service) previewApproval(ctx context.Context, a store.Approval) (submis
 		source = current
 		input.ConnectionID = source.ConnectionID
 	}
-	rules, err := s.db.RequestRules(ctx)
+	rules, err := s.effectiveRules(ctx)
 	if err != nil {
 		return input, d, err
 	}
@@ -94,7 +98,7 @@ func (s *Service) previewApproval(ctx context.Context, a store.Approval) (submis
 	if p.Token == "" {
 		return input, d, errRequestTarget
 	}
-	current, err := s.db.RequestRules(ctx)
+	current, err := s.effectiveRules(ctx)
 	if err != nil {
 		return input, d, err
 	}
@@ -181,6 +185,10 @@ func (s *Service) runApproval(ctx context.Context, owner, id string, revision in
 	if err != nil {
 		return first, err
 	}
+	ctx, err = s.beginRequest(ctx, true)
+	if err != nil {
+		return first, err
+	}
 	lock := s.approvalLock(first.Kind)
 	lock.Lock()
 	defer lock.Unlock()
@@ -222,7 +230,7 @@ func (s *Service) runApproval(ctx context.Context, owner, id string, revision in
 		}
 		return a, store.ErrApprovalChanged
 	}
-	c, key, err := s.db.ConnectionWithCredential(ctx, d.ConnectionID)
+	c, key, err := s.requestConnection(ctx, d.ConnectionID)
 	if err != nil {
 		return a, err
 	}
@@ -317,8 +325,9 @@ func (s *Service) dispatchApproval(ctx context.Context, c store.Connection, key,
 		return store.ErrActionUncertain
 	}
 	err = s.exchangeArr(ctx, c, key, method, endpoint, query, input, target)
-	if err != nil && !rejected(err) {
+	unsent := errors.Is(err, store.ErrPaused)
+	if err != nil && !rejected(err) && !unsent {
 		return err
 	}
-	return errors.Join(err, s.db.RecordApprovalActions(ctx, a, actions, rejected(err)))
+	return errors.Join(err, s.db.RecordApprovalActions(context.WithoutCancel(ctx), a, actions, unsent || rejected(err)))
 }

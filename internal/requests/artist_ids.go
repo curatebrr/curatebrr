@@ -8,6 +8,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
+	"github.com/curatebrr/curatebrr/internal/store"
 )
 
 const (
@@ -20,10 +23,11 @@ const (
 )
 
 type artistIDCache struct {
-	mu   sync.Mutex
-	ids  map[string]string
-	err  error
-	read time.Time
+	mu       sync.Mutex
+	revision int64
+	ids      map[string]string
+	err      error
+	read     time.Time
 }
 
 // ArtistIDs maps each lower-cased Lidarr artist name to its MusicBrainz artist ID,
@@ -33,18 +37,27 @@ type artistIDCache struct {
 func (s *Service) ArtistIDs(ctx context.Context) (map[string]string, error) {
 	s.artistIDs.mu.Lock()
 	defer s.artistIDs.mu.Unlock()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !rt.Ready(groups.Requests) {
+		return nil, nil
+	}
+	revision := rt.Revisions[groups.Requests]
 	now := s.clock.Now()
 	wait := artistIDsTTL
 	if s.artistIDs.err != nil {
 		wait = artistIDsRetry
 	}
-	if !s.artistIDs.read.IsZero() && now.Sub(s.artistIDs.read) < wait {
+	if s.artistIDs.revision == revision && !s.artistIDs.read.IsZero() && now.Sub(s.artistIDs.read) < wait {
 		return s.artistIDs.ids, s.artistIDs.err
 	}
 	// One caller reads for all; a caller that leaves must not fail the shared read.
 	read, cancel := context.WithTimeout(context.WithoutCancel(ctx), artistIDsTimeout)
 	defer cancel()
-	ids, err := s.readArtistIDs(read)
+	s.artistIDs.revision = revision
+	ids, err := s.readArtistIDs(read, rt)
 	if err != nil {
 		s.log.Warn().Err(err).Msg("Lidarr artists unavailable")
 	}
@@ -52,7 +65,7 @@ func (s *Service) ArtistIDs(ctx context.Context) (map[string]string, error) {
 	return ids, err
 }
 
-func (s *Service) readArtistIDs(ctx context.Context) (map[string]string, error) {
+func (s *Service) readArtistIDs(ctx context.Context, rt store.Runtime) (map[string]string, error) {
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		return nil, err
@@ -61,7 +74,7 @@ func (s *Service) readArtistIDs(ctx context.Context) (map[string]string, error) 
 	shared := map[string]bool{}
 	var failures error
 	for _, c := range connections {
-		if c.Kind != "lidarr" {
+		if c.Kind != "lidarr" || !rt.Allows(groups.Requests, c.ID) {
 			continue
 		}
 		// The key goes only to the address stored with it, even if the connection moved meanwhile.

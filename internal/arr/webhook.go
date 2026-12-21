@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -21,6 +22,7 @@ import (
 // The router shares the existing separate webhook password-work pool for all three.
 func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
+	received := time.Now().UTC()
 	id := chi.URLParam(r, "id")
 	username, password, ok := r.BasicAuth()
 	if !ok || username == "" || password == "" {
@@ -50,13 +52,22 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		webhookDenied(w)
 		return
 	}
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil {
+		webhookFailure(w, http.StatusInternalServerError, "Webhook storage unavailable")
+		return
+	}
+	if !rt.Allows(groups.Refreshes, id) && (c.Kind == "lidarr" || !rt.Allows(groups.Requests, id)) {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	payload, err := io.ReadAll(r.Body)
 	if err != nil {
 		webhookFailure(w, http.StatusBadRequest, "Invalid webhook payload")
 		return
 	}
 	if c.Kind == "lidarr" {
-		s.lidarrWebhook(w, r, c, payload)
+		s.lidarrWebhook(w, r, c, payload, received)
 		return
 	}
 	var message struct {
@@ -80,7 +91,7 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		title := resource.title(c.Kind)
 		title.Removed = true
 		event := store.ArrEvent{TitleID: title.ID, TitleKey: title.Key,
-			Type: message.Type, Date: time.Now().UTC(), Payload: payload}
+			Type: message.Type, Date: received, Payload: payload}
 		if err := s.db.SaveArrWebhook(r.Context(), c, event, title); err != nil {
 			if errors.Is(err, store.ErrArrPollStale) {
 				webhookFailure(w, http.StatusConflict, "Webhook write skipped because the connection changed")

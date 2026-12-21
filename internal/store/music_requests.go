@@ -99,6 +99,9 @@ func (s *Store) SaveMusicRequest(ctx context.Context, r MusicRequest) (MusicRequ
 func (s *Store) RequestedArtist(ctx context.Context, mbid string) (json.RawMessage, error) {
 	var artist string
 	err := s.db.QueryRowContext(ctx, `SELECT artist FROM music_requests WHERE lower(artist_mbid) = lower(?) AND artist <> 'null'
+ AND (NOT EXISTS (SELECT 1 FROM feature_groups) OR EXISTS (
+ SELECT 1 FROM connections c JOIN feature_groups g ON g.name='requests'
+ WHERE g.enabled AND c.id=music_requests.connection_id AND c.use_requests AND NOT c.paused AND c.arr_generation=music_requests.arr_generation))
  ORDER BY updated_at DESC, id DESC LIMIT 1`, mbid).Scan(&artist)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // RequestTag identifies an existing tag within one arr connection generation.
@@ -66,10 +68,20 @@ func (s *Store) SaveRequestRules(ctx context.Context, rules []RequestRule) (err 
 			err = errors.Join(err, rollbackErr)
 		}
 	}()
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !rt.Option(groups.Requests, groups.Rules) {
+		return ErrPaused
+	}
 	if _, err = tx.ExecContext(ctx, "DELETE FROM request_rules"); err != nil {
 		return err
 	}
 	for i, r := range rules {
+		if !rt.Allows(groups.Requests, r.ConnectionID) {
+			return ErrRuleDestinationChanged
+		}
 		tags, err := json.Marshal(r.Tags)
 		if err != nil {
 			return err

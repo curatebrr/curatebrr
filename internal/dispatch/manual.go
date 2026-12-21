@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -53,6 +54,13 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 // SendHeldNow checks one media server's held folders through the same quiet
 // deadlines, in-flight reservations and availability checks as dispatch.
 func (s *Service) SendHeldNow(ctx context.Context, serverID string) error {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return err
+	}
+	if !rt.Allows(groups.Refreshes, serverID) {
+		return store.ErrConnectionNotFound
+	}
 	now := s.now()
 	s.mu.Lock()
 	held, err := s.db.HeldRefreshes(ctx)
@@ -67,7 +75,7 @@ func (s *Service) SendHeldNow(ctx context.Context, serverID string) error {
 		if h.Retry {
 			due = h.ActivityAt
 		}
-		if h.ServerID != serverID || s.heldFlight[key] || due.After(now) {
+		if !rt.AllowsHold(h) || h.ServerID != serverID || s.heldFlight[key] || due.After(now) {
 			continue
 		}
 		s.heldFlight[key] = true

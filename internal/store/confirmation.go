@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrRefreshChanged reports that a folder's arr activity changed after the
@@ -24,6 +26,7 @@ type ConfirmationState string
 
 // Confirmation states, from first refresh sent to a terminal outcome.
 const (
+	ConfirmationSent      ConfirmationState = "sent" // Receipt only, no confirmation pass is owed.
 	ConfirmationPending   ConfirmationState = "pending"
 	ConfirmationRetry     ConfirmationState = "retry"
 	ConfirmationMismatch  ConfirmationState = "mismatch"
@@ -44,7 +47,11 @@ const (
 // Terminal states remain readable, but never enter passes again. New activity
 // replaces the observation only after its own targeted refresh is dispatched.
 type RefreshConfirmation struct {
-	Changes []FileChange `json:",omitempty"`
+	Redelivery         bool         `json:"-"`
+	CoveredBeforePause bool         `json:"-"`
+	PausedFiles        []ArrFile    `json:"-"`
+	Recheck            bool         `json:"-"`
+	Changes            []FileChange `json:",omitempty"`
 	// CredentialRevision is captured for pass execution, never stored as evidence.
 	CredentialRevision string `json:"-"`
 	Origin             string // Empty for dispatched refreshes; compare for catalog observations.
@@ -182,46 +189,48 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	}
 	// Check the observed vector inside the same transaction as target capture.
 	// Nil observations mean a held delivery, which requires no pending activity.
-	activity, err := tx.QueryContext(ctx, "SELECT connection_id, revision FROM refresh_pending WHERE folder = ?", folder)
+	matches, err := s.matchesPending(ctx, tx, folder, observed)
 	if err != nil {
 		return nil, err
 	}
-	count, valid := 0, true
-	for activity.Next() {
-		var source, revision string
-		if err := activity.Scan(&source, &revision); err != nil {
-			return nil, errors.Join(err, activity.Close())
-		}
-		count++
-		found := false
-		for _, previous := range observed {
-			if previous.ConnectionID == source && previous.Revision == revision {
-				found = true
-				break
-			}
-		}
-		valid = valid && found
-	}
-	if err := errors.Join(activity.Err(), activity.Close()); err != nil {
-		return nil, err
-	}
-	if !valid || (len(observed) > 0 && count == 0) {
+	if !matches {
 		return nil, ErrRefreshChanged
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
-	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind
+	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE), f.record
 	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
 	 JOIN connections c ON c.id = t.connection_id
-	 WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, folder)
+     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id
+     LEFT JOIN refresh_held h ON h.server_id=? AND h.folder=t.folder
+     LEFT JOIN refresh_confirmations f ON f.server_id=h.server_id AND f.server_revision=?
+       AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
+       AND f.target_revision=t.revision AND f.state IN ('retry','pending')
+     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, server.ID, server.Revision, folder)
 	if err != nil {
 		return nil, err
 	}
 	var records []RefreshConfirmation
 	for rows.Next() {
 		r := RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, Folder: folder, State: ConfirmationPending}
+		var paused, held sql.NullString
 		var absent, files string
-		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind); err != nil {
+		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause, &held); err != nil {
 			return nil, errors.Join(err, rows.Close())
+		}
+		if held.Valid {
+			// A receipt covers the original send, not a confirmation retry or
+			// an owner's new attempt. Only manual pending rows retain FinishedAt.
+			var previous RefreshConfirmation
+			if err := json.Unmarshal([]byte(held.String), &previous); err != nil {
+				return nil, errors.Join(err, rows.Close())
+			}
+			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
+		}
+		if paused.Valid {
+			r.Recheck = true
+			if err := json.Unmarshal([]byte(paused.String), &r.PausedFiles); err != nil {
+				return nil, errors.Join(err, rows.Close())
+			}
 		}
 		r.Title.ID = r.TitleID
 		if err := json.Unmarshal([]byte(files), &r.Title.Files); err != nil {
@@ -327,6 +336,13 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 		return err
 	}
 	for _, r := range records {
+		// An import for another server may already own the shared target.
+		// Credit this answer only to the snapshot it actually covered.
+		if _, err := tx.ExecContext(ctx, `UPDATE paused_targets SET sent=TRUE
+        WHERE server_id=? AND connection_id=? AND folder=? AND title_id=? AND revision=?`,
+			server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision); err != nil {
+			return err
+		}
 		var current string
 		err := tx.QueryRowContext(ctx, "SELECT revision FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?", r.ConnectionID, r.Folder, r.TitleID).Scan(&current)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -440,6 +456,10 @@ func (s *Store) AdvanceConfirmation(ctx context.Context, previous, next RefreshC
 		return false, err
 	}
 	defer rollbackConnection(tx, &err)
+	rt, err := s.runtime(ctx, tx)
+	if err != nil || !rt.currentRefresh(ctx) || !rt.Option(groups.Refreshes, groups.Confirmation) || !rt.Allows(groups.Refreshes, previous.ServerID) || !rt.Allows(groups.Refreshes, previous.ConnectionID) || next.State == ConfirmationRetry && !rt.Option(groups.Refreshes, groups.Retries) {
+		return false, err
+	}
 	data, err := json.Marshal(next)
 	if err != nil {
 		return false, err

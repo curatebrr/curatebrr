@@ -7,6 +7,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -58,16 +59,25 @@ func (s *Service) startChecks(ctx context.Context, workers *sync.WaitGroup, repo
 	if err != nil {
 		return err
 	}
-	held, err := s.db.HeldRefreshes(ctx)
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return err
+	}
+	var held []store.HeldRefresh
+	if rt.Ready(groups.Refreshes) {
+		held, err = s.db.HeldRefreshes(ctx)
+	}
 	if err != nil {
 		return err
 	}
 	needed := make(map[string]bool)
 	for _, h := range held {
-		needed[h.ServerID] = true
+		if rt.AllowsHold(h) {
+			needed[h.ServerID] = true
+		}
 	}
 	for _, c := range all {
-		if !c.MediaServer() {
+		if !c.MediaServer() || !rt.Active(c.ID) {
 			continue
 		}
 		s.mu.Lock()
@@ -105,7 +115,7 @@ func (s *Service) checkServer(ctx context.Context, c store.Connection, h store.S
 		if current.Revision != c.Revision || current.CredentialRevision != c.CredentialRevision {
 			return store.ErrConnectionChanged
 		}
-		return s.Probe(ctx, current, credential)
+		return s.probe(ctx, current, credential, store.Guard(s.db, s.transport, func(rt store.Runtime) bool { return rt.Active(c.ID) }))
 	}
 	_, err := s.Available(ctx, c)
 	return err

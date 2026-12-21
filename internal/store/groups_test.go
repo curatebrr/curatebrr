@@ -47,7 +47,15 @@ func TestGroupInstallOrigin(t *testing.T) {
 				require.NoError(t, err)
 			}
 			var arr Connection
-			if tc.connected {
+			if tc.connected && tc.origin == "existing" {
+				arr = Connection{ID: "old", Kind: "radarr", Name: "Movies", URL: "http://movies.test"}
+				url := db.credentials.Seal(nil, nil, []byte(arr.URL), []byte("old:url")) //nolint:gosec // NewGCMWithRandomNonce supplies the nonce internally.
+				key := db.credentials.Seal(nil, nil, []byte("test-key"), []byte("old"))  //nolint:gosec // NewGCMWithRandomNonce supplies the nonce internally.
+				_, err = db.db.ExecContext(ctx, `INSERT INTO connections(id,kind,name,url,profile_id,mapping_from,mapping_to,credential) VALUES('old','radarr','Movies',?,'','','',?)`, url, key)
+				require.NoError(t, err)
+				arr, err = db.Connection(ctx, arr.ID)
+				require.NoError(t, err)
+			} else if tc.connected {
 				arr, err = db.CreateConnection(ctx, Connection{Kind: "radarr", Name: "Movies", URL: "http://movies.test"}, "test-key")
 				require.NoError(t, err)
 			}

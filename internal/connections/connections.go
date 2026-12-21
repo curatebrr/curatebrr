@@ -320,7 +320,12 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 	}
 	s.consumePlexGrant(in)
 	s.activity("save", c, nil)
-	if s.health != nil && c.MediaServer() {
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if s.health != nil && c.MediaServer() && rt.Active(c.ID) {
 		if err := s.health.Probe(r.Context(), c, credential); err != nil {
 			s.log.Warn().Str("connectionId", c.ID).Msg("Media server probe failed")
 		}

@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
@@ -24,6 +26,7 @@ import (
 type Store interface {
 	health.Store
 	RecordPlexGUIDs(context.Context, string, []store.PlexGUID, time.Time) error
+	LidarrActivities(context.Context, string) ([]store.LidarrActivity, error)
 	PendingRefreshes(context.Context) ([]store.PendingRefresh, error)
 	PendingRefreshFolder(context.Context, string) ([]store.PendingRefresh, error)
 	CompleteRefresh(context.Context, []store.PendingRefresh, []store.Connection) error
@@ -157,6 +160,10 @@ type refreshResult struct {
 func (s *Service) schedule(ctx context.Context, now time.Time, completed chan<- refreshResult, workers *sync.WaitGroup) (int, time.Time, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Ready(groups.Refreshes) {
+		return 0, time.Time{}, err
+	}
 	rows, err := s.db.PendingRefreshes(ctx)
 	if err != nil {
 		return 0, time.Time{}, fmt.Errorf("read pending refreshes: %w", err)
@@ -171,6 +178,9 @@ func (s *Service) schedule(ctx context.Context, now time.Time, completed chan<- 
 	}
 	count := 0
 	var deadline time.Time
+	// Independent Arr instances can share a folder. Only reserve active
+	// revisions so completing this attempt cannot consume another use's work.
+	rows = slices.DeleteFunc(rows, func(row store.PendingRefresh) bool { return !rt.AllowsPending(row) })
 	for _, group := range folders(rows) {
 		if s.covered(group.rows) {
 			continue
@@ -212,7 +222,7 @@ func (s *Service) schedule(ctx context.Context, now time.Time, completed chan<- 
 		quietDeadlines := make(map[string]time.Time)
 		for _, h := range held {
 			key := h.ServerID + ":" + h.Folder
-			if pendingFolders[h.Folder] || s.heldFlight[key] {
+			if !rt.AllowsHold(h) || pendingFolders[h.Folder] || s.heldFlight[key] {
 				continue
 			}
 			due := h.ActivityAt.Add(s.quietPeriod)
@@ -354,13 +364,21 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: fmt.Errorf("read media-server connection %s: %w", id, err)}
 	}
 	defer func() { result.connection = &connection }()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return serverResult{storageErr: err}
+	}
+	if rt.Chosen && !slices.ContainsFunc(group.rows, func(p store.PendingRefresh) bool { return rt.Owed(id, p) }) {
+		return serverResult{}
+	}
+	connection = rt.RefreshServer(connection)
 	mapped, eligible := refreshPath(connection, group.folder)
 	if !eligible {
 		return serverResult{}
 	}
-	if connection.FileRefreshServer() {
-		// Read delivery receipts after any overlapping attempt has finished.
-		unlock, err := s.lockDelivery(ctx, connection.ID+":"+group.folder)
+	if connection.FileRefreshServer() || rt.Chosen {
+		// Read file and pre-pause receipts after any overlapping attempt.
+		unlock, err := s.lockDelivery(ctx, "delivery:"+connection.ID+":"+group.folder)
 		if err != nil {
 			return serverResult{storageErr: err}
 		}
@@ -379,6 +397,9 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	}
 	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
+	}
+	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt, group.rows) {
+		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	available, err := s.gate.Available(ctx, connection)
 	if err != nil {
@@ -404,11 +425,36 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
+	rt, err = s.db.Runtime(ctx)
+	if err != nil {
+		return serverResult{storageErr: err}
+	}
+	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt, group.rows) {
+		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
+	}
+	before := len(targets)
+	targets, err = s.recheck(ctx, rt, connection, targets)
+	if err != nil {
+		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
+	}
+	if before == 0 {
+		due, err := s.musicDue(ctx, rt, connection, group.folder)
+		if err != nil {
+			return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
+		}
+		if !due {
+			return serverResult{}
+		}
+	}
+	if before != 0 && len(targets) == 0 {
+		return serverResult{}
+	}
+	d := s.delivery(rt)
 	sentAt := s.now()
 	var retriedAt time.Time
 	guard := s.refreshRetryGuard(connection, group.folder, group.rows)
 	if connection.FileRefreshServer() {
-		targets, err = s.refreshFiles(ctx, connection, credential, targets, guard)
+		targets, err = d.refreshFiles(ctx, connection, credential, targets, guard)
 		if err == nil && len(targets) == 0 {
 			if held != nil {
 				return serverResult{storageErr: s.retireUnsentHeld(ctx, connection, *held)}
@@ -416,10 +462,13 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 			return serverResult{}
 		}
 	} else {
-		retriedAt, err = s.refresh(ctx, connection, credential, mapped, guard)
+		retriedAt, err = d.refresh(ctx, connection, credential, mapped, guard)
 	}
 	if !retriedAt.IsZero() {
 		sentAt = retriedAt
+	}
+	if d.blocked.Load() {
+		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	if changed := s.currentRefreshConnection(ctx, connection); changed != nil {
 		return serverResult{storageErr: changed}
@@ -427,7 +476,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var confirmationErr error
 	if ctx.Err() == nil && (err == nil || ordinaryGone) {
-		confirmationErr = s.db.RecordRefreshSent(ctx, connection, targets, sentAt, ordinaryGone)
+		confirmationErr = s.recordDelivery(ctx, rt, connection, targets, sentAt, ordinaryGone)
 		if confirmationErr == nil {
 			confirmationErr = s.recordUISent(ctx, connection, group.folder, sentAt, ordinaryGone)
 		}
@@ -438,8 +487,8 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	// This physical refresh also covers an older held retry in the folder.
 	// Retain its receipt until success so its next pass gets a full interval.
 	var fallbacks map[string]store.RetryDelivery
-	if held != nil && ordinaryGone {
-		fallbacks, err = s.retryFallback(ctx, connection, credential, *held, sentAt, err)
+	if held != nil && ordinaryGone && rt.Option(groups.Refreshes, groups.Retries) {
+		fallbacks, err = d.retryFallback(ctx, connection, credential, *held, sentAt, err)
 		if errors.Is(err, errRetryUnavailable) {
 			return serverResult{storageErr: errors.Join(confirmationErr, s.db.HoldPendingRefresh(ctx, connection, group.rows))}
 		}
@@ -482,8 +531,23 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	return serverResult{requestErr: healthErr, storageErr: confirmationErr}
 }
 
+// A delivery receipt belongs to the core refresh, even without a confirmation worker.
+func (s *Service) recordDelivery(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, sentAt time.Time, gone bool) error {
+	if !rt.Option(groups.Refreshes, groups.Confirmation) {
+		for i := range targets {
+			targets[i].State = store.ConfirmationSent
+		}
+	}
+	return s.db.RecordRefreshSent(ctx, server, targets, sentAt, gone)
+}
+
 func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time.Time) (error, error) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.AllowsHold(h) {
+		return nil, err
+	}
 	c, credential, err := s.db.ConnectionWithCredential(ctx, h.ServerID)
+	c = rt.RefreshServer(c)
 	if errors.Is(err, store.ErrConnectionNotFound) {
 		return nil, nil
 	}
@@ -494,8 +558,8 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if !eligible {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
-	if c.FileRefreshServer() {
-		unlock, err := s.lockDelivery(ctx, c.ID+":"+h.Folder)
+	if c.FileRefreshServer() || rt.Chosen && !h.Retry {
+		unlock, err := s.lockDelivery(ctx, "delivery:"+c.ID+":"+h.Folder)
 		if err != nil {
 			return nil, err
 		}
@@ -521,24 +585,55 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if err != nil {
 		return nil, err
 	}
+	if rt.Chosen {
+		for _, row := range targets {
+			if !rt.Allows(groups.Refreshes, row.ConnectionID) || (row.Redelivery && !rt.Option(groups.Refreshes, groups.Retries)) {
+				return nil, nil
+			}
+		}
+		before := len(targets)
+		targets, err = s.recheck(ctx, rt, c, targets)
+		if err != nil {
+			return err, nil
+		}
+		if before == 0 {
+			due, err := s.musicDue(ctx, rt, c, h.Folder)
+			if errors.Is(err, store.ErrPaused) {
+				return nil, nil
+			}
+			if err != nil {
+				return err, nil
+			}
+			if !due {
+				return nil, s.retireUnsentHeld(ctx, c, h)
+			}
+		}
+		if before > 0 && len(targets) == 0 {
+			return nil, s.retireUnsentHeld(ctx, c, h)
+		}
+	}
 	if h.CompareOnly && !h.Retry && len(targets) == 0 {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
+	d := s.delivery(rt)
 	sentAt := s.now()
 	switch {
 	case c.FileRefreshServer():
-		targets, err = s.refreshFiles(ctx, c, credential, targets, s.refreshRetryGuard(c, h.Folder, nil))
+		targets, err = d.refreshFiles(ctx, c, credential, targets, s.refreshRetryGuard(c, h.Folder, nil))
 		if err == nil && len(targets) == 0 {
 			return nil, s.retireUnsentHeld(ctx, c, h)
 		}
 	case h.Retry:
-		sentAt, err = s.retryRefresh(ctx, c, credential, h.Folder, mapped, h.ActivityAt, now)
+		sentAt, err = d.retryRefresh(ctx, c, credential, h.Folder, mapped, h.ActivityAt, now)
 	default:
 		var retriedAt time.Time
-		retriedAt, err = s.refresh(ctx, c, credential, mapped, s.refreshRetryGuard(c, h.Folder, nil))
+		retriedAt, err = d.refresh(ctx, c, credential, mapped, s.refreshRetryGuard(c, h.Folder, nil))
 		if !retriedAt.IsZero() {
 			sentAt = retriedAt
 		}
+	}
+	if d.blocked.Load() {
+		return nil, nil
 	}
 	if changed := s.currentRefreshConnection(ctx, c); changed != nil {
 		return err, changed
@@ -548,7 +643,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	// Save both receipts before retiring the claimed delivery.
 	var completeErr error
 	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
-		completeErr = s.db.RecordRefreshSent(ctx, c, targets, sentAt, ordinaryGone)
+		completeErr = s.recordDelivery(ctx, rt, c, targets, sentAt, ordinaryGone)
 		if completeErr == nil {
 			completeErr = s.recordUISent(ctx, c, h.Folder, sentAt, ordinaryGone)
 		}
@@ -560,8 +655,8 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		}
 	}
 	var fallbacks map[string]store.RetryDelivery
-	if ordinaryGone {
-		fallbacks, err = s.retryFallback(ctx, c, credential, h, now, err)
+	if ordinaryGone && rt.Option(groups.Refreshes, groups.Retries) {
+		fallbacks, err = d.retryFallback(ctx, c, credential, h, now, err)
 	}
 
 	if ctx.Err() != nil {
@@ -648,7 +743,7 @@ func folders(rows []store.PendingRefresh) []folderActivity {
 	return groups
 }
 
-func (s *Service) refresh(ctx context.Context, connection store.Connection, credential, folder string, retryGuard func(context.Context) error) (time.Time, error) {
+func (s *delivery) refresh(ctx context.Context, connection store.Connection, credential, folder string, retryGuard func(context.Context) error) (time.Time, error) {
 	// Match the existing application client callers' explicit 15-second timeout.
 	// Rejected Silo requests may retry, with dispatch eligibility rechecked.
 	if connection.Kind == "silo" {
@@ -662,14 +757,14 @@ func (s *Service) refresh(ctx context.Context, connection store.Connection, cred
 			retriedAt = s.now()
 			return nil
 		}
-		client, err := silo.New(connection, credential, 15*time.Second, s.log, s.transport, silo.WithRateLimitRetry(), silo.WithRetryGuard(guard))
+		client, err := silo.New(connection, credential, 15*time.Second, s.log, s.transportFor(connection, ""), silo.WithRateLimitRetry(), silo.WithRetryGuard(guard))
 		if err != nil {
 			return time.Time{}, err
 		}
 		err = client.Refresh(ctx, folder)
 		return retriedAt, err
 	}
-	client, err := plex.New(connection, credential, 15*time.Second, s.log, s.transport)
+	client, err := plex.New(connection, credential, 15*time.Second, s.log, s.transportFor(connection, ""))
 	if err != nil {
 		return time.Time{}, err
 	}

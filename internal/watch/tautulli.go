@@ -22,9 +22,12 @@ import (
 	"github.com/curatebrr/curatebrr/internal/tautulli"
 )
 
-func (s *Service) importTautulli(ctx context.Context, source store.Connection, key string) (err error) {
+func (s *Service) importTautulli(ctx context.Context, source store.Connection, key string, rt store.Runtime) (err error) {
 	state, err := s.db.TautulliImport(ctx, source.ID)
 	if err != nil || state.Status != "running" {
+		return err
+	}
+	if paused, err := s.db.TautulliTargetPaused(ctx, state); err != nil || paused {
 		return err
 	}
 	var connection store.Connection
@@ -38,7 +41,7 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 		state.Offset, state.PassNew, state.PassTotal, state.PassChanged = 0, 0, 0, false
 		state.Pass++
 	}
-	client := tautulli.New(source.URL, key, s.transport, tautulli.WithRequestInterval(s.tautulliInterval))
+	client := tautulli.New(source.URL, key, s.playbackTransport(rt, source.ID), tautulli.WithRequestInterval(s.tautulliInterval))
 	serverID, err := client.Identity(ctx)
 	if err != nil {
 		return err
@@ -52,14 +55,14 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 	}
 	var pc *plex.Client
 	for _, c := range connections {
-		if c.Kind != "plex" {
+		if c.Kind != "plex" || !pollingAllowed(rt, c) {
 			continue
 		}
 		current, credential, e := s.db.ConnectionWithCredential(ctx, c.ID)
 		if e != nil {
 			return fmt.Errorf("read Plex connection %s: %w", c.ID, e)
 		}
-		candidate, e := plex.New(current, credential, 15*time.Second, s.log, s.transport)
+		candidate, e := plex.New(current, credential, 15*time.Second, s.log, s.playbackTransport(rt, source.ID, c.ID))
 		if e != nil {
 			return e
 		}
@@ -72,8 +75,9 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 	if pc == nil {
 		return errors.New("tautulli Plex server identity does not match a configured Plex connection")
 	}
+	state.PlexID = connection.ID
 	if state.ServerID == "" {
-		state.ServerID, state.PlexID = serverID, connection.ID
+		state.ServerID = serverID
 		began, e := time.Parse(time.RFC3339Nano, state.BeganAt)
 		if e != nil {
 			return e
@@ -87,14 +91,14 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 		state.SiloOverlap = &overlap
 		state.SiloOverlapNote = "Silo-created Plex history entries across configured Silo connections. Potential overlap, not matched individual plays."
 		for _, c := range connections {
-			if c.Kind != "silo" {
+			if c.Kind != "silo" || !pollingAllowed(rt, c) {
 				continue
 			}
 			sc, secret, e := s.db.ConnectionWithCredential(ctx, c.ID)
 			if e != nil {
 				return e
 			}
-			remote, e := silo.New(sc, secret, 15*time.Second, s.log, s.transport)
+			remote, e := silo.New(sc, secret, 15*time.Second, s.log, s.playbackTransport(rt, source.ID, c.ID))
 			if e != nil {
 				return e
 			}
@@ -167,7 +171,11 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 				entry.Viewer.NativeID = mapped
 			}
 			started, ended := time.Unix(*row.Started, 0), time.Unix(*row.Stopped, 0)
-			if state.RecorderBoundary && !started.Before(cutoff) || !state.RecorderBoundary && !ended.Before(cutoff) {
+			boundary := ended
+			if state.RecorderBoundary {
+				boundary = started
+			}
+			if !boundary.Before(cutoff) || !rt.Recorded(source.ID, started, ended) || !rt.Recorded(connection.ID, started, ended) {
 				result.Skip = "cutoff"
 				results = append(results, result)
 				continue

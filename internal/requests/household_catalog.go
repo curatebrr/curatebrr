@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
@@ -28,11 +29,15 @@ type householdTitle struct {
 var errCatalogUnavailable = errors.New("title lookup is unavailable. Ask the owner to check request settings")
 
 func (s *Service) householdLookup(ctx context.Context, kind, term string) ([]householdTitle, store.HouseholdSource, error) {
+	ctx, err := s.beginRequest(ctx, true)
+	if err != nil {
+		return nil, store.HouseholdSource{}, err
+	}
 	source, err := s.db.HouseholdSource(ctx, kind)
 	if err != nil {
 		return nil, source, err
 	}
-	c, key, err := s.db.ConnectionWithCredential(ctx, source.ConnectionID)
+	c, key, err := s.requestConnection(ctx, source.ConnectionID)
 	if err != nil || c.Kind != arrKind(kind) || c.ArrGeneration != source.Generation {
 		return nil, source, errCatalogUnavailable
 	}
@@ -86,6 +91,15 @@ func (s *Service) householdTitle(ctx context.Context, kind string, id int64) (ho
 }
 
 func (s *Service) householdDiscover(ctx context.Context, kind string) ([]householdTitle, error) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Requests, groups.Household) || rt.Chosen && !rt.Resolution.VideoDiscovery {
+		return nil, errCatalogUnavailable
+	}
+	if rt.Chosen {
+		if _, err := s.db.HouseholdSource(ctx, kind); err != nil {
+			return nil, errCatalogUnavailable
+		}
+	}
 	key, err := s.db.TMDBKey(ctx)
 	if err != nil || key == "" {
 		return nil, errCatalogUnavailable

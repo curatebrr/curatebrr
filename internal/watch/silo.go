@@ -92,25 +92,27 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 	if err != nil {
 		return err
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !pollingAllowed(rt, connection) {
+		return err
+	}
+	ctx = rt.PlaybackContext(ctx)
 	if connection.Kind == "tautulli" {
-		return s.importTautulli(ctx, connection, credential)
+		return s.importTautulli(ctx, connection, credential, rt)
 	}
 	if connection.Kind == "jellyfin" || connection.Kind == "emby" {
-		return s.pollObservations(ctx, connection, credential)
+		return s.pollObservations(ctx, connection, credential, rt)
 	}
 	if connection.Kind == "plex" {
-		return s.pollPlex(ctx, connection, credential)
-	}
-	if connection.Kind != "silo" {
-		return nil
+		return s.pollPlex(ctx, connection, credential, rt)
 	}
 	defer func() {
-		if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrConnectionChanged) {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrConnectionChanged) && !errors.Is(err, store.ErrPaused) {
 			message := "Silo history sync failed"
 			err = errors.Join(err, s.db.SaveWatchStatus(ctx, connection, "Error", &message))
 		}
 	}()
-	client, err := silo.New(connection, credential, 15*time.Second, s.log, s.transport, silo.WithRequestInterval(s.siloInterval), silo.WithRateLimitRetry())
+	client, err := silo.New(connection, credential, 15*time.Second, s.log, s.playbackTransport(rt, id), silo.WithRequestInterval(s.siloInterval), silo.WithRateLimitRetry())
 	if err != nil {
 		return err
 	}

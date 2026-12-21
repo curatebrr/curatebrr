@@ -12,6 +12,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/emby"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/jellyfin"
 	"github.com/curatebrr/curatebrr/internal/mediafile"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -22,11 +23,11 @@ type fileClient interface {
 	Modified(context.Context, []string) error
 }
 
-func (s *Service) fileClient(c store.Connection, credential string) (fileClient, error) {
+func fileClientFor(c store.Connection, credential string, transport http.RoundTripper) (fileClient, error) {
 	if c.Kind == "jellyfin" {
-		return jellyfin.New(c, credential, 15*time.Second, s.transport)
+		return jellyfin.New(c, credential, 15*time.Second, transport)
 	}
-	return emby.New(c, credential, 15*time.Second, s.transport)
+	return emby.New(c, credential, 15*time.Second, transport)
 }
 
 func refreshPath(c store.Connection, name string) (string, bool) {
@@ -43,8 +44,8 @@ func fileRateLimited(err error) bool {
 	return jok && j.StatusCode == http.StatusTooManyRequests || eok && e.StatusCode == http.StatusTooManyRequests
 }
 
-func (s *Service) refreshFiles(ctx context.Context, c store.Connection, credential string, targets []store.RefreshConfirmation, guard func(context.Context) error) ([]store.RefreshConfirmation, error) {
-	client, err := s.fileClient(c, credential)
+func (s *delivery) refreshFiles(ctx context.Context, c store.Connection, credential string, targets []store.RefreshConfirmation, guard func(context.Context) error) ([]store.RefreshConfirmation, error) {
+	client, err := fileClientFor(c, credential, s.transportFor(c, ""))
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +150,7 @@ func (s *Service) refreshFiles(ctx context.Context, c store.Connection, credenti
 }
 
 func (s *Service) fileEvidence(ctx context.Context, c store.Connection, credential string, r store.RefreshConfirmation) ([]store.ArrFile, error) {
-	client, err := s.fileClient(c, credential)
+	client, err := fileClientFor(c, credential, s.refreshTransport(c, groups.Confirmation))
 	if err != nil {
 		return nil, err
 	}

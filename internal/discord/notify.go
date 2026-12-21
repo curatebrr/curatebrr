@@ -73,6 +73,7 @@ type MediaServer struct {
 // display name. Rate limiting is per title key and media server.
 // Expected and Seen describe the caller's comparison, including paths or sizes.
 type Mismatch struct {
+	SourceID string `json:"-"`
 	TitleKey string
 	Server   MediaServer
 	Title    string

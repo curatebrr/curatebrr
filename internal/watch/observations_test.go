@@ -244,7 +244,7 @@ func TestObservedSessions(t *testing.T) {
 			c, err = db.UpdateConnection(ctx, c, new(credential+"2"))
 			require.NoError(t, err)
 			live(0)
-			require.ErrorIs(t, s.pollObservations(ctx, old, credential), store.ErrConnectionChanged)
+			require.ErrorIs(t, s.pollObservations(ctx, old, credential, store.Runtime{}), store.ErrConnectionChanged)
 			poll(f.session("tv", 2e8))
 			require.Equal(t, watched, saved(1)[0].WatchedSeconds)
 			require.Equal(t, pausedTime, saved(1)[0].PausedSeconds)

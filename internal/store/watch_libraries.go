@@ -54,7 +54,7 @@ func (s *Store) SaveWatchLibraries(ctx context.Context, c Connection, serverID s
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err := watchConnection(ctx, tx, c); err != nil {
+	if _, err := s.recording(ctx, tx, c); err != nil {
 		return err
 	}
 	for _, lib := range libraries {

@@ -53,6 +53,7 @@ func TestDeletedFolderWaitsForConfiguredScanBoundary(t *testing.T) {
 
 type passFixture struct {
 	db               *store.Store
+	dbPath           string
 	service          *dispatch.Service
 	source           store.Connection
 	now              time.Time
@@ -65,7 +66,8 @@ func newPassFixture(t *testing.T, options ...store.Option) *passFixture {
 	f := &passFixture{now: time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)}
 	dir := t.TempDir()
 	var err error
-	f.db, err = store.Open(t.Context(), filepath.Join(dir, "passes.db"), append(options, store.WithClock(func() time.Time { return f.now }))...)
+	f.dbPath = filepath.Join(dir, "passes.db")
+	f.db, err = store.Open(t.Context(), f.dbPath, append(options, store.WithClock(func() time.Time { return f.now }))...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.db.Close()) })
 	_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo.invalid", ProfileID: "admin",

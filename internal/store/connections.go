@@ -299,6 +299,14 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 	if _, err = tx.ExecContext(ctx, `DELETE FROM library_files WHERE server_id = ? AND library_id IN (SELECT id FROM connection_libraries WHERE connection_id = ? AND selected = FALSE)`, c.ID, c.ID); err != nil {
 		return Connection{}, err
 	}
+	if mode == createConnection {
+		if _, err := tx.ExecContext(ctx, `UPDATE connections SET use_requests=FALSE,use_refreshes=FALSE,use_playback=FALSE,use_recently_added=FALSE WHERE id=? AND EXISTS(SELECT 1 FROM feature_groups)`, c.ID); err != nil {
+			return Connection{}, err
+		}
+	}
+	if err := s.savePauses(ctx, tx); err != nil {
+		return Connection{}, err
+	}
 	saved, _, err := s.readConnectionTx(ctx, tx, c.ID, false)
 	if err != nil {
 		return Connection{}, err
@@ -340,6 +348,7 @@ func (s *Store) resetReplacedArr(ctx context.Context, tx *sql.Tx, c Connection) 
 		"DELETE FROM arr_titles WHERE connection_id = ?",
 		"DELETE FROM arr_history_ids WHERE connection_id = ?",
 		"DELETE FROM refresh_pending WHERE connection_id = ?",
+		"DELETE FROM paused_targets WHERE connection_id = ?",
 		"DELETE FROM refresh_targets WHERE connection_id = ?",
 		"DELETE FROM refresh_files WHERE connection_id = ?",
 		"DELETE FROM refresh_confirmations WHERE connection_id = ?",
@@ -570,6 +579,9 @@ func (s *Store) DeleteConnection(ctx context.Context, id string) (err error) {
 		return err
 	}
 	if err := requireConnection(result); err != nil {
+		return err
+	}
+	if err := s.savePauses(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

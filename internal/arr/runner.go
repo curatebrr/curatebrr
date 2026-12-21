@@ -6,6 +6,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // Wake coalesces nudges without losing a connection. A single notification can
@@ -80,6 +82,14 @@ func (s *Service) Run(ctx context.Context, ticks <-chan time.Time) {
 }
 
 func (s *Service) pollAll(ctx context.Context, start func(string)) {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		s.log.Error().Err(err).Msg("Arr settings unavailable")
+		return
+	}
+	if !rt.Ready(groups.Requests) && !rt.Ready(groups.Refreshes) {
+		return
+	}
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		s.log.Error().Err(err).Msg("Arr connections unavailable")
@@ -89,7 +99,7 @@ func (s *Service) pollAll(ctx context.Context, start func(string)) {
 		if ctx.Err() != nil {
 			return
 		}
-		if c.Kind == "radarr" || c.Kind == "sonarr" {
+		if (c.Kind == "radarr" || c.Kind == "sonarr") && (rt.Allows(groups.Requests, c.ID) || rt.Allows(groups.Refreshes, c.ID)) {
 			start(c.ID)
 		}
 	}

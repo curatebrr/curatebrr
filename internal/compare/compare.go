@@ -22,6 +22,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -170,13 +171,17 @@ func (s *Service) Tick(ctx context.Context) error {
 	requested := s.pending
 	s.pending = false
 	s.mu.Unlock()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Refreshes, groups.Comparison) {
+		return err
+	}
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		return err
 	}
 	var result error
 	for _, c := range connections {
-		if c.Kind != "silo" && c.Kind != "plex" {
+		if !rt.Allows(groups.Refreshes, c.ID) || c.Kind != "silo" && c.Kind != "plex" {
 			continue
 		}
 		previous, err := s.db.LibraryCompare(ctx, c.ID)
@@ -186,7 +191,7 @@ func (s *Service) Tick(ctx context.Context) error {
 		}
 		changed := previous == nil || previous.ServerRevision != c.Revision
 		for _, source := range connections {
-			if source.Kind == "radarr" || source.Kind == "sonarr" {
+			if rt.Allows(groups.Refreshes, source.ID) && (source.Kind == "radarr" || source.Kind == "sonarr") {
 				generation, ok := int64(0), false
 				if previous != nil {
 					generation, ok = previous.Sources[source.ID]
@@ -245,7 +250,18 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 	next := s.schedule.nextWindow(now)
 	ctx, cancel := context.WithTimeout(ctx, next.Sub(now))
 	defer cancel()
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Allows(groups.Refreshes, serverID) || !rt.Option(groups.Refreshes, groups.Comparison) {
+		return err
+	}
+	ctx = rt.PinRefresh(ctx)
+	transport := store.Guard(s.db, guardedTransport{s}, func(current store.Runtime) bool {
+		return current.Revisions[groups.Refreshes] == rt.Revisions[groups.Refreshes] && current.Allows(groups.Refreshes, serverID) && current.Option(groups.Refreshes, groups.Comparison)
+	})
 	server, secret, err := s.db.ConnectionWithCredential(ctx, serverID)
+	if !rt.Option(groups.Refreshes, groups.Mapping) {
+		server.Mapping = store.PathMapping{}
+	}
 	if err != nil {
 		return err
 	}
@@ -267,7 +283,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 		events = append(events, "first-run")
 	}
 	for _, source := range all {
-		if source.Kind != "radarr" && source.Kind != "sonarr" {
+		if !rt.Allows(groups.Refreshes, source.ID) || source.Kind != "radarr" && source.Kind != "sonarr" {
 			continue
 		}
 		// Backfill belongs to the existing poller, and remains state-only.
@@ -285,7 +301,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 			return err
 		}
 		// CurrentTitles uses the same arr adapter, with the compare window guard.
-		reader := arr.New(s.db, s.log, guardedTransport{s})
+		reader := arr.New(s.db, s.log, transport)
 		titles, err := reader.CurrentTitles(ctx, source)
 		if err != nil {
 			return err
@@ -301,7 +317,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 	}
 	files := []store.LibraryFile{}
 	if server.Kind == "silo" {
-		client, err := silo.New(server, secret, 15*time.Second, s.log, guardedTransport{s}, silo.WithRateLimitRetry(), silo.WithRequestInterval(silo.CompareReadInterval))
+		client, err := silo.New(server, secret, 15*time.Second, s.log, transport, silo.WithRateLimitRetry(), silo.WithRequestInterval(silo.CompareReadInterval))
 		if err != nil {
 			return err
 		}
@@ -313,7 +329,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 			files = append(files, store.LibraryFile{LibraryID: f.LibraryID, Path: f.Path, Size: f.Size, ServerTitleID: f.TitleID, Series: f.Series, Identities: f.Identities})
 		}
 	} else {
-		client, err := plex.New(server, secret, 15*time.Second, s.log, guardedTransport{s})
+		client, err := plex.New(server, secret, 15*time.Second, s.log, transport)
 		if err != nil {
 			return err
 		}
@@ -337,7 +353,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 	observations, summary := reconcile(server, sources, files, s.now())
 	var data json.RawMessage
 	eventID := strings.Join(events, ";")
-	if first {
+	if first && rt.Option(groups.Refreshes, groups.Discord) {
 		summary.EventID = eventID
 		data, err = json.Marshal(summary)
 		if err != nil {
@@ -478,13 +494,17 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 	return observations, summary
 }
 func (s *Service) deliverSummaries(ctx context.Context) error {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Option(groups.Refreshes, groups.Discord) {
+		return err
+	}
 	all, err := s.db.Connections(ctx)
 	if err != nil {
 		return err
 	}
 	var result error
 	for _, c := range all {
-		if c.Kind != "discord" {
+		if c.Kind != "discord" || !rt.Allows(groups.Refreshes, c.ID) {
 			continue
 		}
 		pending, err := s.db.PendingCompareSummaries(ctx, c.ID)
@@ -494,16 +514,21 @@ func (s *Service) deliverSummaries(ctx context.Context) error {
 		}
 		n := s.notifiers[c.ID]
 		if n == nil {
-			n = discord.New(s.db, c.ID, s.transport, discord.WithPublicURL(s.publicURL))
+			n = discord.New(s.db, c.ID, store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
+				return rt.Allows(groups.Refreshes, c.ID) && rt.Option(groups.Refreshes, groups.Comparison)
+			}), discord.WithPublicURL(s.publicURL))
 			s.notifiers[c.ID] = n
 		}
 		for _, item := range pending {
+			if !rt.Allows(groups.Refreshes, item.ServerID) {
+				continue
+			}
 			var summary discord.Summary
 			if err := json.Unmarshal(item.Data, &summary); err != nil {
 				result = errors.Join(result, err)
 				continue
 			}
-			if err := n.FirstRun(ctx, summary); err != nil {
+			if err := n.FirstRun(rt.PinRefresh(ctx), summary); err != nil {
 				result = errors.Join(result, err)
 				continue
 			}

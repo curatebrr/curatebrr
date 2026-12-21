@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrSubmissionConflict means the requester reused an ID for a different request.
@@ -76,6 +78,13 @@ func (s *Store) SubmitHousehold(ctx context.Context, a Approval) (_ Approval, cr
 	prior, err := replayHousehold(ctx, tx, a)
 	if err != nil || prior.ID != "" {
 		return prior, false, err
+	}
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return Approval{}, false, err
+	}
+	if !rt.Option(groups.Requests, groups.Household) || !rt.Allows(groups.Requests, a.Scope.Source) {
+		return Approval{}, false, ErrRequestDenied
 	}
 	match, overlap, err := overlappingApproval(ctx, tx, a)
 	if err != nil {

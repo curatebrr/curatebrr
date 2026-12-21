@@ -49,7 +49,7 @@ func (s *Store) People(ctx context.Context) ([]Person, error) {
 }
 
 func readPeople(ctx context.Context, db queryer, where string, args ...any) (_ []Person, err error) {
-	rows, err := db.QueryContext(ctx, `SELECT p.id, p.name, p.user_id IS NOT NULL, v.id, v.name, v.server_kind, v.last_seen_at FROM watch_people p JOIN watch_viewers v ON v.person_id = p.id`+where+` ORDER BY LOWER(p.name), p.id, LOWER(v.name), v.server_kind, v.id`, args...) //nolint:gosec // where is a constant fragment; every value is a bound argument.
+	rows, err := db.QueryContext(ctx, `SELECT p.id, p.name, p.user_id IS NOT NULL, v.id, v.name, v.server_kind, v.last_seen_at FROM watch_people p JOIN watch_viewers v ON v.person_id = p.id AND `+eligibleViewer+where+` ORDER BY LOWER(p.name), p.id, LOWER(v.name), v.server_kind, v.id`, args...) //nolint:gosec // where is a constant fragment; every value is a bound argument.
 	if err != nil {
 		return nil, err
 	}
@@ -84,7 +84,7 @@ func readPerson(ctx context.Context, db queryer, id int64) (Person, error) {
 
 // viewerPerson reads a viewer's name and the person it is joined into, if any.
 func viewerPerson(ctx context.Context, tx *sql.Tx, id int64) (name string, person *int64, err error) {
-	err = tx.QueryRowContext(ctx, `SELECT name, person_id FROM watch_viewers WHERE id = ?`, id).Scan(&name, &person)
+	err = tx.QueryRowContext(ctx, `SELECT name, person_id FROM watch_viewers v WHERE id = ? AND `+eligibleViewer, id).Scan(&name, &person)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil, ErrViewerNotFound
 	}
@@ -231,7 +231,7 @@ func matchName(name string) string {
 // PersonSuggestions finds viewers on different media servers whose names match. A match
 // whose viewers one person already holds is not suggested. It only reads.
 func (s *Store) PersonSuggestions(ctx context.Context) (_ []PersonSuggestion, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, server_kind, server_id, last_seen_at, person_id FROM watch_viewers ORDER BY LOWER(name), server_kind, id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, server_kind, server_id, last_seen_at, person_id FROM watch_viewers v WHERE `+eligibleViewer+` ORDER BY LOWER(name), server_kind, id`)
 	if err != nil {
 		return nil, err
 	}

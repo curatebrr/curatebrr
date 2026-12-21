@@ -96,8 +96,10 @@ func TestAlbumReadIndexesMigrateExistingLidarrEvents(t *testing.T) {
 	at := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	folder := "/Music/Artist/Album"
 	payload := []byte(`{"album":{"mbId":" \tGROUP\n ","title":"Album"},"artist":{"mbId":"ARTIST","name":"Artist"}}`)
-	lidarr := Connection{ID: "lidarr", ArrGeneration: 1}
-	require.NoError(t, s.SaveLidarrWebhook(t.Context(), lidarr, ArrEvent{Type: "Download", Date: at, Payload: payload}, []string{folder}))
+	// Seed a v26 event directly. Today's webhook writer requires the current queue schema.
+	_, err = db.ExecContext(t.Context(), `INSERT INTO arr_events (connection_id,event_key,history_id,title_id,title_key,event_type,occurred_at,payload,backfill)
+ VALUES ('lidarr',?,0,0,?,'Download',?,?,FALSE)`, lidarrEventKey(1, "Download", folder, "group"), folder, at.Format(time.RFC3339Nano), string(payload))
+	require.NoError(t, err)
 	require.NoError(t, s.migrate(t.Context(), migrations))
 	plex := Connection{ID: "plex", Revision: "server", CredentialRevision: "server"}
 	require.NoError(t, s.RecordAlbumRefreshSent(t.Context(), plex, folder, at, at))

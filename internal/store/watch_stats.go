@@ -217,7 +217,7 @@ func (s *Store) WatchStats(ctx context.Context, q StatsQuery) (_ WatchStats, err
 	defer func() { err = errors.Join(err, tx.Rollback()) }()
 
 	var mediaServers int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT kind) FROM connections WHERE kind IN ('plex','silo','jellyfin','emby')`).Scan(&mediaServers); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(DISTINCT kind) FROM connections c WHERE kind IN ('plex','silo','jellyfin','emby') AND `+recordingConnection).Scan(&mediaServers); err != nil {
 		return WatchStats{}, err
 	}
 	stats := WatchStats{Period: q.Period, Show: q.Show}
@@ -297,7 +297,7 @@ func (s *Store) WatchStats(ctx context.Context, q StatsQuery) (_ WatchStats, err
 }
 
 func (q StatsQuery) where(since *int64) (string, []any) {
-	clauses := []string{longPlay, `p.started_unix IS NOT NULL`, `p.ended_unix IS NOT NULL`}
+	clauses := []string{longPlay, `p.started_unix IS NOT NULL`, `p.ended_unix IS NOT NULL`, eligiblePlay}
 	var args []any
 	if since != nil {
 		clauses[2] = `p.ended_unix + 0 >= ?`

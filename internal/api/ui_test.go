@@ -20,6 +20,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/watch"
@@ -49,7 +50,7 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	anchor := &uiAnchor{present: true}
 	ui := webui.New(db, commands, anchor, "/test/anchor", 2*time.Minute, time.Hour).WithWatch(watch.New(db, zerolog.Nop(), nil))
 	requestService := requests.New(db, zerolog.Nop(), nil)
-	router, err := api.NewRouter(auth.New(db, false), nil, api.WithWebUI(ui.Routes()), api.WithActivity(http.HandlerFunc(requestService.Activity)))
+	router, err := api.NewRouter(auth.New(db, false), nil, api.WithGroups(db, groups.Providers{}), api.WithWebUI(ui.Routes()), api.WithActivity(http.HandlerFunc(requestService.Activity)))
 	require.NoError(t, err)
 	request := func(method, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), method, path, nil)
@@ -162,7 +163,7 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	require.Equal(t, http.StatusAccepted, request("POST", "/api/servers/"+server.ID+"/send-held").Code)
 	require.Equal(t, 1, commands.held)
 	// SSE is an independent broadcast subscriber, not the dispatcher's wake channel.
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	srv := httptest.NewServer(router)
 	defer srv.Close()
@@ -186,5 +187,19 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	readEvent()
 	db.NotifyUI()
 	readEvent()
-	cancel()
+	// An already-open owner stream must stop before emitting the settings wake.
+	snap, err := db.GroupSettings(ctx, groups.Providers{})
+	require.NoError(t, err)
+	for g, choice := range snap.Settings.Groups {
+		choice.Enabled = false
+		snap.Settings.Groups[g] = choice
+	}
+	require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
+	for scanner.Scan() {
+		require.Empty(t, scanner.Text())
+	}
+	require.NoError(t, scanner.Err())
+	require.Equal(t, http.StatusNotFound, request("GET", "/api/events").Code)
+	require.Equal(t, http.StatusNotFound, request("POST", "/api/servers/"+server.ID+"/send-held").Code)
+	require.Equal(t, 1, commands.held)
 }

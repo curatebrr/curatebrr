@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrNotMismatch rejects manual retries for stale or resolved observations.
@@ -64,6 +66,13 @@ func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation)
 		return nil, err
 	}
 	defer rollbackConnection(tx, &err)
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if !rt.Option(groups.Refreshes, groups.Retries) || !rt.Allows(groups.Refreshes, previous.ServerID) || !rt.Allows(groups.Refreshes, previous.ConnectionID) || previous.Origin == "compare" && !rt.CompareWrites() {
+		return nil, ErrNotMismatch
+	}
 	if err := reserveManualTarget(ctx, tx, previous); err != nil {
 		return nil, err
 	}

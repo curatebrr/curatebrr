@@ -13,6 +13,12 @@
 set -euo pipefail
 
 covered=(
+  internal/dispatch/groups.go
+  internal/store/arr.go
+  internal/store/lidarr.go
+  internal/store/groups.go
+  internal/store/runtime.go
+  internal/store/compare.go
   internal/dispatch/dispatch.go
   internal/dispatch/files.go
   internal/dispatch/retry.go
@@ -38,6 +44,11 @@ internal/dispatch/dispatch.go refreshHeld: calls ClaimHeldRefresh
 internal/dispatch/dispatch.go refreshHeld: calls CompleteHeldRefresh
 internal/dispatch/dispatch.go refreshHeld: calls RecordRetrySent
 internal/dispatch/dispatch.go refreshServer: calls CompleteHeldRefresh
+internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
+internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
+internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
+internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
+internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh

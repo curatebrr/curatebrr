@@ -3,6 +3,7 @@
 package requests
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,12 +13,13 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
 
-func (s *Service) ruleSnapshot(w http.ResponseWriter, r *http.Request) ([]store.RequestRule, string, bool) {
-	rules, err := s.db.RequestRules(r.Context())
+func (s *Service) ruleSnapshot(w http.ResponseWriter, r *http.Request, load func(context.Context) ([]store.RequestRule, error)) ([]store.RequestRule, string, bool) {
+	rules, err := load(r.Context())
 	if err != nil {
 		s.log.Error().Err(err).Msg("Request rules unavailable")
 		fail(w, 500, errors.New("request rules unavailable"))
@@ -34,7 +36,7 @@ func (s *Service) ruleSnapshot(w http.ResponseWriter, r *http.Request) ([]store.
 
 func (s *Service) rules(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
-	rules, revision, ok := s.ruleSnapshot(w, r)
+	rules, revision, ok := s.ruleSnapshot(w, r, s.db.RequestRules)
 	if !ok {
 		return
 	}
@@ -71,6 +73,11 @@ func (s *Service) saveRules(w http.ResponseWriter, r *http.Request) {
 		fail(w, 400, errors.New("supply a list of rules"))
 		return
 	}
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil || !rt.Option(groups.Requests, groups.Rules) {
+		fail(w, 409, store.ErrPaused)
+		return
+	}
 	var saved []store.RequestRule
 	catalogs := make(map[string][]store.RequestTag)
 	rules := make([]store.RequestRule, len(input))
@@ -94,7 +101,7 @@ func (s *Service) saveRules(w http.ResponseWriter, r *http.Request) {
 			fail(w, 500, errors.New("connections unavailable"))
 			return
 		}
-		if err != nil || c.Kind != arrKind(rule.Kind) {
+		if err != nil || c.Kind != arrKind(rule.Kind) || !rt.Allows(groups.Requests, c.ID) {
 			fail(w, 400, errors.New("choose an available Radarr for movies, Sonarr for TV or Lidarr for music"))
 			return
 		}
@@ -111,7 +118,7 @@ func (s *Service) saveRules(w http.ResponseWriter, r *http.Request) {
 			}
 			if saved == nil {
 				var ok bool
-				saved, _, ok = s.ruleSnapshot(w, r)
+				saved, _, ok = s.ruleSnapshot(w, r, s.db.RequestRules)
 				if !ok {
 					return
 				}
@@ -123,9 +130,13 @@ func (s *Service) saveRules(w http.ResponseWriter, r *http.Request) {
 				rules[i] = rule.RequestRule
 				continue
 			}
+			if !rt.Option(groups.Requests, groups.Tags) {
+				fail(w, 409, store.ErrPaused)
+				return
+			}
 			catalog, loaded := catalogs[c.ID]
 			if !loaded {
-				current, key, err := s.db.ConnectionWithCredential(r.Context(), c.ID)
+				current, key, err := s.requestConnection(r.Context(), c.ID)
 				if err != nil || current.ArrGeneration != c.ArrGeneration {
 					fail(w, 409, store.ErrRuleDestinationChanged)
 					return
@@ -148,7 +159,7 @@ func (s *Service) saveRules(w http.ResponseWriter, r *http.Request) {
 	s.rulesMu.Lock()
 	defer s.rulesMu.Unlock()
 	if expected := r.Header.Get("Request-Rules-Revision"); expected != "" {
-		_, revision, ok := s.ruleSnapshot(w, r)
+		_, revision, ok := s.ruleSnapshot(w, r, s.db.RequestRules)
 		if !ok {
 			return
 		}
