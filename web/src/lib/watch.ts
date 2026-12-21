@@ -1,3 +1,4 @@
+import { outsideSources } from "@/lib/outside-sources"
 import { infiniteQueryOptions, type QueryClient, queryOptions, useQuery } from "@tanstack/react-query"
 import { useEffect, useState, useSyncExternalStore } from "react"
 import { z } from "zod"
@@ -66,7 +67,7 @@ export function additionsOptions(mediaType: Addition["mediaType"] | "all") {
       const additions = additionsSchema.parse(
         await (await apiRequest(`/api/recently-added${filter}`, { priority: "high" })).json()
       )
-      const poster = additions.items[0]?.posterUrl
+      const poster = outsideSources().image(additions.items[0]?.posterUrl)
       if (poster) {
         const image = new Image()
         image.fetchPriority = "high"

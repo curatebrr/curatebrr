@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // ErrNotFound reports that TMDB has no title for the requested identity.
@@ -23,11 +25,12 @@ var ErrNotFound = errors.New("TMDB title not found")
 type Client struct {
 	key       string
 	transport http.RoundTripper
+	sources   func(context.Context) groups.SourceAccess
 }
 
 // New constructs the backend client with the application's HTTP transport.
-func New(key string, transport http.RoundTripper) *Client {
-	return &Client{key: key, transport: transport}
+func New(key string, transport http.RoundTripper, sources func(context.Context) groups.SourceAccess) *Client {
+	return &Client{key: key, transport: transport, sources: sources}
 }
 
 // Card contains public TMDB metadata and an external identity when available.
@@ -51,6 +54,10 @@ func (c *Client) read(ctx context.Context, endpoint string, query url.Values, re
 	r, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://api.themoviedb.org/3"+endpoint+"?"+query.Encode(), nil)
 	if err != nil {
 		return errors.New("TMDB request unavailable")
+	}
+	access := c.sources(ctx)
+	if !access.Enabled(groups.TMDBAPI) || endpoint == "/configuration" && !access.Enabled(groups.TMDBImages) {
+		return errors.New("TMDB source unavailable")
 	}
 	response, err := c.transport.RoundTrip(r)
 	if err != nil {

@@ -100,11 +100,11 @@ func (s *Service) householdDiscover(ctx context.Context, kind string) ([]househo
 			return nil, errCatalogUnavailable
 		}
 	}
-	key, err := s.db.TMDBKey(ctx)
-	if err != nil || key == "" {
+	client := s.videoClient(ctx)
+	if client == nil {
 		return nil, errCatalogUnavailable
 	}
-	client := tmdb.New(key, s.transport)
+
 	cards, err := client.Row(ctx, kind, "trending", "1")
 	if err != nil {
 		return nil, err
@@ -168,6 +168,7 @@ func (s *Service) householdCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var result any
+	var discovery []householdTitle
 	var err error
 	switch {
 	case strings.HasSuffix(r.URL.Path, "/search"):
@@ -194,7 +195,15 @@ func (s *Service) householdCatalog(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, errors.New("choose movies or TV"))
 			return
 		}
-		result, err = s.householdDiscover(ctx, kind)
+		discovery, err = s.householdDiscover(ctx, kind)
+		result = discovery
+	}
+	access := s.responseSources(ctx, w, true)
+	if discovery != nil && !access.Enabled(groups.TMDBAPI) {
+		err = errCatalogUnavailable
+	}
+	for i := range discovery {
+		discovery[i].Poster = access.Poster(discovery[i].Poster)
 	}
 	if err != nil {
 		fail(w, 503, errCatalogUnavailable)

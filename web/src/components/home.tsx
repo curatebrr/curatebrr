@@ -1,3 +1,4 @@
+import { useOutsideSources } from "@/lib/outside-sources"
 import { Poster } from "@/components/poster"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import { Link, useNavigate, useSearch } from "@tanstack/react-router"
@@ -74,7 +75,8 @@ function Chevron() {
 function StreamTile({ stream, now }: { stream: Stream; now: number }) {
   const title = titleParts(stream)
   const [failedUrl, setFailedUrl] = useState<string>()
-  const poster = stream.posterUrl && stream.posterUrl !== failedUrl ? stream.posterUrl : undefined
+  const { image } = useOutsideSources()
+  const poster = stream.posterUrl !== failedUrl ? image(stream.posterUrl) : undefined
   return (
     <article className="home-tile" aria-label={`${title.name}, ${stream.viewerName}`}>
       <div className={`home-stage art-${artTone(title.name)}${poster ? " has-art" : ""}`}>

@@ -32,12 +32,12 @@ type collectionPart struct {
 }
 
 func (s *Service) tmdbCollection(w http.ResponseWriter, r *http.Request, id int64) (tmdb.Collection, *tmdb.Client, bool) {
-	key, err := s.db.TMDBKey(r.Context())
-	if err != nil || key == "" {
+	client := s.videoClient(r.Context())
+	if client == nil {
 		respond(w, 200, map[string]string{"status": "unavailable", "reason": "TMDB application credential unavailable"})
 		return tmdb.Collection{}, nil, false
 	}
-	client := tmdb.New(key, s.transport)
+
 	collection, err := client.Collection(r.Context(), id)
 	if err != nil {
 		reason := "TMDB collection unavailable"
@@ -113,6 +113,14 @@ func (s *Service) collectionOptions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	images, _ := client.Images(r.Context())
+	access := s.responseSources(r.Context(), w, false)
+	if !access.Enabled(groups.TMDBAPI) {
+		respond(w, 200, map[string]string{"status": "unavailable", "reason": "TMDB collection unavailable"})
+		return
+	}
+	if !access.Enabled(groups.TMDBImages) {
+		images = tmdb.Images{}
+	}
 	parts := make([]collectionPart, 0, len(collection.Parts))
 	for _, part := range collection.Parts {
 		year := 0

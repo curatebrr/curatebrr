@@ -191,7 +191,7 @@ func (s *Service) searchMusic(w http.ResponseWriter, r *http.Request, c store.Co
 		if err == nil {
 			albums, err = s.lookupAlbums(r.Context(), c, key, term)
 		}
-		if err == nil && len(albums) == 0 {
+		if err == nil && len(albums) == 0 && s.sources(r.Context()).Enabled(groups.MusicBrainz) {
 			found, fallbackErr := s.mbSearch(r.Context(), term)
 			fallback = &musicSearchFallback{Available: fallbackErr == nil}
 			if fallbackErr != nil {
@@ -224,6 +224,13 @@ func (s *Service) searchMusic(w http.ResponseWriter, r *http.Request, c store.Co
 		if album.ID > 0 {
 			album.ArrURL = musicLink(c, "album", album.ForeignAlbumID)
 		}
+	}
+	access := s.responseSources(r.Context(), w, false)
+	for i := range artists {
+		artists[i].PosterURL = access.Poster(artists[i].PosterURL)
+	}
+	for i := range albums {
+		albums[i].filterArt(access)
 	}
 	respond(w, 200, struct {
 		Artists     []Artist             `json:"artists"`
@@ -871,7 +878,7 @@ func (s *Service) respondMusic(w http.ResponseWriter, r *http.Request, status in
 	if libraryErr != nil {
 		library.Status, library.CompletenessKnown, library.Problem = musicUnknown, false, libraryErr.Error()
 	}
-	view, err := musicRead(record)
+	view, err := musicRead(record, s.sources(r.Context()))
 	if err != nil {
 		fail(w, 500, errors.New("saved music metadata unavailable"))
 		return

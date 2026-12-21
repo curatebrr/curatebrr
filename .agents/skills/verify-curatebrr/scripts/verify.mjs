@@ -422,6 +422,16 @@ function upstreamResponse(scratch, request, address) {
   return { status: 404, body: { error: "No verify-curatebrr stub route" }, unexpected: true }
 }
 
+const tlsPrefixes = {
+  "api.themoviedb.org": "/tmdb",
+  "plex.tv": "/plextv",
+  "webservice.fanart.tv": "/fanart",
+  "assets.fanart.tv": "/assets",
+  "coverartarchive.org": "/covers",
+  "images.lidarr.audio": "/lidarr-art",
+  "musicbrainz.org": "/musicbrainz",
+}
+
 async function runUpstream(scratch) {
   const log = path.join(scratch, "upstream-requests.jsonl")
   const handle = (prefix = "") => async (request, response) => {
@@ -465,21 +475,18 @@ async function runUpstream(scratch) {
   const server = http.createServer(handle())
   const listening = listener => new Promise(resolve => listener.listen(0, "127.0.0.1", () => resolve(listener.address().port)))
   const port = await listening(server)
-  // With `start --tmdb` or `--plex-tv`, a CONNECT proxy hands api.themoviedb.org and plex.tv to a
-  // TLS fake whose requests the stub answers and logs under /tmdb and /plextv. Every other host
-  // is refused.
   let proxyPort
   const certificate = path.join(scratch, "tls-cert.pem")
   if (existsSync(certificate)) {
-    const prefixes = { "api.themoviedb.org": "/tmdb", "plex.tv": "/plextv" }
     const tls = https.createServer(
       { key: readFileSync(path.join(scratch, "tls-key.pem")), cert: readFileSync(certificate) },
-      (request, response) => handle(prefixes[(request.headers.host || "").split(":")[0]] || "/tls-unknown")(request, response)
+      (request, response) => handle(tlsPrefixes[(request.headers.host || "").split(":")[0]] || "/tls-unknown")(request, response)
     )
     const tlsPort = await listening(tls)
     const proxy = http.createServer((_request, response) => response.writeHead(502).end())
     proxy.on("connect", (request, client, head) => {
-      if (!["api.themoviedb.org:443", "plex.tv:443"].includes(request.url)) return client.end("HTTP/1.1 403 Forbidden\r\n\r\n")
+      appendFileSync(path.join(scratch, "connect.log"), request.url + "\n")
+      if (!Object.keys(tlsPrefixes).some(host => request.url === host + ":443")) return client.end("HTTP/1.1 403 Forbidden\r\n\r\n")
       const target = net.connect(tlsPort, "127.0.0.1", () => {
         client.write("HTTP/1.1 200 Connection Established\r\n\r\n")
         if (head.length) target.write(head)
@@ -567,7 +574,7 @@ async function start() {
       execFileSync("openssl", [
         "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=curatebrr-verify",
         "-keyout", path.join(scratch, "tls-key.pem"), "-out", path.join(scratch, "tls-cert.pem"),
-        "-addext", "subjectAltName=DNS:api.themoviedb.org,DNS:plex.tv", "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "subjectAltName=" + Object.keys(tlsPrefixes).map(host => "DNS:" + host).join(","), "-addext", "basicConstraints=critical,CA:TRUE",
       ], { stdio: "ignore" })
     const upstream = spawn(process.execPath, [SCRIPT, "upstream", scratch], { detached: true, stdio: "ignore" })
     await once(upstream, "spawn")
@@ -626,9 +633,7 @@ async function start() {
       CURATEBRR__REFRESH_QUIET_PERIOD: "2m",
       CURATEBRR__COMPARE_TIME: "23:59",
       CURATEBRR__TIME_ZONE: zone,
-      CURATEBRR__TMDB_API_KEY: tmdb ? "verify-tmdb-key" : "",
-      // Any outbound call that is not to the loopback stub fails fast; with --tmdb or --plex-tv only
-      // TMDB and plex.tv reach the stub's fake.
+      ...(flag("--bundled-keys") ? {} : { CURATEBRR__TMDB_API_KEY: tmdb ? "verify-tmdb-key" : "" }),
       HTTPS_PROXY: tls ? `http://127.0.0.1:${listening.proxyPort}` : "http://127.0.0.1:9",
       HTTP_PROXY: "http://127.0.0.1:9",
       NO_PROXY: "127.0.0.1,localhost",

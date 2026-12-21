@@ -1,3 +1,4 @@
+import { fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
 import { appPath } from "@/lib/app-path"
@@ -38,7 +39,7 @@ export type HouseholdRequest = z.infer<typeof entry>
 export type HouseholdSubmission = z.infer<typeof submission>
 
 async function household(path: string, init?: RequestInit) {
-  const response = await fetch(appPath(`/api/household/${path}`), {
+  const response = await fetchWithSources(appPath(`/api/household/${path}`), {
     credentials: "same-origin",
     cache: "no-store",
     ...init,

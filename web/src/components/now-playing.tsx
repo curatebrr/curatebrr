@@ -1,3 +1,4 @@
+import { useOutsideSources } from "@/lib/outside-sources"
 import { useQuery } from "@tanstack/react-query"
 import { ChevronLeft, ChevronRight, Loader, Pause, Play as PlayIcon, X } from "lucide-react"
 import { useEffect, useRef, type ReactNode } from "react"
@@ -139,9 +140,10 @@ function StreamCard({
   onSelect: () => void
 }) {
   const title = titleParts(stream)
+  const poster = useOutsideSources().image(stream.posterUrl)
   return (
     <article className={`stream-card${selected ? " selected" : ""}`} aria-current={selected || undefined}>
-      {stream.posterUrl && <img className="home-stage-backdrop" src={stream.posterUrl} alt="" />}
+      {poster && <img className="home-stage-backdrop" src={poster} alt="" />}
       <Art poster={stream.posterUrl} name={title.name} square={stream.mediaType === "track"} />
       <div className="stream-text">
         <TitleName title={title} className="stream-title" />

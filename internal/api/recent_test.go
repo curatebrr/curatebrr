@@ -27,7 +27,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
 
-type unavailablePosters struct{}
+type unavailablePosters struct{ *store.Store }
 
 func (unavailablePosters) TitlePosters(context.Context, []string) (map[string]string, error) {
 	return nil, errors.New("poster read failed")

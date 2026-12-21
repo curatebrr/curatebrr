@@ -14,6 +14,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -190,6 +191,10 @@ func TestHouseholdJourney(t *testing.T) {
 			call(one, "GET", list, "", 401)
 			call("owner", "PUT", "api/auth/requesters/"+id, `{"enabled":true,"movies":true}`, 200)
 			call(one, "GET", list, "", 401)
+			chooseSources(t, f.db, groups.TMDBAPI, groups.MusicBrainz)
+			catalog := call(two, "GET", root+"discover?kind=movie", "", 200)
+			require.JSONEq(t, `[{"kind":"movie","titleId":42,"title":"Snow"}]`, catalog.Body.String())
+			require.Equal(t, "selected,tmdbApi", catalog.Header().Get("Curatebrr-Sources"))
 			call(two, "POST", root+"sign-out", "", 204)
 			call(two, "GET", list, "", 401)
 		})

@@ -32,6 +32,7 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 
 | Feature | Live journey | Last proven |
 | --- | --- | --- |
+| [Outside sources](./sources.md) | `journeys/sources.mjs` | live, 2026-12-21 |
 | [Group settings](./groups.md) | `journeys/groups-setup.mjs`, `journeys/groups.mjs` | live, 2026-12-21 |
 | [Feature groups at runtime](./runtime.md) | `journeys/runtime.mjs` | live, 2026-12-21 |
 | [Home](./home.md) | `journeys/home-dashboard.mjs`, `journeys/home.mjs`, `journeys/recently-added.mjs` | live, 2026-12-11, Recently added 2026-12-12 |

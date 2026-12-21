@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/buildinfo"
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 var mbidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -51,6 +52,9 @@ func musicIdentity(term, defaultKind string) (kind, id string, direct bool, err 
 }
 
 func (s *Service) musicBrainz(ctx context.Context, endpoint string, query url.Values, target any) error {
+	if !s.sources(ctx).Enabled(groups.MusicBrainz) {
+		return errors.New("MusicBrainz is turned off")
+	}
 	select {
 	case musicBrainzGate <- struct{}{}:
 	case <-ctx.Done():
@@ -79,6 +83,9 @@ func (s *Service) musicBrainz(ctx context.Context, endpoint string, query url.Va
 	}
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("User-Agent", "curatebrr/"+buildinfo.Version+" ( https://github.com/curatebrr/curatebrr )")
+	if !s.sources(ctx).Enabled(groups.MusicBrainz) {
+		return errors.New("MusicBrainz is turned off")
+	}
 	musicBrainzLastStart = s.clock.Now()
 	response, err := s.transport.RoundTrip(req)
 	if err != nil {

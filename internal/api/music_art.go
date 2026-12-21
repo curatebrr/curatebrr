@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/musicart"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -34,11 +35,30 @@ func WithMusicArt(db *store.Store, source *requests.Service, images *musicart.Se
 				http.Error(w, "Artwork unavailable", http.StatusInternalServerError)
 				return
 			}
-			key := artworkKey(query, connections)
+			access, err := db.OutsideSources(r.Context())
+			if err != nil {
+				http.Error(w, "Artwork unavailable", http.StatusInternalServerError)
+				return
+			}
+			connections = eligibleArtwork(query, connections, access)
+			providers := artworkProviders(access)
+			key := artworkKey(query, connections) + providers
+			stillAllowed := func(ctx context.Context) bool {
+				current, err := db.OutsideSources(ctx)
+				return err == nil && providers == artworkProviders(current) &&
+					len(eligibleArtwork(query, connections, current)) == len(connections)
+			}
 			data, err := images.Image(r.Context(), key, func(ctx context.Context) musicart.Sources {
-				return source.ArtworkSources(ctx, query, connections)
+				src := source.ArtworkSources(ctx, query, connections)
+				src.Allow = func(req *http.Request) bool {
+					if !stillAllowed(req.Context()) {
+						return false
+					}
+					return req.Header.Get("X-Plex-Token") != "" || access.Enabled(groups.ImageSource(req.URL.Hostname()))
+				}
+				return src
 			})
-			if err != nil || len(data) == 0 {
+			if err != nil || len(data) == 0 || !stillAllowed(r.Context()) {
 				http.NotFound(w, r)
 				return
 			}
@@ -46,6 +66,33 @@ func WithMusicArt(db *store.Store, source *requests.Service, images *musicart.Se
 			_, _ = w.Write(data)
 		})
 	}
+}
+
+func eligibleArtwork(q requests.ArtworkQuery, connections []store.Connection, access groups.SourceAccess) []store.Connection {
+	var eligible []store.Connection
+	for _, c := range connections {
+		group := groups.Requests
+		if c.Kind == "plex" && q.Kind == "track" {
+			group = groups.Playback
+		}
+		if (c.Kind == "plex" || c.Kind == "lidarr") && access.Allows(group, c.ID) {
+			eligible = append(eligible, c)
+		}
+	}
+	return eligible
+}
+
+func artworkProviders(access groups.SourceAccess) string {
+	var enabled []string
+	for _, source := range []groups.Source{groups.Fanart, groups.CoverArtArchive, groups.RemotePosters} {
+		if access.Enabled(source) {
+			enabled = append(enabled, string(source))
+		}
+	}
+	if access.Legacy {
+		return ""
+	}
+	return "|" + strings.Join(enabled, ",")
 }
 
 func artworkKey(q requests.ArtworkQuery, connections []store.Connection) string {

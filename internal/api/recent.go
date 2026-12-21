@@ -41,7 +41,7 @@ func WithRecentlyAdded(source *watch.Service, artists Artists, posters Posters, 
 			for i, item := range items {
 				identities[i] = posterIdentity(&item.MediaType, item.TMDBID, item.TVDBID)
 			}
-			found, err := postersFor(r.Context(), posters, identities)
+			found, err := postersFor(r.Context(), w, posters, identities)
 			if err != nil {
 				log.Warn().Err(err).Str("mediaType", kind).Int("items", len(items)).Msg("Recently added posters unavailable")
 				found = nil

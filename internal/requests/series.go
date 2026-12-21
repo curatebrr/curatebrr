@@ -125,7 +125,9 @@ func (s *Service) searchSeries(w http.ResponseWriter, r *http.Request, c store.C
 			}
 		}
 	}
+	access := s.responseSources(r.Context(), w, false)
 	for i := range series {
+		series[i].PosterURL = access.Poster(series[i].PosterURL)
 		series[i].Type = detectedSeriesType(series[i])
 	}
 	respond(w, 200, series)

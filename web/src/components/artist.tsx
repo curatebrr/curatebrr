@@ -1,3 +1,4 @@
+import { useOutsideSources } from "@/lib/outside-sources"
 import { Poster } from "@/components/poster"
 import { ConfirmDestination, RequestDestination } from "@/components/request-destination"
 import { Settings } from "@/components/request-defaults"
@@ -393,6 +394,7 @@ function observedTrackTotal(status?: MusicStatus | null) {
 }
 
 export function ArtistPage() {
+  const { allows } = useOutsideSources()
   const { foreignArtistId = "" } = useParams({ strict: false })
   const search = useSearch({ strict: false })
   const registry = useQuery(connectionOptions)
@@ -479,16 +481,18 @@ export function ArtistPage() {
             <EventLogBlock title={ref} />
           </div>
         </div>
-        <div className="title-providers title-links">
-          <a
-            className="btn ghost"
-            href={`https://musicbrainz.org/artist/${encodeURIComponent(foreignArtistId)}`}
-            target="_blank"
-            rel="noreferrer"
-          >
-            MusicBrainz
-          </a>
-        </div>
+        {allows("musicBrainz") && (
+          <div className="title-providers title-links">
+            <a
+              className="btn ghost"
+              href={`https://musicbrainz.org/artist/${encodeURIComponent(foreignArtistId)}`}
+              target="_blank"
+              rel="noreferrer"
+            >
+              MusicBrainz
+            </a>
+          </div>
+        )}
       </div>
       {monitorSource && artist && connection && (
         <ArtistMonitorDialog

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
 
@@ -48,12 +49,12 @@ func (s *Service) titleDetails(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, map[string]string{"status": "unavailable", "reason": reason})
 	}
 	ctx := r.Context()
-	key, err := s.db.TMDBKey(ctx)
-	if err != nil || key == "" {
+	client := s.videoClient(ctx)
+	if client == nil {
 		unavailable("TMDB application credential unavailable")
 		return
 	}
-	client := tmdb.New(key, s.transport)
+
 	var images tmdb.Images
 	var imageErr error
 	var wg sync.WaitGroup
@@ -65,6 +66,11 @@ func (s *Service) titleDetails(w http.ResponseWriter, r *http.Request) {
 		details, err = client.SeriesByTVDB(ctx, id)
 	}
 	wg.Wait()
+	access := s.responseSources(ctx, w, false)
+	if !access.Enabled(groups.TMDBAPI) {
+		unavailable("TMDB details unavailable")
+		return
+	}
 	if errors.Is(err, tmdb.ErrNotFound) {
 		unavailable("No TMDB match for this title")
 		return
@@ -84,7 +90,7 @@ func (s *Service) titleDetails(w http.ResponseWriter, r *http.Request) {
 	if len(details.Date) >= 4 {
 		result.Year, _ = strconv.Atoi(details.Date[:4])
 	}
-	if imageErr == nil {
+	if imageErr == nil && access.Enabled(groups.TMDBImages) {
 		result.PosterURL = tmdb.URL(images.Poster, details.PosterPath)
 		result.BackdropURL = tmdb.URL(images.Backdrop, details.BackdropPath)
 	}

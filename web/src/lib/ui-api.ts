@@ -1,3 +1,4 @@
+import { fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
 import { appPath } from "@/lib/app-path"
@@ -126,7 +127,7 @@ export async function apiRequest(path: string, init?: RequestInit) {
   const fallback = "Request failed. Check the connection and try again."
   let response: Response
   try {
-    response = await fetch(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })
+    response = await fetchWithSources(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })
   } catch (error) {
     throw new APIRequestError(fallback, { cause: error })
   }

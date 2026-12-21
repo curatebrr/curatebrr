@@ -24,6 +24,7 @@ import (
 // Fallback resolves the external IDs only after a Plex miss. Lidarr looks
 // up a remote image only when no other source or saved LidarrURL suffices.
 type Sources struct {
+	Allow                               func(*http.Request) bool
 	PlexURL, PlexToken                  string
 	ArtistID, ReleaseGroupID, ReleaseID string
 	PlexAlbumIDs                        []string
@@ -133,7 +134,12 @@ func (s *Service) release(name string, pending *read) {
 func (s *Service) load(ctx context.Context, name string, resolve func(context.Context) Sources) ([]byte, error) {
 	path := filepath.Join(s.dir, name)
 	src := resolve(ctx)
-	body := s.fetch(ctx, src)
+	client := s.client
+	if src.Allow != nil {
+		client.Transport = permittedReads{base: client.Transport, allow: src.Allow}
+	}
+	reader := fetcher{client: client, fanartKey: s.fanartKey}
+	body := reader.fetch(ctx, src)
 	if body == nil {
 		if src.Ambiguous && s.dir != "" {
 			if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
