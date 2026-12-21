@@ -28,6 +28,7 @@ var migrations embed.FS
 // Store owns the application database and encrypted connection credentials.
 type Store struct {
 	db          *sql.DB
+	freshSchema bool
 	credentials cipher.AEAD
 	now         func() time.Time
 	location    *time.Location
@@ -105,6 +106,9 @@ func (s *Store) migrate(ctx context.Context, source fs.FS) error {
 	if err != nil {
 		return fmt.Errorf("create migration ledger: %w", err)
 	}
+	if err := s.db.QueryRowContext(ctx, "SELECT NOT EXISTS (SELECT 1 FROM schema_migrations)").Scan(&s.freshSchema); err != nil {
+		return fmt.Errorf("read migration ledger: %w", err)
+	}
 	names, err := fs.Glob(source, "migrations/*.sql")
 	if err != nil {
 		return fmt.Errorf("list migrations: %w", err)
@@ -157,6 +161,15 @@ func (s *Store) applyMigration(ctx context.Context, source fs.FS, m migration) (
 	}
 	if _, err := tx.ExecContext(ctx, string(script)); err != nil {
 		return err
+	}
+	if m.version == 52 {
+		origin := "existing"
+		if s.freshSchema {
+			origin = "fresh"
+		}
+		if _, err := tx.ExecContext(ctx, "INSERT INTO install_origin (singleton, origin) VALUES (1, ?)", origin); err != nil {
+			return err
+		}
 	}
 	if m.version == 25 {
 		if err := migrateLidarrAlbumEvents(ctx, tx); err != nil {

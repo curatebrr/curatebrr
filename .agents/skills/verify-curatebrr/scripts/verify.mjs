@@ -508,6 +508,8 @@ async function start() {
   }
   if (process.platform !== "linux") fail("the helper reads /proc and ss; run it on Linux")
   const seeded = !flag("--empty")
+  const previous = option("--upgrade-from")
+  if (previous && (seeded || flag("--swizzin"))) fail("--upgrade-from needs --empty without a proxy")
   if (!flag("--no-build")) {
     console.log("verify: make build (frontend + Go binary)")
     execFileSync("make", ["build"], { cwd: ROOT, stdio: ["ignore", "inherit", "inherit"] })
@@ -583,7 +585,7 @@ async function start() {
     const zone = offset === 0 ? "Etc/GMT" : `Etc/GMT${offset > 0 ? "+" : ""}${offset}`
     const log = path.join(scratch, "app.log")
     const out = openSync(log, "a")
-    const app = spawn(binary, ["--config-dir", scratch, "serve"], {
+    const launch = executable => spawn(executable, ["--config-dir", scratch, "serve"], {
       detached: true,
       stdio: ["ignore", out, out],
       env: {
@@ -613,6 +615,23 @@ async function start() {
         ...(tls ? { SSL_CERT_FILE: path.join(scratch, "tls-cert.pem") } : {}),
       },
     })
+    if (previous) {
+      const old = launch(path.resolve(previous))
+      await once(old, "spawn")
+      instance.app = { ...claim(old, scratch), port, log }
+      instance.upgradeFrom = buildRevision(previous)
+      writeFileSync(INSTANCE, JSON.stringify({ ...instance, ...instance.upgradeFrom, binarySha256: sha256(previous) }, null, 2))
+      await until(async () => {
+        if (!owned(instance.app)) throw new Error("previous binary exited")
+        try { return (await usable(instance)).ok } catch { return false }
+      }, "previous binary did not reach setup")
+      execFileSync(process.execPath, [SCRIPT, "drive", "groups-setup"], { stdio: "inherit" })
+      const stopped = once(old, "exit")
+      old.kill("SIGTERM")
+      await stopped
+      instance.seeded = true
+    }
+    const app = launch(binary)
     await once(app, "spawn")
     app.unref()
     instance.app = { ...claim(app, scratch), port, log }

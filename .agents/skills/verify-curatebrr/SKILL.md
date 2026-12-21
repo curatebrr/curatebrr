@@ -51,6 +51,10 @@ Use a development machine with disposable test data. The live helper needs Linux
 
 Isolation: one instance per checkout. A second `start` refuses while one runs. Separate worktrees get separate instances, ports, scratch dirs and evidence, so they can run side by side. Never drive a curatebrr you did not start (for example a user's instance on port 7477).
 
+## Feature settings upgrade
+
+Use [Group settings](features/groups.md) to run `start --empty --tmdb --upgrade-from <pre-0052 binary>`, then doctor and `drive groups`. The setup journey saves connections through the old UI. The candidate previews all eight combinations and checks the Home reads at both widths.
+
 ## Owner upgrade
 
 Save the develop binary before editing. With no live instance running, build the candidate and run the following from the repository root. Use the same nginx prerequisites as Runtime subpaths.
