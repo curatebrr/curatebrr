@@ -32,6 +32,11 @@ func TestSourceFixture(t *testing.T) {
 	mode := os.Getenv("CURATEBRR_SOURCE_MODE")
 	switch mode {
 	case "off":
+	case "direct":
+		next.Groups[groups.Requests].Options[groups.Discover] = false
+		playback := next.Groups[groups.Playback]
+		playback.Enabled = false
+		next.Groups[groups.Playback] = playback
 	case "tmdbApi", "tmdbImages", "tvdbImages", "fanart", "coverArtArchive", "musicBrainz", "remotePosters":
 		next.Sources[groups.Source(mode)] = true
 	default:

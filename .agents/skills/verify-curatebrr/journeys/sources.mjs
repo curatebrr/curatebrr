@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process"
 import { readFileSync, writeFileSync } from "node:fs"
 import path from "node:path"
 
-export default async function ({ page, context, origin, capture, navigate, upstream, assert, api }) {
+export default async function ({ page, context, origin, appURL, capture, navigate, upstream, assert, api }) {
   const run = JSON.parse(readFileSync(".evidence/verify/instance.json"))
   const choose = mode => execFileSync("go", ["test", "./web/e2e", "-run", "^TestSourceFixture$", "-count=1"], {
     env: { ...process.env, CURATEBRR_SOURCE_FIXTURE: run.scratch, CURATEBRR_SOURCE_MODE: mode },
@@ -49,7 +49,7 @@ export default async function ({ page, context, origin, capture, navigate, upstr
   }
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
-    await page.goto(origin + "/")
+    await page.goto(appURL + "/")
     await page.getByRole("heading", { name: "Home", exact: true }).waitFor()
     await navigate("Discover")
     await page.getByRole("heading", { name: "In Rainbows", exact: true }).waitFor()
@@ -75,7 +75,7 @@ export default async function ({ page, context, origin, capture, navigate, upstr
   assert.deepEqual(evidence.off, { hosts: [], connects: [], tmdb: 0, errors: [] })
   choose("tmdbApi")
   await page.setViewportSize({ width: 1440, height: 900 })
-  await page.goto(origin + "/discover")
+  await page.goto(appURL + "/discover")
   await page.getByRole("heading", { name: "Trending movies", exact: true }).waitFor()
   assert.equal(await page.locator(".poster-image").count(), 0)
   assert.deepEqual(hosts, [])
@@ -83,12 +83,13 @@ export default async function ({ page, context, origin, capture, navigate, upstr
   evidence.metadata = { tmdb: upstream.requests().slice(start).filter(r => r.path.startsWith("/tmdb/")).length, hosts: [...hosts] }
   assert.ok(evidence.metadata.tmdb > 0)
   choose("tmdbImages")
-  await page.goto(origin + "/search")
+  await page.goto(appURL + "/search")
   await search()
   await page.locator('img[src*="image.tmdb.org"]').first().evaluate(img => img.decode())
   assert.deepEqual([...new Set(hosts)], ["image.tmdb.org"])
   await capture("images", "Only the TMDB poster returned by Radarr loads")
   evidence.images = { hosts: [...hosts] }
+  await page.goto("about:blank")
   const png = { fixturePNG: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" }
   const fanart = "/fanart/v3.2/music/" + artist.foreignArtistId
   const cover = "/covers/release-group/" + album.foreignAlbumId + "/front-500"
@@ -116,7 +117,7 @@ export default async function ({ page, context, origin, capture, navigate, upstr
   }
   hosts.length = 0
   choose("tvdbImages")
-  await page.goto(origin + "/search")
+  await page.goto(appURL + "/search")
   await search()
   await page.locator('img[src*="artworks.thetvdb.com"]').first().evaluate(img => img.decode())
   evidence.tvdbImages = [...new Set(hosts)]
@@ -125,11 +126,68 @@ export default async function ({ page, context, origin, capture, navigate, upstr
   upstream.route("GET /musicbrainz/ws/2/release-group", 200, { "release-groups": [] })
   hosts.length = 0
   const offset = upstream.requests().length
-  await page.goto(origin + "/search")
+  await page.goto(appURL + "/search")
   await search()
   evidence.musicBrainz = outside(offset)
   assert.deepEqual(evidence.musicBrainz, ["/musicbrainz/ws/2/release-group"])
   assert.deepEqual(hosts, [])
+  // Start with no catalog state in the browser. Only the Requests responses can supply permissions.
+  await page.goto("about:blank")
+  choose("direct")
+  const direct = await context.browser().newPage({
+    storageState: await context.storageState(), viewport: page.viewportSize(), colorScheme: "dark",
+  })
+  const logStart = connects().length
+  const directStart = upstream.requests().length
+  const status = Promise.withResolvers()
+  try {
+    direct.on("pageerror", error => errors.push(error.message))
+    // The pre-chooser shell still asks for gated Playback routes.
+    evidence.gated = []
+    direct.on("response", response => {
+      if (response.status() < 400) return
+      const pathname = new URL(response.url()).pathname
+      if (response.status() === 404 && /\/api\/(streams|titles\/movie\/\d+\/watch)$/.test(pathname)) evidence.gated.push(pathname)
+      else errors.push(response.status() + " " + pathname)
+    })
+    await direct.route("**/*", route => {
+      const url = new URL(route.request().url())
+      if (url.origin === origin) return route.continue()
+      hosts.push(url.host)
+      return route.abort()
+    })
+    await direct.route("**/api/requests/title?*", async route => {
+      const response = await route.fetch()
+      await status.promise
+      await route.fulfill({ response })
+    })
+    await direct.addInitScript(() => {
+      window.tmdbWarning = false
+      new MutationObserver(() => {
+        if (document.body?.textContent.includes("TMDB details unavailable")) window.tmdbWarning = true
+      }).observe(document, { childList: true, subtree: true, characterData: true })
+    })
+    await direct.goto(appURL + "/movie/" + film.tmdbId)
+    await direct.getByRole("heading", { level: 1, name: "Sinners", exact: true }).waitFor()
+    const checking = direct.locator(".title-page .detail-section.status-loading")
+    await checking.waitFor()
+    const assertQuiet = async () => {
+      assert.equal(await direct.evaluate(() => window.tmdbWarning), false)
+      assert.equal(await direct.locator(".title-poster img, .title-glow").count(), 0)
+      assert.deepEqual(hosts, [])
+    }
+    await assertQuiet()
+    status.resolve()
+    await checking.waitFor({ state: "hidden" })
+    await direct.getByRole("button", { name: "Request", exact: true }).waitFor()
+    await assertQuiet()
+    await capture("direct", "Movie link with Playback and Discover off after delayed status", direct.locator("body"))
+    evidence.direct = { hosts: [...hosts], connects: connects().slice(logStart), outside: outside(directStart) }
+    assert.deepEqual(evidence.direct, { hosts: [], connects: [], outside: [] })
+  } finally {
+    status.resolve()
+    await direct.close()
+  }
   evidence.errors = errors
   writeFileSync(path.join(run.evidence, "sources.json"), JSON.stringify(evidence, null, 2))
   assert.deepEqual(errors, [])

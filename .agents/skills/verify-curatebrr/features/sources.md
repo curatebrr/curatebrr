@@ -5,6 +5,7 @@ Search and title links work without remote artwork. Discover can show upcoming a
 ## Sub-features
 
 - Home before a selection, then album-only Discover, Search, title details and Back at 1440 and 390 pixels.
+- A fresh browser opening a movie link with Discover and Playback off, before and after a delayed title status response.
 - TMDB video lists without images, and arr-supplied TMDB and TVDB posters with no metadata service.
 - MusicBrainz fallback, Fanart.tv photos, Cover Art Archive covers and other remote posters one at a time.
 
@@ -32,3 +33,5 @@ node "$V" drive sources
 ## Gotchas
 
 Use a fresh seeded instance. The loopback proxy records attempted connections and serves fixture data. Browser routes intercept outside images. Read `sources.json` beside the journey directory and inspect all captures. Expect empty outside logs with every switch off. For each music image, two reads should fetch it once, then return 404 after opt-out without another upstream request.
+
+The direct-link check uses a fresh browser context. Until the chooser activates navigation, the shell may still show a Watched error for disabled Playback. The journey records those gated 404 responses separately from outside traffic.
