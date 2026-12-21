@@ -2,7 +2,7 @@
 
 > [!WARNING]
 > **curatebrr is alpha software. Do not rely on it for daily use.**
-> Requests can change your library. [Try it in isolation](#build-a-developer-snapshot) with test accounts and disposable media before connecting any services you depend on.
+> Requests can change your library. [Try it in isolation](#try-a-release) with test accounts and disposable media before connecting any services you depend on.
 
 curatebrr is a self-hosted web app for managing requests, checking files and tracking playback across Plex, Silo, Jellyfin and Emby. You play media through your usual client.
 
@@ -16,7 +16,7 @@ The full product brief, with open questions and deferred ideas, is in [docs/idea
 
 ## Status
 
-The development branch also supports [Jellyfin](#jellyfin-setup) and [Emby](#emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
+[v0.1.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.1.0) is the first release. It supports [Jellyfin](#jellyfin-setup) and [Emby](#emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
 
 Plex and Silo support watch history, current playback and play stats. Link accounts to group viewers across servers and count each person once.
 
@@ -79,6 +79,35 @@ The read-only Silo `Probe` records `server_version` and reads path/size data whe
 Silo compares, dispatch refreshes and confirmation reads retry HTTP 429 responses after `Retry-After`, accepting seconds or an HTTP date. With a missing, invalid, zero or past header, waits grow from 1 second to 2, 4 and so on. Every wait is capped at 60 seconds. Caller cancellation interrupts the wait. Waiting does not consume the per-request timeout. Connection tests, library discovery, save probes and health probes return 429 immediately. Other HTTP errors keep their existing policy. Compare requests, including catalog pages and retries, start at least 60ms apart. This fixed interval allows about 16.7 requests/second, below Silo build `aa8b53eb`'s standard API-key limits of 20/second, 1,200/minute and burst 20. See [Silo's seeded defaults, config.go:80-82](https://github.com/Silo-Server/silo-server/blob/aa8b53eb45c834330d36519d957757b6b64319b8/internal/ratelimit/config.go#L80-L82). Other consumers of the same key or IP can still cause 429s, which the client retries.
 
 Silo's `auth_class=anonymous` on a catalog 429 does not indicate that curatebrr omitted Authorization. At that build, Silo [authenticates before limiting, gates.go:96-106](https://github.com/Silo-Server/silo-server/blob/aa8b53eb45c834330d36519d957757b6b64319b8/internal/apiv2/gates.go#L96-L106), but its [middleware order, router.go:509](https://github.com/Silo-Server/silo-server/blob/aa8b53eb45c834330d36519d957757b6b64319b8/internal/apiv2/router.go#L509) records credential class only after the gates succeed. A 429 skips [identity observation, observe.go:346-366](https://github.com/Silo-Server/silo-server/blob/aa8b53eb45c834330d36519d957757b6b64319b8/internal/apiv2/observe.go#L346-L366), leaving the log's initial anonymous class. curatebrr sets Bearer authentication and the profile header afresh on every attempt.
+
+## Try a release
+
+The v0.1.0 archive and container image target Linux on AMD64 and include the web UI. Use a private test machine where only you can reach port 7477. Anyone who can reach a new instance can create the owner account.
+
+### Linux archive
+
+Download `curatebrr_0.1.0_linux_amd64.tar.gz` and `checksums.txt` from the [v0.1.0 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.1.0) into an empty directory. From that directory, run these commands in Bash. Stop if the checksum fails.
+
+```sh
+sha256sum -c checksums.txt &&
+  tar -xzf curatebrr_0.1.0_linux_amd64.tar.gz &&
+  ./curatebrr --version &&
+  ./curatebrr --config-dir "$PWD/config" serve
+```
+
+### Docker
+
+Sign in to `ghcr.io` with an account that can read the private package. This creates a fresh volume for the test. Save the volume name to reuse the configuration and database after the container stops.
+
+```sh
+volume=$(docker volume create) &&
+  echo "$volume" &&
+  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.1.0
+```
+
+### First sign-in
+
+Open [curatebrr](http://127.0.0.1:7477/) and create the owner account with a password of at least 12 characters. Check that [health](http://127.0.0.1:7477/health) reports `ok` and `v0.1.0`. Connect only disposable test libraries. [Back up your instance](#restore-a-backup) before upgrading.
 
 ## Build a developer snapshot
 
@@ -437,7 +466,7 @@ Each album shows its artist, release date and whether the artist is monitored. M
 
 ## Music requests
 
-Lidarr artist and individual single, EP and album requests are available through the API. The request UI follows later. Search uses the selected Lidarr connection and returns separate `artists` and `albums` groups. Albums include their release type, year and `source`. When Lidarr has no album name hit, curatebrr searches MusicBrainz release groups, with one request per second and an identifying User-Agent. MusicBrainz results have `source=musicbrainz`. If the fallback fails, search retains Lidarr hits and returns `musicbrainz.available=false` with the problem. Paste a MusicBrainz artist, release-group or release URL to resolve its identity directly. A bare MBID in search resolves as an artist when it matches one, otherwise as a release-group ID.
+Owners can monitor artists in the web UI or request them through the API. Use the API to request an individual single, EP or album. Search uses the selected Lidarr connection and returns separate `artists` and `albums` groups. Albums include their release type, year and `source`. When Lidarr has no album name hit, curatebrr searches MusicBrainz release groups, with one request per second and an identifying User-Agent. MusicBrainz results have `source=musicbrainz`. If the fallback fails, search retains Lidarr hits and returns `musicbrainz.available=false` with the problem. Paste a MusicBrainz artist, release-group or release URL to resolve its identity directly. A bare MBID in search resolves as an artist when it matches one, otherwise as a release-group ID.
 
 Submit `connectionId` and either `artistMbid` or `releaseGroupId` to `POST /api/requests`. A release name search hit supplies its `foreignAlbumId` as `releaseGroupId`. The existing options and defaults routes support Lidarr quality profiles and root folders; per-request overrides leave saved defaults intact. Artist requests monitor the artist, all current albums its metadata profile allows, and new releases, then search for missing albums. New artists use the root folder's metadata profile. Existing artists retain their location, quality profile and metadata profile; excluded albums keep their monitoring flags.
 
@@ -629,14 +658,14 @@ git push origin main
 git rev-parse HEAD
 ```
 
-Wait for the CI run on `main` at that exact commit to pass. Then tag that tested commit and push the tag:
+Wait for the CI run on `main` at that exact commit to pass. Set `commit` to the tested SHA and `tag` to an unused version starting with `v`. Push the annotated tag to start the release.
 
 ```sh
-git tag -a v0.1.0 <tested-commit-sha> -m "curatebrr v0.1.0"
-git push origin refs/tags/v0.1.0
+git tag -a "$tag" "$commit" -m "curatebrr $tag"
+git push origin "refs/tags/$tag"
 ```
 
-Check that all three Release jobs pass, including the health check on the published image. Tagging publishes the release. Deployment is a separate step.
+Check that all three Release jobs pass, including the health check on the published image. Review the generated changelog on [GitHub Releases](https://github.com/curatebrr/curatebrr/releases) and add installation or upgrade notes there. Tagging publishes the release. Deployment is a separate step.
 
 ## License
 
