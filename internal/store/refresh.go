@@ -19,18 +19,19 @@ type PendingRefresh struct {
 	ConnectionID string
 	Folder       string
 	ActivityAt   time.Time
+	OccurredAt   time.Time
 	Revision     string
 	CompareOnly  bool
 }
 
 // PendingRefreshes returns queued activity ordered by folder and source.
 func (s *Store) PendingRefreshes(ctx context.Context) ([]PendingRefresh, error) {
-	return s.pendingRefreshes(ctx, "SELECT connection_id, folder, activity_at, revision, compare_only FROM refresh_pending ORDER BY folder, connection_id")
+	return s.pendingRefreshes(ctx, "SELECT connection_id, folder, activity_at, revision, compare_only, occurred_at FROM refresh_pending ORDER BY folder, connection_id")
 }
 
 // PendingRefreshFolder returns a folder's queued activity ordered by source.
 func (s *Store) PendingRefreshFolder(ctx context.Context, folder string) ([]PendingRefresh, error) {
-	return s.pendingRefreshes(ctx, "SELECT connection_id, folder, activity_at, revision, compare_only FROM refresh_pending WHERE folder = ? ORDER BY connection_id", folder)
+	return s.pendingRefreshes(ctx, "SELECT connection_id, folder, activity_at, revision, compare_only, occurred_at FROM refresh_pending WHERE folder = ? ORDER BY connection_id", folder)
 }
 
 func (s *Store) pendingRefreshes(ctx context.Context, query string, arguments ...any) ([]PendingRefresh, error) {
@@ -43,12 +44,19 @@ func (s *Store) pendingRefreshes(ctx context.Context, query string, arguments ..
 	for rows.Next() {
 		var pending PendingRefresh
 		var date string
-		if err := rows.Scan(&pending.ConnectionID, &pending.Folder, &date, &pending.Revision, &pending.CompareOnly); err != nil {
+		var occurred sql.NullString
+		if err := rows.Scan(&pending.ConnectionID, &pending.Folder, &date, &pending.Revision, &pending.CompareOnly, &occurred); err != nil {
 			return nil, err
 		}
 		pending.ActivityAt, err = time.Parse(time.RFC3339Nano, date)
 		if err != nil {
 			return nil, err
+		}
+		if occurred.Valid {
+			pending.OccurredAt, err = time.Parse(time.RFC3339Nano, occurred.String)
+			if err != nil {
+				return nil, err
+			}
 		}
 		all = append(all, pending)
 	}
@@ -100,7 +108,7 @@ func (s *Store) signalRefresh() {
 	}
 }
 
-func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, id, folder string) error {
+func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, id, folder string, occurred time.Time) error {
 	if !path.IsAbs(folder) || path.Clean(folder) == "/" {
 		return nil
 	}
@@ -108,8 +116,8 @@ func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, id, folder string) 
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_pending WHERE connection_id = ? AND folder = ?", id, folder); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision) VALUES (?, ?, ?, ?)",
-		id, folder, s.now().UTC().Format(time.RFC3339Nano), rand.Text())
+	_, err := tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision,occurred_at) VALUES (?, ?, ?, ?,?)",
+		id, folder, s.now().UTC().Format(time.RFC3339Nano), rand.Text(), occurred.UTC().Format(time.RFC3339Nano))
 	return err
 }
 
@@ -247,7 +255,7 @@ func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, source Connection
 		return err
 	}
 	for _, folder := range resolved.folders {
-		if err := s.queueFolder(ctx, tx, source.ID, folder); err != nil {
+		if err := s.queueFolder(ctx, tx, source.ID, folder, event.Date); err != nil {
 			return err
 		}
 		if err := queueFiles(ctx, tx, source, event, folder, resolved.files); err != nil {

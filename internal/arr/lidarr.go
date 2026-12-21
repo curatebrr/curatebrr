@@ -33,7 +33,7 @@ type lidarrMessage struct {
 	} `json:"renamedTrackFiles"`
 }
 
-func (s *Service) lidarrWebhook(w http.ResponseWriter, r *http.Request, source store.Connection, payload []byte) {
+func (s *Service) lidarrWebhook(w http.ResponseWriter, r *http.Request, source store.Connection, payload []byte, received time.Time) {
 	var message lidarrMessage
 	if json.Unmarshal(payload, &message) != nil {
 		webhookFailure(w, http.StatusBadRequest, "Invalid webhook payload")
@@ -45,7 +45,7 @@ func (s *Service) lidarrWebhook(w http.ResponseWriter, r *http.Request, source s
 		return
 	}
 	if len(folders) != 0 {
-		event := store.ArrEvent{Type: message.Type, Date: time.Now().UTC(), Payload: payload}
+		event := store.ArrEvent{Type: message.Type, Date: received, Payload: payload}
 		if err := s.db.SaveLidarrWebhook(r.Context(), source, event, folders); err != nil {
 			if errors.Is(err, store.ErrArrPollStale) {
 				webhookFailure(w, http.StatusConflict, "Webhook write skipped because the connection changed")

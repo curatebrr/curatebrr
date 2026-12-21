@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package dispatch_test
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
+	"github.com/curatebrr/curatebrr/internal/store"
+)
+
+func TestRefreshPauseKeepsInventoryAndRechecksOlderWork(t *testing.T) {
+	for _, tc := range []struct {
+		name, size string
+		sends      int
+	}{{"still current", "123", 1}, {"superseded", "456", 0}} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPassFixture(t)
+			save := func(paused bool) {
+				snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+				require.NoError(t, err)
+				for id, c := range snap.Connections {
+					if c.Kind == "silo" {
+						snap.Settings.Connections[id] = groups.Uses{Refreshes: true, Paused: paused}
+					}
+				}
+				snap.Settings.Groups[groups.Refreshes].Options[groups.Confirmation] = false
+				require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+			}
+			save(false)
+			f.importTitle(t)
+			f.now = f.now.Add(time.Minute)
+			save(true)
+			gap := f.now.Add(time.Second)
+			late := func(id int64) {
+				title := store.ArrTitle{ID: id, Key: "/Movies/Gap", Name: "Gap", Path: "/Movies/Gap"}
+				require.NoError(t, f.db.SaveArrPoll(ctx, f.source, gap, []store.ArrEvent{{TitleID: id, TitleKey: title.Key, Type: "downloadFolderImported", HistoryID: id, Date: gap, Payload: json.RawMessage(`{"data":{"importedPath":"/Movies/Gap/movie.mkv"}}`)}}, []store.ArrTitle{title}, false))
+			}
+			late(8)
+			titles, err := f.db.ArrTitles(ctx, f.source.ID)
+			require.NoError(t, err)
+			require.Len(t, titles, 2)
+			require.NoError(t, f.service.Dispatch(ctx, f.now.Add(time.Hour)))
+			require.Zero(t, f.refreshes)
+			f.now = f.now.Add(time.Minute)
+			save(false)
+			late(9)
+			rows, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			calls := 0
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				body := ""
+				status := 202
+				if r.Method == http.MethodGet {
+					calls++
+					status = 200
+					body = `{"id":7,"title":"Test","tmdbId":7,"path":"/Movies/Test {tmdb-7}","hasFile":true,"movieFile":{"path":"/Movies/Test {tmdb-7}/movie.mkv","size":` + tc.size + `}}`
+				} else {
+					f.refreshes++
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			service := dispatch.New(f.db, 0, zerolog.Nop(), transport)
+			for range 2 {
+				require.NoError(t, service.Dispatch(ctx, f.now.Add(time.Hour)))
+			}
+			require.Equal(t, 1, calls)
+			require.Equal(t, tc.sends, f.refreshes)
+			rows, err = f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, rows)
+			confirmations, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, confirmations, tc.sends)
+			if tc.sends != 0 {
+				require.Equal(t, store.ConfirmationSent, confirmations[0].State)
+			}
+			owed, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Empty(t, owed)
+		})
+	}
+}
+
+func TestAcceptedDispatchFinishesAcrossPause(t *testing.T) {
+	ctx := t.Context()
+	f := newPassFixture(t)
+	save := func(enabled bool) {
+		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		require.NoError(t, err)
+		choice := snap.Settings.Groups[groups.Refreshes]
+		choice.Enabled = enabled
+		snap.Settings.Groups[groups.Refreshes] = choice
+		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+	}
+	save(true)
+	f.importTitle(t)
+	started, finish := make(chan struct{}), make(chan struct{})
+	transport := dispatchTransport(func(_ *http.Request) (*http.Response, error) {
+		close(started)
+		<-finish
+		return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+	})
+	service := dispatch.New(f.db, 0, zerolog.Nop(), transport)
+	done := make(chan error, 1)
+	go func() { done <- service.Dispatch(ctx, f.now.Add(time.Minute)) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("no refresh: %v", err)
+	}
+	save(false)
+	close(finish)
+	require.NoError(t, <-done)
+	save(true)
+	require.NoError(t, f.service.Dispatch(ctx, f.now.Add(time.Hour)))
+	require.Zero(t, f.refreshes)
+	pending, err := f.db.PendingRefreshes(ctx)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+}
+
+func TestPauseDuringInventoryRecheckHoldsUntilNextResume(t *testing.T) {
+	ctx := t.Context()
+	f := newPassFixture(t)
+	// A second source keeps Refreshes ready when the first is paused.
+	_, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://other.invalid", Name: "Other movies"}, "other")
+	require.NoError(t, err)
+	choose := func(paused bool) {
+		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		require.NoError(t, err)
+		snap.Settings.Connections[f.source.ID] = groups.Uses{Refreshes: true, Paused: paused}
+		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+	}
+	choose(false)
+	f.importTitle(t)
+	f.now = f.now.Add(time.Minute)
+	choose(true)
+	f.now = f.now.Add(time.Minute)
+	choose(false)
+	started, finish := make(chan struct{}), make(chan struct{})
+	calls := 0
+	transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost {
+			calls++
+			return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+		}
+		select {
+		case <-started:
+		default:
+			close(started)
+			<-finish
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":7,"title":"Test","tmdbId":7,"path":"/Movies/Test {tmdb-7}","hasFile":true,"movieFile":{"path":"/Movies/Test {tmdb-7}/movie.mkv","size":123}}`))}, nil
+	})
+	service := dispatch.New(f.db, 0, zerolog.Nop(), transport)
+	done := make(chan error, 1)
+	go func() { done <- service.Dispatch(ctx, f.now) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("no inventory read: %v", err)
+	}
+	choose(true)
+	close(finish)
+	require.NoError(t, <-done)
+	require.Zero(t, calls)
+	held, err := f.db.HeldRefreshes(ctx)
+	require.NoError(t, err)
+	require.Len(t, held, 1)
+	require.NoError(t, service.SendHeldNow(ctx, held[0].ServerID))
+	require.Zero(t, calls)
+	f.now = f.now.Add(time.Minute)
+	choose(false)
+	require.NoError(t, service.SendHeldNow(ctx, held[0].ServerID))
+	require.Equal(t, 1, calls)
+}
+
+func TestPausedAlbumRechecksReleaseBeforeSending(t *testing.T) {
+	ctx := t.Context()
+	f := newPassFixture(t)
+	source, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://music.invalid", Name: "Albums", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
+	require.NoError(t, err)
+	choose := func(paused bool) {
+		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		require.NoError(t, err)
+		snap.Settings.Connections[source.ID] = groups.Uses{Refreshes: true, Paused: paused}
+		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+	}
+	choose(false)
+	folder := "/Movies/Music/Album"
+	require.NoError(t, f.db.SaveLidarrWebhook(ctx, source, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{"album":{"mbId":"old-release"}}`)}, []string{folder}))
+	f.now = f.now.Add(time.Minute)
+	choose(true)
+	f.now = f.now.Add(time.Minute)
+	choose(false)
+	var paths []string
+	service := dispatch.New(f.db, 0, zerolog.Nop(), dispatchTransport(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.RequestURI())
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]"))}, nil
+	}))
+	require.NoError(t, service.Dispatch(ctx, f.now))
+	require.Equal(t, []string{"/api/v1/album?foreignAlbumId=old-release"}, paths)
+	pending, err := f.db.PendingRefreshes(ctx)
+	require.NoError(t, err)
+	require.Empty(t, pending)
+}

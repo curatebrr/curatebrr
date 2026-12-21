@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // AlbumScope is Lidarr's expected track total for one release group and the
@@ -102,6 +104,10 @@ func (s *Store) RecordAlbumRefreshSent(ctx context.Context, server Connection, f
 	if err := currentConnection(ctx, tx, server); err != nil {
 		return err
 	}
+	rt, err := s.runtime(ctx, tx)
+	if err != nil || !rt.Allows(groups.Refreshes, server.ID) || rt.Chosen && !rt.Resolution.AlbumConfirmation {
+		return err
+	}
 	type download struct {
 		sourceID               string
 		generation             int64
@@ -127,6 +133,9 @@ func (s *Store) RecordAlbumRefreshSent(ctx context.Context, server Connection, f
 		return err
 	}
 	for _, event := range downloads {
+		if !rt.Allows(groups.Refreshes, event.sourceID) {
+			continue
+		}
 		occurred, payload := event.occurred, event.payload
 		at, err := time.Parse(time.RFC3339Nano, occurred)
 		if err != nil {

@@ -18,6 +18,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/discord"
 	"github.com/curatebrr/curatebrr/internal/emby"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/jellyfin"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
@@ -34,6 +35,7 @@ const (
 
 // Store persists revision-fenced health observations and outage deliveries.
 type Store interface {
+	store.RuntimeReader
 	Connections(context.Context) ([]store.Connection, error)
 	ConnectionWithCredential(context.Context, string) (store.Connection, string, error)
 	ServerHealth(context.Context, string) (store.ServerHealth, error)
@@ -116,6 +118,10 @@ func (s *Service) anchor(ctx context.Context) (bool, error) {
 	}
 	if s.anchorPath == "" {
 		return true, nil
+	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Ready(groups.Refreshes) || !rt.Option(groups.Refreshes, groups.Anchor) {
+		return err == nil, err
 	}
 	s.statMu.Lock()
 	call := s.statCall
@@ -274,8 +280,11 @@ func (s *Service) recordIdentity(ctx context.Context, c store.Connection, produc
 // Probe is the shared read-only connect/Test and monitor hook. A known sample
 // title is optional; no sample leaves item file visibility unproven.
 func (s *Service) Probe(ctx context.Context, c store.Connection, credential string) error {
+	return s.probe(ctx, c, credential, s.transport)
+}
+func (s *Service) probe(ctx context.Context, c store.Connection, credential string, transport http.RoundTripper) error {
 	if c.Kind == "emby" {
-		client, err := emby.New(c, credential, requestTimeout, s.transport)
+		client, err := emby.New(c, credential, requestTimeout, transport)
 		if err != nil {
 			return err
 		}
@@ -283,7 +292,7 @@ func (s *Service) Probe(ctx context.Context, c store.Connection, credential stri
 		return s.recordIdentity(ctx, c, "Emby", server.Version, callErr)
 	}
 	if c.Kind == "jellyfin" {
-		client, err := jellyfin.New(c, credential, requestTimeout, s.transport)
+		client, err := jellyfin.New(c, credential, requestTimeout, transport)
 		if err != nil {
 			return err
 		}
@@ -291,7 +300,7 @@ func (s *Service) Probe(ctx context.Context, c store.Connection, credential stri
 		return s.recordIdentity(ctx, c, "Jellyfin", server.Version, callErr)
 	}
 	if c.Kind == "plex" {
-		client, err := plex.New(c, credential, requestTimeout, s.log, s.transport)
+		client, err := plex.New(c, credential, requestTimeout, s.log, transport)
 		if err != nil {
 			return err
 		}
@@ -302,7 +311,7 @@ func (s *Service) Probe(ctx context.Context, c store.Connection, credential stri
 	if err != nil {
 		return err
 	}
-	client, err := silo.New(c, credential, requestTimeout, s.log, s.transport)
+	client, err := silo.New(c, credential, requestTimeout, s.log, transport)
 	if err != nil {
 		return err
 	}
@@ -329,7 +338,9 @@ func (s *Service) Files(ctx context.Context, c store.Connection, titleID string)
 	if current.Kind != "silo" {
 		return nil, silo.ErrMissingCapability
 	}
-	client, err := silo.New(current, credential, requestTimeout, s.log, s.transport, silo.WithRateLimitRetry())
+	client, err := silo.New(current, credential, requestTimeout, s.log, store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
+		return rt.Allows(groups.Refreshes, c.ID) && rt.Option(groups.Refreshes, groups.Confirmation)
+	}), silo.WithRateLimitRetry())
 	if err != nil {
 		return nil, err
 	}
@@ -555,6 +566,10 @@ func (s *Service) save(ctx context.Context, c store.Connection, anchor bool, obs
 }
 
 func (s *Service) notify(ctx context.Context, c store.Connection, event notification) error {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !rt.Active(c.ID) {
+		return err
+	}
 	all, err := s.db.OutageDeliveries(ctx, c, event.downID)
 	if err != nil {
 		return err
@@ -571,6 +586,9 @@ func (s *Service) notify(ctx context.Context, c store.Connection, event notifica
 	selected := make(map[selection]bool)
 	groups := make(map[string][]store.OutageDelivery)
 	for _, delivery := range all {
+		if !rt.Notify(c.ID, delivery.DestinationID) {
+			continue
+		}
 		key := selection{delivery.DestinationID, delivery.Recovered}
 		if selected[key] {
 			continue
@@ -584,11 +602,11 @@ func (s *Service) notify(ctx context.Context, c store.Connection, event notifica
 	}
 	for _, deliveries := range groups {
 		target := deliveries[0]
-		key := target.DestinationID + ":" + target.DestinationRevision + ":" + target.DestinationCredentialRevision
+		key := c.ID + ":" + target.DestinationID + ":" + target.DestinationRevision + ":" + target.DestinationCredentialRevision
 		s.mu.Lock()
 		n := s.notifiers[key]
 		if n == nil {
-			n = discord.New(s.db, target.DestinationID, s.transport, discord.WithConnectionRevision(target.DestinationRevision, target.DestinationCredentialRevision))
+			n = discord.New(s.db, target.DestinationID, store.Guard(s.db, s.transport, func(rt store.Runtime) bool { return rt.Notify(c.ID, target.DestinationID) }), discord.WithConnectionRevision(target.DestinationRevision, target.DestinationCredentialRevision))
 			s.notifiers[key] = n
 		}
 		s.mu.Unlock()

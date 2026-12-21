@@ -15,6 +15,7 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -68,6 +69,11 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 		return err
 	}
 	defer s.unlockPoll(id)
+	inventory := func(rt store.Runtime) bool { return rt.Allows(groups.Refreshes, id) || rt.Allows(groups.Requests, id) }
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || !inventory(rt) {
+		return err
+	}
 	connection, credential, err := s.db.ConnectionWithCredential(ctx, id)
 	if err != nil {
 		return err
@@ -77,7 +83,7 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 	}
 	defer func() {
 		// Shutdown and replaced sources do not describe this connection's health.
-		if ctx.Err() != nil || errors.Is(err, store.ErrConnectionChanged) {
+		if ctx.Err() != nil || errors.Is(err, store.ErrConnectionChanged) || errors.Is(err, store.ErrPaused) {
 			return
 		}
 		health := store.ServerHealth{Unhealthy: err != nil, RefreshStatus: "unproven", ItemFilesStatus: "unproven"}
@@ -90,17 +96,36 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 		}
 		err = errors.Join(err, s.db.SaveServerHealth(ctx, connection, health))
 	}()
-	c := client{connection: connection, credential: credential, transport: s.transport, log: s.log, requestTimeout: s.requestTimeout, retainActivity: true}
+	c := client{connection: connection, credential: credential, transport: store.Guard(s.db, s.transport, inventory), log: s.log, requestTimeout: s.requestTimeout, retainActivity: true}
 	cursor, ready, err := s.db.ArrCursor(ctx, id)
 	if err != nil {
 		return err
 	}
 	if ready {
+		if rt.Chosen {
+			due, err := s.db.InventoryDue(ctx, id)
+			if err != nil {
+				return err
+			}
+			if due {
+				titles, err := c.currentTitles(ctx)
+				if err != nil {
+					return err
+				}
+				if err := s.db.RestoreInventory(ctx, connection, titles, rt); err != nil {
+					return err
+				}
+			}
+		}
 		err = s.pollSince(ctx, c, cursor)
 	} else {
 		err = s.initialImport(ctx, c)
 	}
 	if err != nil {
+		return err
+	}
+	rt, err = s.db.Runtime(ctx)
+	if err != nil || !rt.Allows(groups.Requests, id) {
 		return err
 	}
 	return s.requests.Reconcile(ctx, id)

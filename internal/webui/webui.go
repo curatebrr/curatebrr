@@ -21,6 +21,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
@@ -107,13 +108,22 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Accel-Buffering", "no")
 	controller := http.NewResponseController(w)
 	changes := feed{ui: s.db.UIChanges}
-	if s.watch != nil {
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	if s.watch != nil && rt.Ready(groups.Playback) {
 		defer s.watch.ListenStreams()()
 		changes.streams = s.watch.StreamChanges
 	}
 	changes.subscribe()
 	event := "data: {}\n\n"
 	for auth.OwnerStreamCurrent(r.Context()) {
+		current, err := s.db.Runtime(r.Context())
+		if err != nil || current.Ready(groups.Playback) != rt.Ready(groups.Playback) || !current.Ready(groups.Playback) && !current.Ready(groups.Refreshes) && !current.Ready(groups.Requests) && len(current.Resolution.RecentlyAdded) == 0 {
+			return
+		}
 		if _, err := fmt.Fprint(w, event); err != nil {
 			return
 		}
@@ -165,6 +175,7 @@ func closed(ch <-chan struct{}) bool {
 }
 
 type snapshot struct {
+	runtime       store.Runtime
 	connections   []store.Connection
 	confirmations []store.RefreshConfirmation
 	pending       []store.PendingRefresh
@@ -173,14 +184,41 @@ type snapshot struct {
 	fallback      map[string]bool
 }
 
-func (s *Service) snapshot(ctx context.Context) (snapshot, error) {
+func (s *Service) snapshot(ctx context.Context) (snapshot, error) { return s.readSnapshot(ctx, false) }
+func (s *Service) readSnapshot(ctx context.Context, servers bool) (snapshot, error) {
 	var data snapshot
 	var err error
 	if data.connections, err = s.db.Connections(ctx); err != nil {
 		return data, err
 	}
-	if data.confirmations, err = s.db.RefreshConfirmations(ctx); err != nil {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
 		return data, err
+	}
+	data.runtime = rt
+	data.connections = slices.DeleteFunc(data.connections, func(c store.Connection) bool {
+		if servers {
+			return !rt.Active(c.ID)
+		}
+		return !rt.Allows(groups.Refreshes, c.ID)
+	})
+	for i, c := range data.connections {
+		data.connections[i] = rt.RefreshServer(c)
+	}
+	if !rt.Ready(groups.Refreshes) {
+		return data, nil
+	}
+	if !servers {
+		if data.confirmations, err = s.db.RefreshConfirmations(ctx); err != nil {
+			return data, err
+		}
+		data.confirmations = slices.DeleteFunc(data.confirmations, func(row store.RefreshConfirmation) bool {
+			option := groups.Confirmation
+			if row.Origin == "compare" {
+				option = groups.Comparison
+			}
+			return (row.State != store.ConfirmationSent && !rt.Option(groups.Refreshes, option)) || !rt.Allows(groups.Refreshes, row.ConnectionID) || !rt.Allows(groups.Refreshes, row.ServerID)
+		})
 	}
 	if data.pending, err = s.db.PendingRefreshes(ctx); err != nil {
 		return data, err
@@ -188,13 +226,20 @@ func (s *Service) snapshot(ctx context.Context) (snapshot, error) {
 	if data.held, err = s.db.HeldRefreshes(ctx); err != nil {
 		return data, err
 	}
+	data.pending = slices.DeleteFunc(data.pending, func(row store.PendingRefresh) bool {
+		return !rt.Allows(groups.Refreshes, row.ConnectionID) || row.CompareOnly && !rt.CompareWrites()
+	})
+	data.held = slices.DeleteFunc(data.held, func(h store.HeldRefresh) bool { return !rt.AllowsHold(h) })
+	if servers {
+		return data, nil
+	}
 	data.receipts, err = s.db.LidarrSent(ctx)
 	if err != nil {
 		return data, err
 	}
 	data.fallback = make(map[string]bool)
 	for _, row := range data.confirmations {
-		if row.RetryFolder == "" || row.FirstSentAt.IsZero() {
+		if !rt.Option(groups.Refreshes, groups.Retries) || row.RetryFolder == "" || row.FirstSentAt.IsZero() {
 			continue
 		}
 		for _, server := range data.connections {
@@ -346,6 +391,8 @@ func rowState(data snapshot, source store.Connection, event store.ArrEvent, serv
 }
 func confirmationState(row store.RefreshConfirmation) (string, string) {
 	switch row.State {
+	case store.ConfirmationSent:
+		return "Sent", "Targeted refresh sent without a confirmation check."
 	case store.ConfirmationConfirmed, store.ConfirmationDeleted:
 		return "Confirmed", "Confirmed through the media server API."
 	case store.ConfirmationMismatch:
@@ -485,6 +532,15 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	if !rt.Allows(groups.Refreshes, id.Source) || id.Server != "" && !rt.Allows(groups.Refreshes, id.Server) {
+		http.NotFound(w, r)
+		return
+	}
 	events, err := s.db.ArrEvents(r.Context(), id.Source)
 	if err != nil {
 		unavailable(w)
@@ -594,6 +650,9 @@ func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
 		if !server.MediaServer() || server.FileRefreshServer() {
 			continue
 		}
+		if !data.runtime.Option(groups.Refreshes, groups.Comparison) {
+			continue
+		}
 		last, err := s.db.LibraryCompare(r.Context(), server.ID)
 		if err != nil {
 			unavailable(w)
@@ -689,7 +748,7 @@ type serverInfo struct {
 }
 
 func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
-	data, err := s.snapshot(r.Context())
+	data, err := s.readSnapshot(r.Context(), true)
 	if err != nil {
 		unavailable(w)
 		return
@@ -719,7 +778,8 @@ func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		info := serverInfo{ID: server.ID, Name: server.Name, Kind: server.Kind, URL: sanitized.URL, Libraries: []string{}, Healthy: present, Anchor: anchorState{"Missing", s.anchorPath}}
-		if s.anchorPath == "" {
+		if s.anchorPath == "" || !data.runtime.Option(groups.Refreshes, groups.Anchor) {
+			info.Anchor.Path = ""
 			info.Anchor.State = "Not configured"
 		} else if present {
 			info.Anchor.State = "Present"
@@ -757,6 +817,10 @@ func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
 				info.ReadyCount++
 			}
 		}
+		if !data.runtime.Allows(groups.Refreshes, server.ID) || !data.runtime.Option(groups.Refreshes, groups.Confirmation) {
+			result.Items = append(result.Items, info)
+			continue
+		}
 		last, err := s.db.LastPass(r.Context(), server.ID)
 		if err != nil {
 			unavailable(w)
@@ -786,6 +850,15 @@ func (s *Service) libraries(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) sendHeld(w http.ResponseWriter, r *http.Request) {
+	rt, err := s.db.Runtime(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	if !rt.Allows(groups.Refreshes, chi.URLParam(r, "id")) {
+		http.NotFound(w, r)
+		return
+	}
 	server, err := s.db.Connection(r.Context(), chi.URLParam(r, "id"))
 	if errors.Is(err, store.ErrConnectionNotFound) || err == nil && !server.MediaServer() {
 		http.NotFound(w, r)

@@ -19,6 +19,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/compare"
 	"github.com/curatebrr/curatebrr/internal/config"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -43,6 +44,7 @@ func TestRouteTableRequiresOwner(t *testing.T) {
 	app, err := newApp(db, cfg, schedule, zerolog.Nop())
 	require.NoError(t, err)
 	router := app.router
+	require.NoError(t, api.CheckFeatureRoutes(router))
 	cfg.BaseURL = "/apps/curatebrr/"
 	mounted, err := newApp(db, cfg, schedule, zerolog.Nop())
 	require.NoError(t, err)

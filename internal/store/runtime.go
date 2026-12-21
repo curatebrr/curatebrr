@@ -19,6 +19,7 @@ type use struct {
 
 type pause struct{ start, end time.Time }
 
+// Runtime is a committed snapshot of feature readiness and pause history.
 type Runtime struct {
 	Chosen     bool
 	Resolution groups.Resolution
@@ -26,18 +27,22 @@ type Runtime struct {
 	gaps       map[use][]pause
 }
 
+// WithProviders supplies the provider configuration from the running server.
 func WithProviders(p groups.Providers) Option {
 	return func(s *Store) { s.providers = p }
 }
 
+// Ready reports whether the group can run its core work.
 func (r Runtime) Ready(g groups.Group) bool {
 	return !r.Chosen || r.Resolution.Groups[g].State == groups.Ready
 }
 
+// Allows checks both group readiness and the selected connection use.
 func (r Runtime) Allows(g groups.Group, id string) bool {
 	return !r.Chosen || r.Resolution.Allows(g, id)
 }
 
+// Option applies dependencies and keeps the legacy defaults until activation.
 func (r Runtime) Option(g groups.Group, o groups.Option) bool {
 	if !r.Chosen {
 		return o != groups.ReportOnly
@@ -45,10 +50,12 @@ func (r Runtime) Option(g groups.Group, o groups.Option) bool {
 	return r.Resolution.Groups[g].Options[o] == groups.Ready
 }
 
+// Active permits shared reads when at least one use needs this connection.
 func (r Runtime) Active(id string) bool {
 	return r.Allows(groups.Playback, id) || r.Allows(groups.Requests, id) || r.Allows(groups.Refreshes, id) || r.Resolution.RecentlyAdded[id]
 }
 
+// Since returns the latest resume boundary for an active use.
 func (r Runtime) Since(g groups.Group, id string) time.Time {
 	gaps := r.gaps[use{g, id}]
 	if len(gaps) == 0 {
@@ -57,8 +64,13 @@ func (r Runtime) Since(g groups.Group, id string) time.Time {
 	return gaps[len(gaps)-1].end
 }
 
+// Recorded excludes plays that overlap a recording gap.
 func (r Runtime) Recorded(id string, start, end time.Time) bool {
-	for _, gap := range r.gaps[use{groups.Playback, id}] {
+	return r.outsidePauses(groups.Playback, id, start, end)
+}
+
+func (r Runtime) outsidePauses(g groups.Group, id string, start, end time.Time) bool {
+	for _, gap := range r.gaps[use{g, id}] {
 		if !end.Before(gap.start) && (gap.end.IsZero() || start.Before(gap.end)) {
 			return false
 		}
@@ -66,6 +78,7 @@ func (r Runtime) Recorded(id string, start, end time.Time) bool {
 	return true
 }
 
+// Runtime reads settings, connection setup and resume times in one transaction.
 func (s *Store) Runtime(ctx context.Context) (_ Runtime, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -117,30 +130,57 @@ func (s *Store) runtime(ctx context.Context, tx *sql.Tx) (Runtime, error) {
 	return rt, err
 }
 
-func (s *Store) savePauses(ctx context.Context, tx *sql.Tx, old GroupSnapshot, next groups.Settings) error {
-	before := old.Settings.Resolve(old.Connections, s.providers)
-	after := next.Resolve(old.Connections, s.providers)
+func (s *Store) savePauses(ctx context.Context, tx *sql.Tx) error {
+	var chosen bool
+	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM feature_groups)").Scan(&chosen); err != nil || !chosen {
+		return err
+	}
+	snap, err := s.groupSettings(ctx, tx, s.providers)
+	if err != nil {
+		return err
+	}
+	after := snap.Settings.Resolve(snap.Connections, s.providers)
 	at := s.now().UTC().Format(time.RFC3339Nano)
-	for id, c := range old.Connections {
+	for id, c := range snap.Connections {
+		// A shared Arr keeps its cursor. If nobody can poll, restore the
+		// inventory once on resume, including titles absent from recent history.
+		if (c.Kind == "radarr" || c.Kind == "sonarr") && !after.Allows(groups.Refreshes, id) && !after.Allows(groups.Requests, id) {
+			if _, err := tx.ExecContext(ctx, "UPDATE arr_progress SET inventory_due=TRUE WHERE connection_id=?", id); err != nil {
+				return err
+			}
+		}
 		supported := groups.Supported(c.Kind)
-		for g := range next.Groups {
+		for g := range snap.Settings.Groups {
 			if g == groups.Playback && !supported.Playback || g == groups.Requests && !supported.Requests || g == groups.Refreshes && !supported.Refreshes {
 				continue
 			}
-			active := func(r groups.Resolution) bool {
-				return r.Allows(g, id) && (g != groups.Playback || r.Groups[g].Options[groups.Recording] == groups.Ready)
-			}
-			if active(after) {
+			if after.Allows(g, id) && (g != groups.Playback || after.Groups[g].Options[groups.Recording] == groups.Ready) {
 				if _, err := tx.ExecContext(ctx, "UPDATE use_pauses SET resumed_at=? WHERE connection_id=? AND group_name=? AND resumed_at IS NULL", at, id, g); err != nil {
 					return err
 				}
 				continue
 			}
-			if old.Chosen && !active(before) {
+			result, err := tx.ExecContext(ctx, `INSERT INTO use_pauses(connection_id,group_name,revision,paused_at)
+ SELECT ?,?,COALESCE(MAX(revision),0)+1,? FROM use_pauses WHERE connection_id=? AND group_name=?
+ HAVING COUNT(*)=COUNT(resumed_at)`, id, g, at, id, g)
+			if err != nil {
+				return err
+			}
+			count, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			if count == 0 {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, "INSERT INTO use_pauses(connection_id,group_name,revision,paused_at) VALUES (?,?,?,?)", id, g, old.Revisions[g]+1, at); err != nil {
-				return err
+			if g == groups.Refreshes {
+				if _, err := tx.ExecContext(ctx, `UPDATE refresh_targets SET paused_files=(
+ SELECT a.files FROM arr_titles a WHERE a.connection_id=refresh_targets.connection_id AND a.arr_id=refresh_targets.title_id)
+ WHERE paused_files IS NULL AND (connection_id=? OR ?)
+ AND (EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder=refresh_targets.folder)
+ OR EXISTS (SELECT 1 FROM refresh_held h WHERE h.folder=refresh_targets.folder AND (h.server_id=? OR refresh_targets.connection_id=?)))`, id, (Connection{Kind: c.Kind}).MediaServer(), id, id); err != nil {
+					return err
+				}
 			}
 			if g == groups.Playback {
 				if _, err := tx.ExecContext(ctx, "DELETE FROM plex_streams WHERE connection_id=?", id); err != nil {
@@ -156,11 +196,26 @@ func (s *Store) savePauses(ctx context.Context, tx *sql.Tx, old GroupSnapshot, n
 	return nil
 }
 
+// RuntimeReader supplies fresh settings before work starts.
 type RuntimeReader interface {
 	Runtime(context.Context) (Runtime, error)
 }
 
+// ErrPaused means the transport declined the call before sending it.
 var ErrPaused = errors.New("feature is paused")
+
+type refreshRevision struct{}
+
+// PinRefresh carries one scheduling decision through clients that share a
+// transport, including a capability probe, a retry and a Discord batch.
+func (r Runtime) PinRefresh(ctx context.Context) context.Context {
+	return context.WithValue(ctx, refreshRevision{}, r.Revisions[groups.Refreshes])
+}
+
+func (r Runtime) currentRefresh(ctx context.Context) bool {
+	revision, pinned := ctx.Value(refreshRevision{}).(int64)
+	return !pinned || revision == r.Revisions[groups.Refreshes]
+}
 
 type guardedTransport struct {
 	db        RuntimeReader
@@ -168,6 +223,7 @@ type guardedTransport struct {
 	allowed   func(Runtime) bool
 }
 
+// Guard checks every outbound call, including redirects and retries.
 func Guard(db RuntimeReader, transport http.RoundTripper, allowed func(Runtime) bool) http.RoundTripper {
 	if transport == nil {
 		transport = http.DefaultTransport
@@ -177,7 +233,7 @@ func Guard(db RuntimeReader, transport http.RoundTripper, allowed func(Runtime) 
 
 func (g guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	rt, err := g.db.Runtime(req.Context())
-	if err == nil && g.allowed(rt) {
+	if err == nil && rt.currentRefresh(req.Context()) && g.allowed(rt) {
 		return g.transport.RoundTrip(req)
 	}
 	if err == nil {
@@ -187,4 +243,41 @@ func (g guardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 		err = errors.Join(err, req.Body.Close())
 	}
 	return nil, err
+}
+
+// Notify requires a common group for the affected server and destination.
+func (r Runtime) Notify(server, destination string) bool {
+	for _, g := range []groups.Group{groups.Playback, groups.Requests, groups.Refreshes} {
+		if r.Allows(g, server) && r.Allows(g, destination) && r.Option(g, groups.Discord) {
+			return true
+		}
+	}
+	return false
+}
+
+// Owed preserves work queued before a pause and rejects late history across it.
+func (r Runtime) Owed(server string, row PendingRefresh) bool {
+	at := row.OccurredAt
+	if at.IsZero() {
+		at = row.ActivityAt
+	}
+	return r.outsidePauses(groups.Refreshes, server, at, row.ActivityAt)
+}
+
+// RefreshServer applies the Refreshes mapping choice to a copy of the server.
+func (r Runtime) RefreshServer(c Connection) Connection {
+	if !r.Option(groups.Refreshes, groups.Mapping) {
+		c.Mapping = PathMapping{}
+	}
+	return c
+}
+
+// CompareWrites permits comparison to schedule repairs.
+func (r Runtime) CompareWrites() bool {
+	return r.Option(groups.Refreshes, groups.Comparison) && !r.Option(groups.Refreshes, groups.ReportOnly)
+}
+
+// AllowsHold checks the destination and the options needed by this delivery.
+func (r Runtime) AllowsHold(h HeldRefresh) bool {
+	return r.Allows(groups.Refreshes, h.ServerID) && (!h.Retry || r.Option(groups.Refreshes, groups.Retries)) && (!h.CompareOnly || r.CompareWrites())
 }

@@ -69,6 +69,8 @@ type memoryStore struct {
 	saves       int
 }
 
+func (*memoryStore) Runtime(context.Context) (store.Runtime, error) { return store.Runtime{}, nil }
+
 func newStore() (*memoryStore, store.Connection) {
 	c := store.Connection{ID: "silo", Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Revision: "one"}
 	return &memoryStore{connections: []store.Connection{c}, states: make(map[string]store.ServerHealth), deliveries: make(map[string][]store.OutageDelivery)}, c

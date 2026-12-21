@@ -195,7 +195,7 @@ func (s *Store) SaveGroupSettings(ctx context.Context, expected GroupSnapshot, n
 			return err
 		}
 	}
-	if err := s.savePauses(ctx, tx, old, next); err != nil {
+	if err := s.savePauses(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(); err != nil {

@@ -20,6 +20,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/buildinfo"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/web"
 )
 
@@ -27,6 +28,7 @@ import (
 type Option func(*routerOptions)
 
 type routerOptions struct {
+	db           *store.Store
 	groups       http.Handler
 	baseURL      string
 	tautulli     http.Handler
@@ -147,12 +149,16 @@ func NewRouter(signIn auth.Service, registry *connections.Service, options ...Op
 	}
 	r.Use(signIn.Middleware)
 	r.Mount("/auth", signIn.PublicRoutes())
+	gate := featureGate(r, configured.db)
 	if configured.arrWebhooks != nil {
 		r.Method(http.MethodPost, "/webhooks/arr/{id}", arrWebhookWork(configured.arrWebhooks))
 	}
 	if configured.household != nil {
 		r.Route("/api/household", func(r chi.Router) {
 			r.Use(signIn.RequireRequester)
+			if configured.db != nil {
+				r.Use(gate)
+			}
 			r.Post("/sign-out", signIn.RequesterSignOut)
 			r.Mount("/", configured.household)
 			r.NotFound(http.NotFound)
@@ -160,6 +166,9 @@ func NewRouter(signIn auth.Service, registry *connections.Service, options ...Op
 	}
 	r.Route("/api", func(r chi.Router) {
 		r.Use(signIn.RequireOwner)
+		if configured.db != nil {
+			r.Use(gate)
+		}
 		r.Use(compressLists)
 		if configured.groups != nil {
 			r.Mount("/groups", configured.groups)

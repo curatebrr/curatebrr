@@ -20,7 +20,7 @@ type retryLock struct {
 	users int
 }
 
-func (s *Service) retryFallback(ctx context.Context, c store.Connection, credential string, h store.HeldRefresh, scheduledAt time.Time, pathErr error) (map[string]store.RetryDelivery, error) {
+func (s *delivery) retryFallback(ctx context.Context, c store.Connection, credential string, h store.HeldRefresh, scheduledAt time.Time, pathErr error) (map[string]store.RetryDelivery, error) {
 	rows, err := s.db.RetryConfirmations(ctx, c, h.Folder)
 	if err != nil {
 		return nil, &retryStorageError{err}
@@ -39,6 +39,9 @@ func (s *Service) retryFallback(ctx context.Context, c store.Connection, credent
 		}
 		var sentAt time.Time
 		sentAt, err = s.retryRefresh(ctx, c, credential, row.RetryFolder, mapped, h.ActivityAt, scheduledAt)
+		if s.blocked.Load() {
+			return deliveries, errRetryUnavailable
+		}
 		if err != nil && !errors.Is(err, silo.ErrPathNotFound) {
 			return deliveries, err
 		}
@@ -55,7 +58,7 @@ func (s *Service) retryFallback(ctx context.Context, c store.Connection, credent
 // retry judgment past the next hourly pass. Recovery uses its own dispatch time.
 // A 429 wait uses the successful retry attempt's time instead; no rejected
 // request can consume the confirmation grace of its eventual delivery.
-func (s *Service) retryRefresh(ctx context.Context, c store.Connection, credential, folder, mapped string, since, scheduledAt time.Time) (time.Time, error) {
+func (s *delivery) retryRefresh(ctx context.Context, c store.Connection, credential, folder, mapped string, since, scheduledAt time.Time) (time.Time, error) {
 	key := c.ID + ":" + mapped
 	unlock, err := s.lockDelivery(ctx, key)
 	if err != nil {

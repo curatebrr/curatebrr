@@ -10,6 +10,8 @@ import (
 	"errors"
 	"slices"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // LibraryFile is a persisted catalog file observation with exact provider identities.
@@ -139,6 +141,14 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	if err := currentConnection(ctx, tx, server); err != nil {
 		return err
 	}
+	rt, err := s.runtime(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if !rt.currentRefresh(ctx) || !rt.Allows(groups.Refreshes, server.ID) || !rt.Option(groups.Refreshes, groups.Comparison) {
+		return ErrPaused
+	}
+	first = first || rt.Option(groups.Refreshes, groups.ReportOnly)
 	generations := map[string]int64{}
 	var unavailableSources []CompareSource
 	for _, source := range sources {
@@ -158,6 +168,9 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			unavailableSources = append(unavailableSources, unavailable)
 		}
 		c := source.Connection
+		if !rt.Allows(groups.Refreshes, c.ID) {
+			return ErrPaused
+		}
 		if err := currentConnection(ctx, tx, c); err != nil {
 			return err
 		}
@@ -363,7 +376,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_pending WHERE connection_id = ? AND folder = ? AND compare_only = FALSE`, r.ConnectionID, r.Folder).Scan(&ordinary); err != nil {
 				return err
 			}
-			if err := s.queueFolder(ctx, tx, r.ConnectionID, r.Folder); err != nil {
+			if err := s.queueFolder(ctx, tx, r.ConnectionID, r.Folder, at); err != nil {
 				return err
 			}
 			if ordinary == 0 {

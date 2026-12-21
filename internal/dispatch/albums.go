@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -36,6 +37,10 @@ type albumStore interface {
 // refresh, giving Plex that long to scan the folder. Like the UI receipt, a
 // storage error leaves the refresh queued for another attempt.
 func (s *Service) recordAlbumsSent(ctx context.Context, c store.Connection, folder string, sentAt time.Time) error {
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || rt.Chosen && !rt.Resolution.AlbumConfirmation {
+		return err
+	}
 	db, ok := s.db.(albumStore)
 	if c.Kind != "plex" || s.albums == nil || !ok {
 		return nil
@@ -87,6 +92,11 @@ func (s *Service) CheckAlbums(ctx context.Context, now time.Time) (time.Time, er
 	if s.albums == nil || !ok {
 		return time.Time{}, nil
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil || rt.Chosen && !rt.Resolution.AlbumConfirmation {
+		return time.Time{}, err
+	}
+	ctx = rt.PinRefresh(ctx)
 	checks, err := db.AlbumChecks(ctx)
 	if err != nil {
 		return time.Time{}, err
@@ -100,6 +110,9 @@ func (s *Service) CheckAlbums(ctx context.Context, now time.Time) (time.Time, er
 	var next time.Time
 	var result error
 	for _, check := range checks {
+		if !rt.Allows(groups.Refreshes, check.ServerID) || !rt.Allows(groups.Refreshes, check.ConnectionID) {
+			continue
+		}
 		due := check.DueAt
 		if !due.After(now) {
 			due, err = s.checkAlbum(ctx, db, now, check, scopes)

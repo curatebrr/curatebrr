@@ -46,5 +46,6 @@ func WithGroups(db *store.Store, providers groups.Providers) Option {
 		r.Get("/", handle)
 		r.Post("/preview", handle)
 		options.groups = r
+		options.db = db
 	}
 }

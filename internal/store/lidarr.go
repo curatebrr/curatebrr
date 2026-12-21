@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // lidarrEventKey names the latest event of one type for a folder and, when the
@@ -33,6 +35,10 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 		return err
 	}
 	defer rollbackConnection(tx, &err)
+	rt, err := s.runtime(ctx, tx)
+	if err != nil || !rt.Allows(groups.Refreshes, source.ID) || event.Date.Before(rt.Since(groups.Refreshes, source.ID)) {
+		return err
+	}
 	var generation int64
 	if err := tx.QueryRowContext(ctx, "SELECT arr_generation FROM connections WHERE id = ?", source.ID).Scan(&generation); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -73,7 +79,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 			if err := writeArrEvent(ctx, tx, source.ID, event.Key, event); err != nil {
 				return err
 			}
-			if err := s.queueFolder(ctx, tx, source.ID, folder); err != nil {
+			if err := s.queueFolder(ctx, tx, source.ID, folder, event.Date); err != nil {
 				return err
 			}
 			continue
@@ -95,7 +101,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 			event.Date.UTC().Format(time.RFC3339Nano), string(event.Payload), source.ID, event.Key); err != nil {
 			return err
 		}
-		if err := s.queueFolder(ctx, tx, source.ID, folder); err != nil {
+		if err := s.queueFolder(ctx, tx, source.ID, folder, event.Date); err != nil {
 			return err
 		}
 	}
@@ -136,4 +142,45 @@ func migrateLidarrAlbumEvents(ctx context.Context, tx *sql.Tx) error {
 		}
 	}
 	return nil
+}
+
+// LidarrActivity identifies the current source of an album folder, including
+// old holds created before per-connection feature settings existed.
+type LidarrActivity struct {
+	ConnectionID, Kind, Album, Artist string
+	At                                time.Time
+}
+
+// LidarrActivities reads only the current installation's folder events.
+func (s *Store) LidarrActivities(ctx context.Context, folder string) ([]LidarrActivity, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.arr_generation,e.event_key,e.event_type,e.occurred_at,e.payload
+ FROM connections c CROSS JOIN arr_events e
+ WHERE c.kind='lidarr' AND e.connection_id=c.id AND e.title_key=?`, folder)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []LidarrActivity
+	for rows.Next() {
+		var e LidarrActivity
+		var generation int64
+		var key, date, payload string
+		if err := rows.Scan(&e.ConnectionID, &generation, &key, &e.Kind, &date, &payload); err != nil {
+			return nil, err
+		}
+		var imp lidarrImport
+		if err := json.Unmarshal([]byte(payload), &imp); err != nil {
+			return nil, err
+		}
+		e.Album, e.Artist = imp.Album.MBId, imp.Artist.MBId
+		if lidarrEventKey(generation, e.Kind, folder, e.Album) != key {
+			continue
+		}
+		e.At, err = time.Parse(time.RFC3339Nano, date)
+		if err != nil {
+			return nil, err
+		}
+		events = append(events, e)
+	}
+	return events, rows.Err()
 }
