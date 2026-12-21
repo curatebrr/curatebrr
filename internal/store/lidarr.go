@@ -79,7 +79,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 			if err := writeArrEvent(ctx, tx, source.ID, event.Key, event); err != nil {
 				return err
 			}
-			if err := s.queueFolder(ctx, tx, source.ID, folder, event.Date); err != nil {
+			if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Date); err != nil {
 				return err
 			}
 			continue
@@ -101,7 +101,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 			event.Date.UTC().Format(time.RFC3339Nano), string(event.Payload), source.ID, event.Key); err != nil {
 			return err
 		}
-		if err := s.queueFolder(ctx, tx, source.ID, folder, event.Date); err != nil {
+		if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Date); err != nil {
 			return err
 		}
 	}

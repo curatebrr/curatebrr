@@ -10,5 +10,16 @@ CREATE TABLE use_pauses (
 );
 
 ALTER TABLE refresh_pending ADD COLUMN occurred_at TEXT;
-ALTER TABLE refresh_targets ADD COLUMN paused_files TEXT;
+ALTER TABLE refresh_pending ADD COLUMN retained_servers TEXT NOT NULL DEFAULT '[]';
+
+CREATE TABLE paused_targets (
+    server_id VARCHAR(64) NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    connection_id VARCHAR(64) NOT NULL REFERENCES connections(id) ON DELETE CASCADE,
+    folder TEXT NOT NULL,
+    title_id BIGINT NOT NULL,
+    files TEXT NOT NULL,
+    revision TEXT NOT NULL,
+    sent BOOLEAN NOT NULL,
+    PRIMARY KEY(server_id, connection_id, folder, title_id)
+);
 ALTER TABLE arr_progress ADD COLUMN inventory_due BOOLEAN NOT NULL DEFAULT FALSE;

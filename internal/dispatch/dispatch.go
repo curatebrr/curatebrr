@@ -376,9 +376,9 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if !eligible {
 		return serverResult{}
 	}
-	if connection.FileRefreshServer() {
-		// Read delivery receipts after any overlapping attempt has finished.
-		unlock, err := s.lockDelivery(ctx, connection.ID+":"+group.folder)
+	if connection.FileRefreshServer() || rt.Chosen {
+		// Read file and pre-pause receipts after any overlapping attempt.
+		unlock, err := s.lockDelivery(ctx, "delivery:"+connection.ID+":"+group.folder)
 		if err != nil {
 			return serverResult{storageErr: err}
 		}
@@ -558,8 +558,8 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if !eligible {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
-	if c.FileRefreshServer() {
-		unlock, err := s.lockDelivery(ctx, c.ID+":"+h.Folder)
+	if c.FileRefreshServer() || rt.Chosen && !h.Retry {
+		unlock, err := s.lockDelivery(ctx, "delivery:"+c.ID+":"+h.Folder)
 		if err != nil {
 			return nil, err
 		}

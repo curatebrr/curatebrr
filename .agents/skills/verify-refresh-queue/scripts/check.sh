@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Model-check the refresh queue (model/RefreshQueue.tla) with TLC.
 #
-#   scripts/check.sh                    every config: Safety, TwoServers, Liveness
+#   scripts/check.sh                    every config, including both pause checks
 #   scripts/check.sh Safety             one config, model/Safety.cfg
-#   scripts/check.sh --model DIR NAME   check DIR/RefreshQueue.tla with DIR/NAME.cfg
+#   scripts/check.sh --model DIR NAME   check a copied model with DIR/NAME.cfg
 #
 # TLC is tla2tools 1.7.4, checked against its SHA-256 and cached outside the
 # repository. Java is a local java 11+ or, without one, a pinned Docker image.
@@ -28,10 +28,11 @@ if ! echo "$jar_sha  $cache/$jar_name" | sha256sum -c --status 2>/dev/null; then
   mv "$cache/$jar_name.tmp" "$cache/$jar_name"
 fi
 
-# tlc DIR CFG prints TLC's output for DIR/RefreshQueue.tla under DIR/CFG.
+# tlc DIR CFG prints TLC's output for the model under DIR/CFG.
 tlc() {
-  local dir=$1 cfg=$2
-  local opts=(-XX:+UseParallelGC tlc2.TLC -workers auto -cleanup -config "$cfg" RefreshQueue.tla)
+  local dir=$1 cfg=$2 module=RefreshQueue
+  if [[ $cfg == Destinations.cfg ]]; then module=Destinations; fi
+  local opts=(-XX:+UseParallelGC tlc2.TLC -workers auto -cleanup -config "$cfg" "$module.tla")
   if command -v java >/dev/null && java -version 2>&1 | grep -qE 'version "(1[1-9]|[2-9][0-9])'; then
     local states
     states=$(mktemp -d)
@@ -64,7 +65,7 @@ fi
 
 status=0
 names=("$@")
-[ ${#names[@]} -eq 0 ] && names=(Pause Safety TwoServers Liveness)
+[ ${#names[@]} -eq 0 ] && names=(Destinations Pause Safety TwoServers Liveness)
 for name in "${names[@]}"; do
   check "$model" "$name" || status=1
 done

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
@@ -174,11 +175,16 @@ func (s *Store) savePauses(ctx context.Context, tx *sql.Tx) error {
 				continue
 			}
 			if g == groups.Refreshes {
-				if _, err := tx.ExecContext(ctx, `UPDATE refresh_targets SET paused_files=(
- SELECT a.files FROM arr_titles a WHERE a.connection_id=refresh_targets.connection_id AND a.arr_id=refresh_targets.title_id)
- WHERE paused_files IS NULL AND (connection_id=? OR ?)
- AND (EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder=refresh_targets.folder)
- OR EXISTS (SELECT 1 FROM refresh_held h WHERE h.folder=refresh_targets.folder AND (h.server_id=? OR refresh_targets.connection_id=?)))`, id, (Connection{Kind: c.Kind}).MediaServer(), id, id); err != nil {
+				if _, err := tx.ExecContext(ctx, `INSERT INTO paused_targets(server_id, connection_id, folder, title_id, files, revision, sent)
+ SELECT c.id, t.connection_id, t.folder, t.title_id, a.files, t.revision, EXISTS (
+ SELECT 1 FROM refresh_confirmations f WHERE f.server_id=c.id AND f.connection_id=t.connection_id
+ AND f.folder=t.folder AND f.title_id=t.title_id AND f.target_revision=t.revision AND f.server_revision=c.revision)
+ FROM refresh_targets t JOIN arr_titles a ON a.connection_id=t.connection_id AND a.arr_id=t.title_id
+ CROSS JOIN connections c
+ WHERE c.kind IN ('silo','plex','jellyfin','emby') AND (t.connection_id=? OR c.id=?)
+ AND (EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder=t.folder AND p.connection_id=t.connection_id)
+ OR EXISTS (SELECT 1 FROM refresh_held h WHERE h.folder=t.folder AND h.server_id=c.id))
+ ON CONFLICT DO NOTHING`, id, id); err != nil {
 					return err
 				}
 			}
@@ -261,7 +267,7 @@ func (r Runtime) Owed(server string, row PendingRefresh) bool {
 	if at.IsZero() {
 		at = row.ActivityAt
 	}
-	return r.outsidePauses(groups.Refreshes, server, at, row.ActivityAt)
+	return slices.Contains(row.retained, server) || r.outsidePauses(groups.Refreshes, server, at, row.ActivityAt)
 }
 
 // RefreshServer applies the Refreshes mapping choice to a copy of the server.

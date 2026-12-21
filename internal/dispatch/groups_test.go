@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -238,4 +240,144 @@ func TestPausedSourceDoesNotBlockAnotherArrInSameFolder(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	require.Equal(t, f.source.ID, pending[0].ConnectionID)
+}
+
+func (f *passFixture) pauseFirstServer(t *testing.T, confirmation bool) func(bool) {
+	t.Helper()
+	ctx := t.Context()
+	b, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Silo B", URL: "http://silob.invalid", ProfileID: "admin",
+		Libraries: []store.Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "silo-b")
+	require.NoError(t, err)
+	return func(paused bool) {
+		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		require.NoError(t, err)
+		for id, c := range snap.Connections {
+			if c.Kind == "silo" {
+				snap.Settings.Connections[id] = groups.Uses{Refreshes: true, Paused: paused && id != b.ID}
+			}
+		}
+		snap.Settings.Groups[groups.Refreshes].Options[groups.Confirmation] = confirmation
+		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+	}
+}
+
+func TestRequeueWhileOneDestinationPaused(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		current, dispatchPaused, late, prior bool
+	}{
+		{"restart with both imports pending", true, false, false, true},
+		{"restart with earlier import held", true, true, false, true},
+		{"replaced before resume", false, true, false, true},
+		{"replaced before pending dispatch", false, false, false, true},
+		{"late history after resume", true, false, true, true},
+		{"only activity during pause", true, false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPassFixture(t)
+			save := f.pauseFirstServer(t, false)
+			save(false)
+			if tc.prior {
+				f.importTitle(t)
+			}
+			f.now = f.now.Add(30 * time.Second)
+			save(true)
+			f.now = f.now.Add(30 * time.Second)
+			imported := f.now
+			if tc.late {
+				f.now = f.now.Add(time.Minute)
+				save(false)
+			}
+
+			title := f.title()
+			title.Files = append(title.Files, store.ArrFile{Path: "/Movies/Test {tmdb-7}/extra.mkv", Size: 50})
+			require.NoError(t, f.db.SaveArrPoll(ctx, f.source, f.now, []store.ArrEvent{{HistoryID: 2, TitleID: 7, TitleKey: title.Key,
+				Type: "downloadFolderImported", Date: imported, Payload: json.RawMessage(`{"data":{"importedPath":"/Movies/Test {tmdb-7}/extra.mkv"}}`)}}, []store.ArrTitle{title}, false))
+			sends := map[string]int{}
+			var mu sync.Mutex
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				body, status := "", 202
+				if r.Method == http.MethodGet {
+					status = 200
+					body = `{"id":7,"title":"Test","tmdbId":7,"path":"/Movies/Test {tmdb-7}","hasFile":true,"movieFile":{"path":"/Movies/Test {tmdb-7}/movie.mkv","size":123}}`
+					if !tc.current {
+						body = strings.Replace(body, "123", "456", 1)
+					}
+				} else {
+					mu.Lock()
+					sends[r.URL.Host]++
+					mu.Unlock()
+				}
+				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})
+			run := func() {
+				service := dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport, dispatch.WithClock(func() time.Time { return f.now }))
+				require.NoError(t, service.Dispatch(ctx, f.now.Add(time.Hour)))
+			}
+			if tc.dispatchPaused {
+				run()
+				require.Equal(t, map[string]int{"silob.invalid": 1}, sends)
+			}
+			require.NoError(t, f.db.Close())
+			var err error
+			f.db, err = store.Open(ctx, f.dbPath, store.WithClock(func() time.Time { return f.now }))
+			require.NoError(t, err)
+			f.now = f.now.Add(5 * time.Minute)
+			if !tc.late {
+				save(false)
+			}
+			run()
+			run()
+			pending, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			require.Empty(t, held)
+			expected := map[string]int{"silob.invalid": 1}
+			if tc.prior && tc.current {
+				expected["silo.invalid"] = 1
+			}
+			require.Equal(t, expected, sends)
+		})
+	}
+}
+
+func TestPauseAndRequeueDuringAcceptedDispatch(t *testing.T) {
+	ctx := t.Context()
+	f := newPassFixture(t)
+	save := f.pauseFirstServer(t, true)
+	save(false)
+	f.importTitle(t)
+	f.now = f.now.Add(time.Minute)
+	var sent atomic.Int32
+	started, finish := make(chan struct{}), make(chan struct{})
+	transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Method == "GET" {
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"id":7,"title":"Test","tmdbId":7,"path":"/Movies/Test {tmdb-7}","hasFile":true,"movieFile":{"path":"/Movies/Test {tmdb-7}/movie.mkv","size":123}}`))}, nil
+		}
+		if r.URL.Host == "silo.invalid" && sent.Add(1) == 1 {
+			close(started)
+			<-finish
+		}
+		return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+	})
+	service := dispatch.New(f.db, 0, zerolog.Nop(), transport)
+	done := make(chan error, 1)
+	go func() { done <- service.Dispatch(ctx, f.now.Add(time.Hour)) }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("no refresh: %v", err)
+	}
+	save(true)
+	title := f.title()
+	require.NoError(t, f.db.SaveArrPoll(ctx, f.source, f.now, []store.ArrEvent{{HistoryID: 2, TitleID: 7, TitleKey: title.Key, Type: "downloadFolderImported", Date: f.now, Payload: json.RawMessage(`{"data":{"importedPath":"/Movies/Test {tmdb-7}/extra.mkv"}}`)}}, []store.ArrTitle{title}, false))
+	close(finish)
+	require.NoError(t, <-done)
+	f.now = f.now.Add(time.Minute)
+	save(false)
+	require.NoError(t, service.Dispatch(ctx, f.now.Add(time.Hour)))
+	require.Equal(t, int32(1), sent.Load())
 }

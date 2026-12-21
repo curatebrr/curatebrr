@@ -84,3 +84,44 @@ func TestDestinationGapExcludesLateHistory(t *testing.T) {
 		require.True(t, rt.Owed("plex", row))
 	}
 }
+
+func TestPausedDestinationKeepsOnlyEarlierFileChanges(t *testing.T) {
+	ctx := t.Context()
+	at := time.Now().UTC()
+	db, err := Open(ctx, filepath.Join(t.TempDir(), "test.db"), WithClock(func() time.Time { return at }))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	source, err := db.CreateConnection(ctx, Connection{Kind: "sonarr", Name: "TV", URL: "http://arr.test"}, "key")
+	require.NoError(t, err)
+	servers := make([]Connection, 0, 2)
+	for _, kind := range []string{"jellyfin", "emby"} {
+		server, err := db.CreateConnection(ctx, Connection{Kind: kind, Name: kind, URL: "http://" + kind + ".test", Libraries: []Library{{ID: "1", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"1"}}, "key")
+		require.NoError(t, err)
+		servers = append(servers, server)
+	}
+	save := func(paused bool) {
+		snap, err := db.GroupSettings(ctx, groups.Providers{})
+		require.NoError(t, err)
+		snap.Settings.Connections[servers[0].ID] = groups.Uses{Refreshes: true, Paused: paused}
+		require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
+		at = at.Add(time.Minute)
+	}
+	title := ArrTitle{ID: 1, Key: "/TV/Test", Name: "Test", Path: "/TV/Test"}
+	for i, file := range []string{"/TV/Test/a.mkv", "/TV/Test/b.mkv"} {
+		save(i == 1)
+		title.Files = append(title.Files, ArrFile{Path: file, Size: 123})
+		require.NoError(t, db.SaveArrPoll(ctx, source, at, []ArrEvent{{HistoryID: int64(i + 1), TitleID: 1, TitleKey: title.Key, Type: "downloadFolderImported", Date: at, Payload: []byte(`{"data":{"importedPath":"` + file + `"}}`)}}, []ArrTitle{title}, false))
+		at = at.Add(time.Minute)
+	}
+	save(false)
+	rows, err := db.PendingRefreshes(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	for i, server := range servers {
+		targets, err := db.RefreshTargets(ctx, server, title.Key, rows)
+		require.NoError(t, err)
+		require.Len(t, targets, 1)
+		require.Len(t, targets[0].Changes, i+1, server.Kind)
+		require.Equal(t, "/TV/Test/a.mkv", targets[0].Changes[0].Path)
+	}
+}

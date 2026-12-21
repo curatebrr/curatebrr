@@ -47,9 +47,10 @@ const (
 // Terminal states remain readable, but never enter passes again. New activity
 // replaces the observation only after its own targeted refresh is dispatched.
 type RefreshConfirmation struct {
-	PausedFiles []ArrFile    `json:"-"`
-	Recheck     bool         `json:"-"`
-	Changes     []FileChange `json:",omitempty"`
+	CoveredBeforePause bool         `json:"-"`
+	PausedFiles        []ArrFile    `json:"-"`
+	Recheck            bool         `json:"-"`
+	Changes            []FileChange `json:",omitempty"`
 	// CredentialRevision is captured for pass execution, never stored as evidence.
 	CredentialRevision string `json:"-"`
 	Origin             string // Empty for dispatched refreshes; compare for catalog observations.
@@ -195,10 +196,11 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		return nil, ErrRefreshChanged
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
-	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, t.paused_files
+	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE)
 	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
 	 JOIN connections c ON c.id = t.connection_id
-	 WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, folder)
+     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id
+     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, folder)
 	if err != nil {
 		return nil, err
 	}
@@ -207,7 +209,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		r := RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, Folder: folder, State: ConfirmationPending}
 		var paused sql.NullString
 		var absent, files string
-		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused); err != nil {
+		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		if paused.Valid {
@@ -320,6 +322,13 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 		return err
 	}
 	for _, r := range records {
+		// An import for another server may already own the shared target.
+		// Credit this answer only to the snapshot it actually covered.
+		if _, err := tx.ExecContext(ctx, `UPDATE paused_targets SET sent=TRUE
+        WHERE server_id=? AND connection_id=? AND folder=? AND title_id=? AND revision=?`,
+			server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision); err != nil {
+			return err
+		}
 		var current string
 		err := tx.QueryRowContext(ctx, "SELECT revision FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?", r.ConnectionID, r.Folder, r.TitleID).Scan(&current)
 		if errors.Is(err, sql.ErrNoRows) {

@@ -19,7 +19,7 @@ type FileChange struct {
 	Sent     bool
 }
 
-func queueFiles(ctx context.Context, tx *sql.Tx, source Connection, event ArrEvent, folder string, files []string) error {
+func queueFiles(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent, folder string, files []string) error {
 	if event.Type == "MovieDelete" || event.Type == "SeriesDelete" {
 		var data string
 		err := tx.QueryRowContext(ctx, "SELECT files FROM arr_titles WHERE connection_id=? AND arr_id=?", source.ID, event.TitleID).Scan(&data)
@@ -39,18 +39,35 @@ func queueFiles(ctx context.Context, tx *sql.Tx, source Connection, event ArrEve
 			}
 		}
 	}
+	if len(files) == 0 {
+		return nil
+	}
+	var servers []string
+	err := groupRows(ctx, tx, `SELECT c.id FROM connections c WHERE c.kind IN ('jellyfin','emby')
+        AND EXISTS (SELECT 1 FROM connection_libraries l WHERE l.connection_id=c.id AND l.selected=TRUE)`, func(rows *sql.Rows) error {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		if rt.trigger(id, event.Date) {
+			servers = append(servers, id)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
 	for _, file := range files {
 		file = path.Clean(file)
 		if !path.IsAbs(file) || file == folder || !withinFolder(file, folder) {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_files WHERE connection_id=? AND title_id=? AND folder=? AND path=?`, source.ID, event.TitleID, folder, file); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_files(server_id,connection_id,folder,title_id,path,revision)
-            SELECT c.id, ?, ?, ?, ?, ? FROM connections c WHERE c.kind IN ('jellyfin', 'emby')
-            AND EXISTS (SELECT 1 FROM connection_libraries l WHERE l.connection_id = c.id AND l.selected = TRUE)`, source.ID, folder, event.TitleID, file, rand.Text()); err != nil {
-			return err
+		for _, server := range servers {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_files(server_id,connection_id,folder,title_id,path,revision)
+             VALUES(?,?,?,?,?,?) ON CONFLICT(server_id,folder,connection_id,title_id,path)
+             DO UPDATE SET revision=excluded.revision,sent=FALSE`, server, source.ID, folder, event.TitleID, file, rand.Text()); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

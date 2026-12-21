@@ -34,6 +34,17 @@ Exit 0 means nothing covered changed. Exit 1 means read each listed change again
 
 ### Coverage: code to model
 
+The separate `model/Destinations.tla` checks which servers a coalesced folder still owes. It takes the underlying worker and completion fences from `RefreshQueue.tla`. It folds a successful reply and its committed receipt into one step, and projects holds and completion onto the current pending vector after workers join.
+
+| Code | Destinations action |
+| --- | --- |
+| `savePauses` saves files and target revisions per destination | `Pause`, `Resume` |
+| `queueFolder`, `retainedServers`, `queueArrEvent` | `Import`, `latest`, `retained` |
+| `Runtime.Owed`, `lockDelivery`, `recheck`, `RefreshStillDue` | `Pending`, `Due`, `Start` |
+| `RecordRefreshSent` credits the observed destination and revision | `Accept` |
+| `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh` | `Complete` |
+| Process restart drops outstanding HTTP calls and keeps committed evidence | `Restart` |
+
 Each model action is one indivisible step in the code: one SQLite transaction, one read, or one step under `Service.mu`. The one exception is `HeldRecordSent`, which joins `RecordRetrySent` and `CompleteHeldRefresh`; both require the captured connection and claimed revision. An edit between the two transactions can retain already-accepted work; joining them cannot hide a lost refresh.
 
 | Code | Model action in `$Q/model/RefreshQueue.tla` |
@@ -109,14 +120,14 @@ The foreign keys `ON DELETE CASCADE` from `connections` (migrations 0007 and 000
 ## Run
 
 ```sh
-bash $Q/scripts/check.sh              # Pause, Safety, TwoServers, Liveness
+bash $Q/scripts/check.sh              # Destinations, Pause, Safety, TwoServers, Liveness
 bash $Q/scripts/check.sh Safety       # one config
 python3 -I $Q/scripts/mutants.py      # each property still fails on a known break
 ```
 
 `check.sh` fetches tla2tools 1.7.4 into `~/.cache/curatebrr-formal` and checks its SHA-256. It uses a local Java 11 or later, or else the pinned `eclipse-temurin:17-jre-jammy` image through Docker. It prints one block per config and exits 0 only if every config reports `Model checking completed. No error has been found.` On failure it keeps the full TLC output and prints its path.
 
-Run `mutants.py` after any change to the model. The three pause mutants send pending work, send held work or discard an obligation during a pause. The first two must violate `NoPausedSend` and the last must violate `NoLostRefresh`. `complete-ignores-connection-fence` removes the combined stale-activity and connection-fence guard on pending completion. `held-complete-ignores-connection-fence` removes the captured connection guard on held completion and must lose held work after an old-credential rejection. The pending mutant's counterexample rotates a captured credential, receives a rejection that covers no activity, and consumes the pending rows. `internal/store/health.go`, which owns `currentConnection`, is in the drift fingerprint. Each mutant applies one code break to a copy of the model and must be caught; a mutant that is not caught means the model lost the ability to fail. A mutant whose text is gone from the model must be rewritten to break the same thing in the new model. `retry-merge-overwrites-ordinary` restores the old unconditional retry flag. Its counterexample reads confirmations, holds new arr activity during folder dispatch, completes the pending rows, merges the retry, invalidates it, and deletes the mixed hold without sending. A pure retry has no arr obligation, so dropping only that retry is intended.
+Run `mutants.py` after any change to the model. The destination mutants drop earlier work on requeue, send a superseded file or ignore an accepted receipt. The first must violate `NoLostRefresh` and the others must violate `OnlyOwed`. The three pause mutants send pending work, send held work or discard an obligation during a pause. The first two must violate `NoPausedSend` and the last must violate `NoLostRefresh`. `complete-ignores-connection-fence` removes the combined stale-activity and connection-fence guard on pending completion. `held-complete-ignores-connection-fence` removes the captured connection guard on held completion and must lose held work after an old-credential rejection. The pending mutant's counterexample rotates a captured credential, receives a rejection that covers no activity, and consumes the pending rows. `internal/store/health.go`, which owns `currentConnection`, is in the drift fingerprint. Each mutant applies one code break to a copy of the model and must be caught; a mutant that is not caught means the model lost the ability to fail. A mutant whose text is gone from the model must be rewritten to break the same thing in the new model. `retry-merge-overwrites-ordinary` restores the old unconditional retry flag. Its counterexample reads confirmations, holds new arr activity during folder dispatch, completes the pending rows, merges the retry, invalidates it, and deletes the mixed hold without sending. A pure retry has no arr obligation, so dropping only that retry is intended.
 
 Run the model checks on a development machine or in CI.
 
@@ -142,8 +153,9 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 ## What is verified
 
-- **Model:** one containing folder; every server's selected libraries cover it. Each server starts with one pending confirmation for an earlier, already-sent title. Modelled arr activity belongs to other titles, so it leaves that earlier target revision unchanged. A bounded connection edit or target removal makes the earlier confirmation inactive. Retry work does not increment arr activity or create an owed arr refresh.
-- **Pause:** one source, one server, two events, two workers, one outage, one transient failure, one restart and one pause followed by a fair resume. An outstanding reply can finish during a pause. A pending worker stopped before sending retains work in a hold. A stopped held worker leaves its claim durable. This checks both safety and eventual delivery without symmetry reduction. TLC explored 198,795 distinct states. The other configurations leave the group running throughout.
+- **Destinations** checks one source, one folder, two destinations, three imports, one restart and one pause on the first server while the other stays active. Gap history can arrive after resume. The earlier file may remain current or be replaced before sending. `OnlyOwed` excludes a repeat after a receipt and a send for a replaced target. `NoLostRefresh` and `EventuallyDelivered` check retention and delivery. TLC explored 3,052 distinct states.
+- **RefreshQueue** checks one containing folder; every server's selected libraries cover it. Each server starts with one pending confirmation for an earlier, already-sent title. Modelled arr activity belongs to other titles, so it leaves that earlier target revision unchanged. A bounded connection edit or target removal makes the earlier confirmation inactive. Retry work does not increment arr activity or create an owed arr refresh.
+- **Pause:** one source, one server, two events, two workers, one outage, one transient failure, one restart and one pause followed by a fair resume. An outstanding reply can finish during a pause. A pending worker stopped before sending retains work in a hold. A stopped held worker leaves its claim durable. This checks both safety and eventual delivery without symmetry reduction. TLC explored 198,795 distinct states. Safety, TwoServers and Liveness leave the group running throughout.
 - **Safety:** two arr sources, one media server, three arr events, two concurrent folder dispatches, one transient failure, one gate flip, one restart, one confirmation snapshot, one evidence invalidation or credential edit. Jellyfin and Emby credential edits invalidate evidence. Other media server credential edits preserve evidence while rejecting an in-flight pass and both pending and held consumption by an old-credential result.
 - **TwoServers:** Silo and Plex fanned out from the same dispatch, with two arr events and the same dispatch, failure, gate and restart bounds. Retry passes and invalidations are disabled in this config. The same fan-out bounds apply after the credential split.
 - **Liveness:** `EventuallyDelivered` with two arr events, one server, the Safety bounds otherwise, and weak fairness on every step the program takes by itself. Arr activity, gate flips, restarts, transient failures, retry invalidations and the send-now button get no fairness. No symmetry, because TLC's symmetry reduction is unsound for temporal properties. TLC explored 15,628,816 distinct states.
@@ -155,9 +167,9 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 ## Not verified
 
-- Eligibility, per-connection intervals and whether an Arr still owes a target. The model starts with eligible activity for one folder and keeps its obligations valid. It treats a pause as affecting that entire queue. Before the model starts, the scheduler selects the active sources. `matchesPending` checks those sources in the target or hold transaction while leaving an unrelated paused source untouched. Go tests cover shared folders, late events, overlapping uses, stale targets, shared polling and connection selection. The Pause configuration excludes retry creation and credential edits, which have separate coverage below.
+- The exact interval calculation, mapping and file matching. Destinations treats eligibility and replacement as inputs. RefreshQueue starts with eligible activity for one folder and keeps its obligations valid. It treats a pause as affecting that entire queue. Before the model starts, the scheduler selects the active sources. `matchesPending` checks those sources in the target or hold transaction while leaving an unrelated paused source untouched. Go tests cover shared folders, late events, overlapping uses, stale targets, shared polling and connection selection. The Pause configuration excludes retry creation and credential edits, which have separate coverage below.
 
-- Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
+- Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches and chosen ordinary deliveries per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
 
 - Retry HTTP details (`retryRefresh`, fallback folders, and retry receipt timestamps), compare-only holds (`SaveLibraryCompare`), manual refresh (`RefreshNow`, `ResetMismatch`), and `RestoreManualMismatch`. The shared retry flag rule is modelled; the compare-only flag and its send eligibility are not.
 - Individual stale-send and quiet-period guards are not negative controls: the `ClaimHeldRefresh` revision and pending-row fences, the stale activity result that keeps `CompleteRefresh` from running on its own, and the observed-activity checks (`FirstCheck`, `SecondCheck`, `HoldIfObserved`). The atomic `CompleteRefresh` connection fence is a negative control through `complete-ignores-connection-fence`, which drops pending work after an old-credential rejection. That mutant removes both stale activity and connection fencing together; it does not isolate the stale-activity guard. The atomic `CompleteHeldRefresh` connection fence has its own `held-complete-ignores-connection-fence` negative control. In particular, the model reads the retry flag from the revision-matched row instead of retaining a separate flag snapshot in the held worker. That abstraction is valid with the revision fence present; it cannot establish what happens if that fence is removed.
@@ -172,11 +184,11 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 ## Sync
 
-The model includes pauses before a send and while replies are outstanding. A settings save never consumes a pending or held obligation.
+The models include pauses before a send, during an outstanding call and across a second import to the same folder. A settings save never consumes a pending or held obligation.
 
 Sync commit: `root`
 
-Sync fingerprint: 5e25bd02fe2a3aee41eb73f17a96171f83dbc2c3e15f40d382d1a79c7c2b277c
+Sync fingerprint: 88f9533cca5d3e55fcc7e480381447b88dad7739e36533df2245aeca01ea2c78
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 

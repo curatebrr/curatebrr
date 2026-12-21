@@ -376,7 +376,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_pending WHERE connection_id = ? AND folder = ? AND compare_only = FALSE`, r.ConnectionID, r.Folder).Scan(&ordinary); err != nil {
 				return err
 			}
-			if err := s.queueFolder(ctx, tx, r.ConnectionID, r.Folder, at); err != nil {
+			if err := s.queueFolder(ctx, tx, rt, r.ConnectionID, r.Folder, at); err != nil {
 				return err
 			}
 			if ordinary == 0 {

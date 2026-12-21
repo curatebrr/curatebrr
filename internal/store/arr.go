@@ -248,7 +248,7 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 		if backfill {
 			event.Backfill = true
 		}
-		if err := s.insertArrEvent(ctx, tx, source, event, !unavailable[event.TitleID] && rt.trigger(id, event.Date)); err != nil {
+		if err := s.insertArrEvent(ctx, tx, rt, source, event, !unavailable[event.TitleID] && rt.trigger(id, event.Date)); err != nil {
 			return err
 		}
 	}
@@ -287,7 +287,7 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 	return nil
 }
 
-func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, source Connection, event ArrEvent, queue bool) error {
+func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent, queue bool) error {
 	id := source.ID
 	if event.HistoryID != 0 {
 		var count int
@@ -307,7 +307,7 @@ func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, source Connectio
 		return err
 	}
 	if queue {
-		return s.queueArrEvent(ctx, tx, source, event)
+		return s.queueArrEvent(ctx, tx, rt, source, event)
 	}
 	return nil
 }
@@ -345,7 +345,7 @@ func (s *Store) SaveArrWebhook(ctx context.Context, source Connection, event Arr
 	if !rt.Allows(groups.Refreshes, id) && !rt.Allows(groups.Requests, id) {
 		return nil
 	}
-	if err := s.insertArrEvent(ctx, tx, source, event, rt.trigger(id, event.Date)); err != nil {
+	if err := s.insertArrEvent(ctx, tx, rt, source, event, rt.trigger(id, event.Date)); err != nil {
 		return err
 	}
 	if err := saveArrTitle(ctx, tx, id, title); err != nil {

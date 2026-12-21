@@ -348,6 +348,7 @@ func (s *Store) resetReplacedArr(ctx context.Context, tx *sql.Tx, c Connection) 
 		"DELETE FROM arr_titles WHERE connection_id = ?",
 		"DELETE FROM arr_history_ids WHERE connection_id = ?",
 		"DELETE FROM refresh_pending WHERE connection_id = ?",
+		"DELETE FROM paused_targets WHERE connection_id = ?",
 		"DELETE FROM refresh_targets WHERE connection_id = ?",
 		"DELETE FROM refresh_files WHERE connection_id = ?",
 		"DELETE FROM refresh_confirmations WHERE connection_id = ?",
