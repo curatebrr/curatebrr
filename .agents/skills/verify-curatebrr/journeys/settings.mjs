@@ -24,3 +24,10 @@ export async function saveGroups(page, dialog) {
   await dialog.waitFor({ state: "hidden" })
   return result.json()
 }
+
+export async function chooseSignInOnly(page) {
+  await page.getByRole("heading", { name: "What should curatebrr do?" }).waitFor()
+  await selectGroups(page, 0)
+  await page.getByRole("button", { name: "Continue", exact: true }).click()
+  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor()
+}

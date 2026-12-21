@@ -1,5 +1,14 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+import { check, editGroups, saveGroups, selectGroups } from "./settings.mjs"
+
 export default async function ({ page, capture, navigate, api, upstream, assert }) {
-  await navigate("Connections")
+  await page.setViewportSize({ width: 1440, height: 900 })
+  await selectGroups(page, 2)
+  await page.getByRole("button", { name: "Continue" }).click()
+  const groups = await editGroups(page)
+  await check(groups, "Path mapping for Playback").check()
+  await saveGroups(page, groups)
   const button = name => page.getByRole("button", { name, exact: true })
   const field = name => page.getByLabel(name, { exact: true })
   const from = field("Path mapping from")
@@ -10,7 +19,7 @@ export default async function ({ page, capture, navigate, api, upstream, assert 
     assert.equal(await to.inputValue(), target)
   }
   const bothSizes = async (label, expected, locator) => {
-    for (const width of [390, 1440]) {
+    for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
       if (locator) await to.evaluate(input => input.scrollIntoView({ block: "center" }))
       await capture(`${label}-${width}`, expected, locator)
@@ -56,7 +65,9 @@ export default async function ({ page, capture, navigate, api, upstream, assert 
   await button("Cancel").click()
   await navigate("Media servers")
   const card = page.locator(".servercard").filter({ hasText: "Portable" })
-  await card.getByText("Not configured", { exact: true }).waitFor()
+  await card.getByText("Portable", { exact: true }).waitFor()
+  assert.equal(await card.getByText("Storage anchor").count(), 0)
+  assert.equal(await card.getByText("Held refreshes").count(), 0)
   await card.getByText("Healthy", { exact: true }).waitFor()
   assert.equal(await card.getByText("Anchor path").count(), 0)
   await bothSizes("disabled", "Healthy server with no storage check")

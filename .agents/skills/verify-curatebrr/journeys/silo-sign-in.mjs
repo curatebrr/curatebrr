@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { chooseSignInOnly } from "./settings.mjs"
 import { execFileSync } from "node:child_process"
 import { randomBytes } from "node:crypto"
 
@@ -24,6 +25,7 @@ const project = process.env.SILO_COMPOSE_PROJECT ?? "curatebrr-silo-e2e"
 const DAY = 86_400_000
 
 export default async function ({ page, context, appURL, api, capture, assert, until }) {
+  await chooseSignInOnly(page)
   const password = randomBytes(18).toString("base64url")
   const pin = "4071"
   const requester = { username: "alex", password: randomBytes(18).toString("base64url") }
@@ -128,7 +130,7 @@ export default async function ({ page, context, appURL, api, capture, assert, un
   const sessionsBefore = (await silo("GET", "/api/v2/auth/sessions", { token: owner })).json
 
   // The owner connects Silo on its private address; sign-in waits for Silo's Public URL.
-  const saved = await api("POST", "/api/connections", { kind: "silo", name: "Home Silo", url: native, credential: key, selectedLibraries: [] })
+  const saved = await api("POST", "/api/connections", { kind: "silo", name: "Home Silo", url: native, credential: key, selectedLibraries: [], uses: {} })
   assert.equal(saved.status, 201, saved.text)
   await page.goto(`${appURL}/connections`)
   await button("Sign-in settings for Home Silo").click()
@@ -206,20 +208,20 @@ export default async function ({ page, context, appURL, api, capture, assert, un
   // Kid signs in as the requester, for 30 days, without the owner's role.
   popup = await startSignIn()
   await approve(popup, "Kid")
-  await page.getByRole("heading", { name: "Discover", exact: true }).waitFor({ timeout: 20_000 })
+  await page.getByRole("heading", { name: "Requests are paused", exact: true }).waitFor({ timeout: 20_000 })
   await signedOutOfSilo("requester sign-in")
   assert(popup.isClosed() || (await popup.waitForEvent("close").then(() => true)), "the Silo window closes")
   assert.equal((await api("GET", "/auth/status")).json.requester.username, requester.username)
   assert.equal((await api("GET", "/api/auth/me")).status, 403)
   const days = await sessionDays()
   assert(days > 29.9 && days <= 30, `signed in for ${days} days`)
-  await both("requester-signed-in", "Kid signed in as the requester and landed on Discover")
+  await both("requester-signed-in", "Kid signed in as the requester and landed on the private pause screen")
 
   // The owner signs in with the PIN profile; taking the PIN away stops that at the next sign-in.
   await signOut()
   popup = await startSignIn()
   await approve(popup, "soren", { profilePIN: pin })
-  await page.getByRole("heading", { name: "Home", exact: true }).waitFor({ timeout: 20_000 })
+  await page.getByRole("heading", { name: "Connections", exact: true }).waitFor({ timeout: 20_000 })
   await signedOutOfSilo("owner sign-in")
   assert.equal((await api("GET", "/api/auth/me")).status, 200)
   assert((await sessionDays()) > 29.9)

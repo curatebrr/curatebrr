@@ -97,12 +97,11 @@ function ServerCard({ server }: { server: MediaServer }) {
                 <Badge tone={capability(server.capabilities.folderRefresh)}>
                   Folder refresh{server.capabilities.folderRefresh === null && " · Unproven"}
                 </Badge>
-                {f.confirmation ||
-                  (f.comparison && (
-                    <Badge tone={capability(server.capabilities.filePathSize)}>
-                      Check file path and size{server.capabilities.filePathSize === null && " · Unproven"}
-                    </Badge>
-                  ))}
+                {(f.confirmation || f.comparison) && (
+                  <Badge tone={capability(server.capabilities.filePathSize)}>
+                    Check file path and size{server.capabilities.filePathSize === null && " · Unproven"}
+                  </Badge>
+                )}
               </div>
               <p className="small muted">
                 <span className="label">Last observed:</span> {displayTime(server.capabilities.observedAt)}

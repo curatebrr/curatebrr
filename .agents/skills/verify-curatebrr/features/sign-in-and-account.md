@@ -22,7 +22,7 @@ The owner creates the first local account on first run, signs in with username a
 
 - Any URL before an owner exists redirects to `/setup`.
 - Any URL without a session redirects to `/sign-in?returnTo=...`.
-- First-run setup, and an owner sign-in without a valid `returnTo`, land on Home at `/`. A valid `returnTo` navigates to that target.
+- Creating the owner opens the group chooser. Owner sign-in returns to a permitted bookmark or the [selected landing page](groups.md). With all groups disabled the owner opens Connections and the requester sees Requests are paused. Account stays available to both.
 - `Sign out` in the sidebar footer, the phone drawer footer and on `Account`; sidebar `Account`, or phone `More` then drawer `Account` for the key and `Linked accounts`.
 - Sidebar `Users`, or phone `More` then drawer `Users`.
 
@@ -32,9 +32,9 @@ Preconditions:
 
 - Setup: `node $V start --empty`. Linked accounts: `node $V start --plex-tv`, then `fixture watching` and `fixture people`. Everything else: seeded instance.
 
-- **Owner boundary.** Run the owner upgrade check in SKILL.md. The route walk exercises the production router with an existing session and key whose user lost the owner role, including a direct link to the current owner's saved request. Expect 403 throughout, 401 when anonymous and 404 outside the mount. The same walk verifies the six separate household operations and denies all owner routes to a signed-in requester. Run `go test -race ./internal/api ./internal/requests ./internal/auth ./internal/store -run "Household|Requester"` for two users, direct API calls, an upgrade from manual decisions, changed grants, playback privacy and destination selection.
+- **Owner boundary.** Run the owner upgrade check in SKILL.md. The route walk exercises the production router with an existing session and key whose user lost the owner role, including a direct link to the current owner's saved request. Expect 403 throughout, 401 when anonymous and 404 outside the mount. The same walk verifies the separate household operations, including screen permissions and denies all owner routes to a signed-in requester. Run `go test -race ./internal/api ./internal/requests ./internal/auth ./internal/store -run "Household|Requester"` for two users, direct API calls, an upgrade from manual decisions, changed grants, playback privacy and destination selection.
 - **Runtime path.** Follow Runtime subpaths in SKILL.md. The copied Radarr URL must retain the prefix when switching to loopback. A request from another origin must fail with 403.
-- **Setup.** `node $V drive <journey>` on an `--empty` instance completes heading `Create owner account` with `Username`, `Password`, `Confirm password` and button `Create owner account`, and captures `setup`. The journey then runs signed in.
+- **Setup.** `node $V drive <journey>` on an `--empty` instance completes heading `Create owner account` with `Username`, `Password`, `Confirm password` and button `Create owner account`, and captures `setup`. The journey then runs signed in on the chooser. For profile-only setup, clear all three groups and click Continue.
 - **Wrong password.** Click `Sign out`, fill `Username` and a wrong `Password`, click `Sign in`; an `alert` appears and `api("GET", "/api/auth/me")` is 401.
 - **API key.** On `/account` click `Generate API key`; `API key set.` appears, the page HTML does not contain the key from the `POST /api/auth/api-key` response, and `X-API-Key: <key>` on `/api/auth/me` answers 200. `Rotate API key` opens dialog `Rotate API key?`; confirm, and the old key answers 401.
 - **Linked accounts.** `node $V drive account-linking`. Approving on plex.tv or Silo is a `route` (see SKILL.md's stub notes); clear it after, or the next attempt is approved at once.

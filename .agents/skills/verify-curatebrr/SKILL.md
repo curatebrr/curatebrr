@@ -53,7 +53,7 @@ Isolation: one instance per checkout. A second `start` refuses while one runs. S
 
 ## Saved feature choices
 
-Use [Runtime gates](features/runtime.md) to check saved combinations and an in-flight pause across restart on a fresh seeded instance. The fixture uses only the disposable database.
+Use [Runtime gates](features/runtime.md) for saved combinations and in-flight pause across restart. Use [Group settings](features/groups.md) for the chooser, mixed uses, independent recording, source settings and cross-tab changes.
 
 ## Feature settings upgrade
 
@@ -112,7 +112,7 @@ node $V drive mismatches-refresh          # a file in journeys/
 node $V drive path/to/my-journey.mjs      # your own file, any path
 ```
 
-`drive` launches headless Chromium (dark, 390x844), opens the instance, signs in through the real form (or completes first-run setup on an `--empty` instance), waits for the Home heading, then calls the journey.
+`drive` launches headless Chromium (dark, 390x844), opens the instance, signs in through the real form (or completes first-run setup on an `--empty` instance), waits for the chooser or the enabled landing page, then calls the journey.
 
 - `navigate("Mismatches")` uses the sidebar or, below 651px, a matching bottom tab for Home, Discover, Requests, Play stats and Activity, otherwise `More` then the drawer link. Names: Home, Activity, Mismatches, Media servers, Connections, Discover, Search, Requests, Playing, Play stats, Users, Account.
 - `capture(label, expected, locator?, mask?)` writes a numbered PNG (full page, or the locator) and records the viewport; horizontal overflow becomes a `WARN`. Pass locators in `mask` to black out secrets such as the API key textbox.

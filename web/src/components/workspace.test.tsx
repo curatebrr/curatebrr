@@ -437,6 +437,7 @@ test("held work can be sent only for a healthy server", async () => {
   await router.load()
   const buttons = await screen.findAllByRole("button", { name: "Send held refreshes now" })
   expect(buttons).toHaveLength(3)
+  expect(screen.getAllByText(/Check file path and size/)).toHaveLength(4)
   expect(buttons[1]).toHaveProperty("disabled", true)
   expect(buttons[2]).toHaveProperty("disabled", true)
   expect(screen.getByText(/^1 held folder is not ready to send yet\./)).toBeTruthy()

@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { chooseSignInOnly } from "./settings.mjs"
 import { randomUUID } from "node:crypto"
 import { createServer } from "node:http"
 import { once } from "node:events"
 
 // Run on a fresh --empty instance. All upstream requests stay on loopback.
 export default async function ({ page, appURL, api, capture, assert }) {
+  await chooseSignInOnly(page)
   const observer = "a".repeat(32)
   const ServerId = "b".repeat(32)
   const Id = "c".repeat(32)
@@ -61,7 +63,7 @@ export default async function ({ page, appURL, api, capture, assert }) {
   const provider = async (kind, name, label) => {
     const url = "http://127.0.0.1:" + server.address().port + "/" + kind
     const credential = (kind === "emby" ? observer + ":" : "") + randomUUID()
-    const saved = await api("POST", "/api/connections", { kind, name, url, credential, selectedLibraries: [] })
+    const saved = await api("POST", "/api/connections", { kind, name, url, credential, selectedLibraries: [], uses: {} })
     assert.equal(saved.status, 201)
     await page.goto(appURL + "/connections")
     await button("Sign-in settings for " + name).click()
