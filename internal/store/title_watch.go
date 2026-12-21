@@ -128,6 +128,7 @@ func (s *Store) TitleWatch(ctx context.Context, title WatchTitle) (_ TitleWatch,
 	if err != nil {
 		return TitleWatch{}, err
 	}
+	q.filter += " AND " + eligiblePlay
 	var identity any = title.ID
 	if title.Kind == WatchArtist {
 		identity = title.Artist
@@ -184,7 +185,7 @@ func (s *Store) TitleWatch(ctx context.Context, title WatchTitle) (_ TitleWatch,
 	}
 
 	servers, err := tx.QueryContext(ctx, `WITH `+plays+`,
- per_server AS (SELECT t.viewer_key,t.server_kind,(SELECT c.name FROM watch_sync w JOIN connections c ON c.id=w.connection_id WHERE w.server_id=t.server_id AND c.kind=t.server_kind
+ per_server AS (SELECT t.viewer_key,t.server_kind,(SELECT c.name FROM watch_sync w JOIN connections c ON c.id=w.connection_id WHERE w.server_id=t.server_id AND c.kind=t.server_kind AND `+recordingConnection+`
  AND (c.kind NOT IN ('jellyfin','emby') OR w.credential_revision=c.credential_revision) ORDER BY c.name LIMIT 1) AS name,MAX(t.ended_at) AS ended_at
  FROM title_plays t GROUP BY t.viewer_key,t.server_kind,t.server_id)
  SELECT viewer_key,server_kind,name FROM per_server GROUP BY viewer_key,server_kind,name ORDER BY MAX(ended_at) DESC,server_kind,name`, identity)

@@ -5,6 +5,8 @@ package store
 import (
 	"context"
 	"errors"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // PlexStream is a persisted progress sample and the nullable play it will become.
@@ -76,7 +78,8 @@ func (s *Store) SavePlexPoll(ctx context.Context, c Connection, serverID, expect
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err := watchConnection(ctx, tx, c); err != nil {
+	rt, err := s.recording(ctx, tx, c)
+	if err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO watch_sync(connection_id,server_id,server_revision,credential_revision,last_status,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(connection_id) DO UPDATE SET server_id=excluded.server_id,server_revision=excluded.server_revision,credential_revision=excluded.credential_revision`, c.ID, serverID, c.Revision, c.CredentialRevision, "Recording", s.now().UTC().Format(WatchTimeFormat))
@@ -90,11 +93,14 @@ func (s *Store) SavePlexPoll(ctx context.Context, c Connection, serverID, expect
 	if owner != expectedOwner || (owner != c.ID && len(streams) > 0) {
 		return ErrConnectionChanged
 	}
-	groups := make(map[string][]ViewerPlay)
+	byServer := make(map[string][]ViewerPlay)
 	for _, play := range plays {
-		groups[play.Play.ServerID] = append(groups[play.Play.ServerID], play)
+		if !recordedPlay(rt, c.ID, play.Play) {
+			return ErrConnectionChanged
+		}
+		byServer[play.Play.ServerID] = append(byServer[play.Play.ServerID], play)
 	}
-	for id, group := range groups {
+	for id, group := range byServer {
 		if err := saveWatchPlays(ctx, tx, c, id, group); err != nil {
 			return err
 		}
@@ -103,7 +109,7 @@ func (s *Store) SavePlexPoll(ctx context.Context, c Connection, serverID, expect
 		return err
 	}
 	for _, r := range streams {
-		if r.ConnectionID != c.ID || r.Play.ServerID != serverID {
+		if r.ConnectionID != c.ID || r.Play.ServerID != serverID || rt.Chosen && r.Play.StartedAt < rt.Since(groups.Playback, c.ID).UTC().Format(WatchTimeFormat) {
 			return ErrConnectionChanged
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plex_streams(connection_id,server_id,session_id,session_key,rating_key,viewer_native_id,viewer_name,media_type,tmdb_id,tvdb_id,season_number,episode_number,musicbrainz_id,plex_guid,native_item_id,title,series_title,player,platform,client_ip,stream_location,play_method,duration_seconds,start_position_seconds,started_at,last_seen_at,last_state,last_position,watched_seconds,paused_seconds,missed_polls,first_missing_at,player_id,library_id,library_name,position_lag_seconds,position_stalled,uncounted_start_seconds,position_interrupted,reclaimable_pause_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.ConnectionID, r.Play.ServerID, r.SessionID, r.SessionKey, r.RatingKey, r.Viewer.NativeID, r.Viewer.Name, r.Play.MediaType, r.Play.TMDBID, r.Play.TVDBID, r.Play.SeasonNumber, r.Play.EpisodeNumber, r.Play.MusicBrainzID, r.Play.PlexGUID, r.Play.NativeItemID, r.Play.Title, r.Play.SeriesTitle, r.Play.Player, r.Play.Platform, r.Play.ClientIP, r.Play.StreamLocation, r.Play.PlayMethod, r.Play.DurationSeconds, r.Play.StartPositionSeconds, r.Play.StartedAt, r.LastSeenAt, r.LastState, r.LastPosition, r.Play.WatchedSeconds, r.Play.PausedSeconds, r.MissedPolls, r.FirstMissingAt, r.PlayerID, r.Play.LibraryID, r.Play.LibraryName, r.PositionLag, r.PositionStalled, r.UncountedStart, r.PositionInterrupted, r.ReclaimablePause); err != nil {
@@ -113,7 +119,7 @@ func (s *Store) SavePlexPoll(ctx context.Context, c Connection, serverID, expect
 	return tx.Commit()
 }
 
-const plexRecorderOwnerQuery = `SELECT MIN(id) FROM (SELECT c.id AS id FROM connections c JOIN watch_sync w ON w.connection_id=c.id WHERE c.kind='plex' AND w.server_id=? AND w.server_revision=c.revision AND w.credential_revision=c.credential_revision UNION ALL SELECT ?)`
+const plexRecorderOwnerQuery = `SELECT MIN(id) FROM (SELECT c.id AS id FROM connections c JOIN watch_sync w ON w.connection_id=c.id WHERE c.kind='plex' AND ` + recordingConnection + ` AND w.server_id=? AND w.server_revision=c.revision AND w.credential_revision=c.credential_revision UNION ALL SELECT ?)`
 
 // PlexRecorderOwner includes this connection's observed identity without committing a poll.
 func (s *Store) PlexRecorderOwner(ctx context.Context, c Connection, serverID string) (string, error) {

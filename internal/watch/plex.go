@@ -9,6 +9,7 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -215,9 +216,16 @@ func plexSample(c store.Connection, serverID string, item plex.WatchItem, identi
 	return store.PlexStream{ConnectionID: c.ID, SessionID: item.Session.ID, SessionKey: item.SessionKey, PlayerID: item.Player.MachineIdentifier, RatingKey: item.RatingKey, Viewer: store.Viewer{NativeID: item.User.ID.String(), Name: item.User.Title}, Play: p, LastState: item.Player.State, LastPosition: seconds(item.ViewOffset)}
 }
 
-func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential string) (err error) {
-	defer func() { s.plexPollFinished(c.ID, err) }()
-	client, err := plex.New(c, credential, 15*time.Second, s.log, s.transport)
+func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential string, rt store.Runtime) (err error) {
+	var live []Stream
+	var locked string
+	defer func() {
+		s.plexPollFinished(c.ID, err, rt.Revisions[groups.Playback], live)
+		if locked != "" {
+			s.unlock(locked)
+		}
+	}()
+	client, err := plex.New(c, credential, 15*time.Second, s.log, s.playbackTransport(rt, c.ID))
 	if err != nil {
 		return err
 	}
@@ -228,7 +236,28 @@ func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential s
 	if err := s.lock(ctx, "plex-server:"+serverID); err != nil {
 		return err
 	}
-	defer s.unlock("plex-server:" + serverID)
+	locked = "plex-server:" + serverID
+	if !rt.Option(groups.Playback, groups.Recording) {
+		if !s.livePlexOwner(rt, c.ID, serverID) {
+			return nil
+		}
+		poll, err := client.Sessions(ctx)
+		if err != nil {
+			return err
+		}
+		live = make([]Stream, 0, len(poll.Items))
+		for _, item := range poll.Items {
+			sample := plexSample(c, serverID, item, plexIdentity(item, plex.WatchItem{}))
+			if sample.LastState == "stopped" {
+				continue
+			}
+			sample.LastSeenAt = s.now().UTC().Format(store.WatchTimeFormat)
+			stream := plexStream(c, sample)
+			stream.StartedAt = nil
+			live = append(live, stream)
+		}
+		return nil
+	}
 	owner, err := s.db.PlexRecorderOwner(ctx, c, serverID)
 	if err != nil {
 		return err
@@ -319,6 +348,10 @@ func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential s
 			intervalFailed = intervalFailed || lastFailureAt.After(lastSeen)
 		}
 		next, finished := advanceStream(before, &sample, now, s.plexInterval, intervalFailed)
+		if !found && next != nil && next.LastPosition != nil && now.Sub(rt.Since(groups.Playback, c.ID)) <= s.plexInterval+time.Second {
+			next.Play.StartPositionSeconds = next.LastPosition
+			next.Play.WatchedSeconds = new(0.0)
+		}
 		accept(next, finished, prior.RatingKey)
 		delete(old, item.SessionKey)
 	}

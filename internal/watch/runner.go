@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // Wake coalesces a connection nudge; an empty ID requests every media server connection.
@@ -88,7 +90,7 @@ func (s *Service) Run(ctx context.Context, ticks <-chan time.Time, plexTick <-ch
 			if !ok {
 				return
 			}
-			s.pollAll(ctx, startWithLibraries, "silo")
+			s.pollAll(ctx, startWithLibraries, "history")
 			s.pollAll(ctx, startLibraries, "plex")
 		case _, ok := <-plexTick:
 			if !ok {
@@ -136,12 +138,21 @@ func (s *Service) pollAll(ctx context.Context, start func(string), kind string) 
 		s.log.Error().Err(err).Msg("Watch connections unavailable")
 		return
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		s.log.Error().Err(err).Msg("Watch settings unavailable")
+		return
+	}
 	for _, c := range connections {
+		if !pollingAllowed(rt, c) || kind == "plex" && !rt.Option(groups.Playback, groups.Recording) {
+			continue
+		}
 		if ctx.Err() != nil {
 			return
 		}
 		live := c.Kind == "plex" || c.Kind == "jellyfin" || c.Kind == "emby"
-		if (live || c.Kind == "silo" || c.Kind == "tautulli") && (kind == "" || c.Kind == kind || kind == "sessions" && live) {
+		history := c.Kind == "silo" || rt.Chosen && c.Kind == "tautulli"
+		if kind == "" || c.Kind == kind || kind == "sessions" && live || kind == "history" && history {
 			start(c.ID)
 		}
 	}

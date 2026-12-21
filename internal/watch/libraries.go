@@ -42,6 +42,14 @@ func (s *Service) LibraryCounts(ctx context.Context, id string) (LibraryCounts, 
 	if c.Kind != "plex" && c.Kind != "silo" {
 		return LibraryCounts{}, store.ErrConnectionNotFound
 	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		return LibraryCounts{}, err
+	}
+	if !rt.Active(id) {
+		return LibraryCounts{}, store.ErrConnectionNotFound
+	}
+	transport := store.Guard(s.db, s.transport, func(current store.Runtime) bool { return current.Active(id) })
 	cacheKey := libraryCacheKey{id, c.CredentialRevision}
 	now := s.now()
 	s.cacheMu.Lock()
@@ -53,7 +61,7 @@ func (s *Service) LibraryCounts(ctx context.Context, id string) (LibraryCounts, 
 	}
 	var total func(context.Context, string, string) (*int64, error)
 	if c.Kind == "plex" {
-		client, err := plex.New(c, key, 15*time.Second, s.log, s.transport)
+		client, err := plex.New(c, key, 15*time.Second, s.log, transport)
 		if err != nil {
 			return LibraryCounts{}, err
 		}
@@ -63,7 +71,7 @@ func (s *Service) LibraryCounts(ctx context.Context, id string) (LibraryCounts, 
 		}
 		total = client.LibraryTotal
 	} else {
-		client, err := silo.New(c, key, 15*time.Second, s.log, s.transport)
+		client, err := silo.New(c, key, 15*time.Second, s.log, transport)
 		if err != nil {
 			return LibraryCounts{}, err
 		}

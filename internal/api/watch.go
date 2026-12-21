@@ -4,10 +4,12 @@ package api
 
 import (
 	"encoding/json/v2"
+	"errors"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -19,7 +21,8 @@ func WithTautulli(db *store.Store, wake func(string)) Option {
 			w.Header().Set("Content-Type", "application/json")
 			w.Header().Set("Cache-Control", "no-store")
 			c, err := db.Connection(r.Context(), chi.URLParam(r, "id"))
-			if err != nil || c.Kind != "tautulli" {
+			rt, settingsErr := db.Runtime(r.Context())
+			if err != nil || settingsErr != nil || c.Kind != "tautulli" || !rt.Allows(groups.Playback, c.ID) {
 				http.Error(w, `{"error":"Tautulli connection not found"}`, 404)
 				return
 			}
@@ -37,7 +40,12 @@ func WithTautulli(db *store.Store, wake func(string)) Option {
 				http.Error(w, `{"error":"Tautulli connection not found"}`, 404)
 				return
 			}
-			if err = db.StartTautulli(r.Context(), c); err != nil {
+			err = db.StartTautulli(r.Context(), c)
+			if errors.Is(err, store.ErrPaused) {
+				http.Error(w, `{"error":"Tautulli connection not found"}`, 404)
+				return
+			}
+			if err != nil {
 				http.Error(w, `{"error":"Import could not start"}`, 500)
 				return
 			}

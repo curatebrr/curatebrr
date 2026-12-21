@@ -102,7 +102,7 @@ func (s *Store) BeginWatchSync(ctx context.Context, c Connection, serverID strin
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err := watchConnection(ctx, tx, c); err != nil {
+	if _, err := s.recording(ctx, tx, c); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO watch_sync(connection_id,server_id,last_status,updated_at) VALUES(?,?,?,?)
@@ -121,7 +121,7 @@ func (s *Store) SaveWatchStatus(ctx context.Context, c Connection, status string
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err := watchConnection(ctx, tx, c); err != nil {
+	if _, err := s.recording(ctx, tx, c); err != nil {
 		return err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO watch_sync(connection_id,last_status,last_error,updated_at) VALUES(?,?,?,?)
@@ -140,8 +140,12 @@ func (s *Store) SaveWatchPage(ctx context.Context, c Connection, serverID string
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	if err := watchConnection(ctx, tx, c); err != nil {
+	rt, err := s.recording(ctx, tx, c)
+	if err != nil {
 		return err
+	}
+	if rt.Chosen {
+		plays = slices.DeleteFunc(slices.Clone(plays), func(entry ViewerPlay) bool { return !recordedPlay(rt, c.ID, entry.Play) })
 	}
 	if err := saveWatchPlays(ctx, tx, c, serverID, plays); err != nil {
 		return err
@@ -277,7 +281,6 @@ type PlayFilter struct {
 type searchMatch struct {
 	id      int64
 	endedAt string
-	watched *float64
 	short   bool
 }
 
@@ -293,7 +296,7 @@ const shortTerms = `p.media_type IN ('movie','episode','other') AND p.watched_se
 const shortPlay = `COALESCE(` + shortTerms + `, FALSE)`
 
 func (f PlayFilter) where(includeShort bool) (string, []any) {
-	var clauses []string
+	clauses := []string{eligiblePlay}
 	var args []any
 	add := func(clause string, values ...any) {
 		clauses = append(clauses, clause)
@@ -338,9 +341,6 @@ func (f PlayFilter) where(includeShort bool) (string, []any) {
 	if !f.ShowShort && !includeShort {
 		add(`NOT ` + shortPlay)
 	}
-	if len(clauses) == 0 {
-		return "", nil
-	}
 	return ` WHERE ` + strings.Join(clauses, " AND "), args
 }
 
@@ -369,19 +369,15 @@ const playViewerJoin = ` JOIN watch_viewers v ON v.id=p.viewer_id
 
 // Plays reads retained plays with current viewer names, without contacting media servers.
 func (s *Store) Plays(ctx context.Context, limit int, before *PlayBefore) ([]Play, error) {
-	return s.FilteredPlays(ctx, PlayFilter{ShowShort: true}, limit, before)
+	return s.readPlays(ctx, " WHERE TRUE", nil, limit, before)
 }
 
 // FilteredPlays reads matching plays newest first. A cursor stays stable while newer plays arrive.
-func (s *Store) FilteredPlays(ctx context.Context, filter PlayFilter, limit int, before *PlayBefore) (_ []Play, err error) {
+func (s *Store) FilteredPlays(ctx context.Context, filter PlayFilter, limit int, before *PlayBefore) ([]Play, error) {
 	if filter.PersonID != 0 && filter.matches == nil {
 		return s.personPlays(ctx, filter, limit, before)
 	}
 	where, args := filter.where(false)
-	if before != nil {
-		where += map[bool]string{true: " AND", false: " WHERE"}[where != ""] + ` (p.ended_at<? OR (p.ended_at=? AND p.id<?))`
-		args = append(args, before.EndedAt, before.EndedAt, before.ID)
-	}
 	if filter.matches != nil {
 		var page []int64
 		for _, m := range filter.shown() {
@@ -393,6 +389,15 @@ func (s *Store) FilteredPlays(ctx context.Context, filter PlayFilter, limit int,
 			}
 		}
 		where, args = idsIn(page)
+		where += " AND " + eligiblePlay
+	}
+	return s.readPlays(ctx, where, args, limit, before)
+}
+
+func (s *Store) readPlays(ctx context.Context, where string, args []any, limit int, before *PlayBefore) (_ []Play, err error) {
+	if before != nil {
+		where += ` AND (p.ended_at<? OR (p.ended_at=? AND p.id<?))`
+		args = append(args, before.EndedAt, before.EndedAt, before.ID)
 	}
 	args = append(args, limit)
 	rows, err := s.db.QueryContext(ctx, `SELECT `+playColumns+` FROM watch_plays p`+playViewerJoin+where+` ORDER BY p.ended_at DESC,p.id DESC LIMIT ?`, args...) //nolint:gosec // where joins constant fragments; every value is a bound argument.
@@ -584,10 +589,8 @@ func (s *Store) ResolveSearch(ctx context.Context, filter *PlayFilter) (err erro
 	plain.Search, plain.ShowShort = "", true
 	where, args := plain.where(true)
 	in, idArgs := idsIn(ids)
-	if where != "" {
-		in += " AND " + strings.TrimPrefix(where, " WHERE ")
-	}
-	matched, err := s.db.QueryContext(ctx, `SELECT p.id, p.ended_at, p.watched_seconds, `+shortPlay+` FROM watch_plays p`+in, append(idArgs, args...)...) //nolint:gosec // in joins constant fragments; every value is a bound argument.
+	in += " AND " + strings.TrimPrefix(where, " WHERE ")
+	matched, err := s.db.QueryContext(ctx, `SELECT p.id, p.ended_at, `+shortPlay+` FROM watch_plays p`+in, append(idArgs, args...)...) //nolint:gosec // in joins constant fragments; every value is a bound argument.
 	if err != nil {
 		return err
 	}
@@ -595,7 +598,7 @@ func (s *Store) ResolveSearch(ctx context.Context, filter *PlayFilter) (err erro
 	matches := []searchMatch{}
 	for matched.Next() {
 		var m searchMatch
-		if err := matched.Scan(&m.id, &m.endedAt, &m.watched, &m.short); err != nil {
+		if err := matched.Scan(&m.id, &m.endedAt, &m.short); err != nil {
 			return err
 		}
 		matches = append(matches, m)
@@ -627,39 +630,29 @@ func (f PlayFilter) shown() []searchMatch {
 // PlayCount counts matching plays and, separately, the short video plays the filter hides or shows.
 // Both counts read one snapshot, so a play committed meanwhile cannot make the total negative.
 func (s *Store) PlayCount(ctx context.Context, filter PlayFilter) (total, short int, err error) {
-	if filter.matches != nil {
-		total = len(filter.matches)
-		for _, m := range filter.matches {
-			if m.short {
-				short++
-			}
-		}
-	} else {
-		total, short, err = s.playCount(ctx, filter)
-	}
-	if !filter.ShowShort {
-		total -= short
-	}
-	return total, short, err
-}
-
-func (s *Store) playCount(ctx context.Context, filter PlayFilter) (total, short int, err error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return 0, 0, err
 	}
 	defer func() { err = errors.Join(err, tx.Rollback()) }()
 	where, args := filter.where(true)
+	if filter.matches != nil {
+		ids := make([]int64, len(filter.matches))
+		for i, match := range filter.matches {
+			ids[i] = match.id
+		}
+		where, args = idsIn(ids)
+		where += " AND " + eligiblePlay
+	}
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watch_plays p`+where, args...).Scan(&total); err != nil { //nolint:gosec // where joins constant fragments; every value is a bound argument.
 		return 0, 0, err
 	}
-	if where == "" {
-		where = ` WHERE ` + shortTerms
-	} else {
-		where += ` AND ` + shortTerms
-	}
+	where += ` AND ` + shortTerms
 	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM watch_plays p`+where, args...).Scan(&short); err != nil { //nolint:gosec // where joins constant fragments; every value is a bound argument.
 		return 0, 0, err
+	}
+	if !filter.ShowShort {
+		total -= short
 	}
 	return total, short, nil
 }
@@ -691,6 +684,7 @@ func (s *Store) PlayDays(ctx context.Context, filter PlayFilter, location *time.
 			}
 		}
 		where, args = idsIn(ids)
+		where += " AND " + eligiblePlay
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT p.ended_at, p.watched_seconds FROM watch_plays p`+where+` ORDER BY p.ended_at DESC,p.id DESC`, args...) //nolint:gosec // where joins constant fragments; every value is a bound argument.
 	if err != nil {
@@ -745,7 +739,7 @@ type StreamViewer struct {
 func (s *Store) ResolveStreamViewer(ctx context.Context, key ViewerKey) (StreamViewer, error) {
 	var viewer StreamViewer
 	err := s.db.QueryRowContext(ctx, `WITH stream(server_kind,server_id,native_id) AS (VALUES(?,?,?))
- SELECT v.id, COALESCE(p.name,'') FROM stream
+ SELECT CASE WHEN `+eligibleViewer+` THEN v.id END, COALESCE(p.name,'') FROM stream
  LEFT JOIN watch_viewers v USING(server_kind,server_id,native_id)
  LEFT JOIN linked_viewers lv USING(server_kind,server_id,native_id)
  LEFT JOIN linked_accounts la ON la.id=lv.account_id
@@ -764,7 +758,7 @@ type WatchViewer struct {
 
 // WatchViewers lists stored viewers by name.
 func (s *Store) WatchViewers(ctx context.Context) (_ []WatchViewer, err error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, name, server_kind, last_seen_at, person_id FROM watch_viewers ORDER BY LOWER(name), server_kind, id`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, name, server_kind, last_seen_at, person_id FROM watch_viewers v WHERE `+eligibleViewer+` ORDER BY LOWER(name), server_kind, id`)
 	if err != nil {
 		return nil, err
 	}

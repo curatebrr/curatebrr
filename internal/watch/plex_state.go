@@ -6,6 +6,7 @@ import (
 	"context"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -23,6 +24,8 @@ type plexServerState struct {
 	CheckedAt, PolledAt              time.Time
 	Epoch                            uint64
 	Failed, Polled                   bool
+	Playback                         int64
+	Live                             []Stream
 }
 
 // WithPlexPollInterval uses the configured cadence when classifying first-seen offsets.
@@ -64,10 +67,30 @@ func (s *Service) plexIdentity(ctx context.Context, c store.Connection, client *
 	return id, afterFailure, nil
 }
 
-func (s *Service) plexPollFinished(id string, err error) {
+func (s *Service) livePlexOwner(rt store.Runtime, id, serverID string) bool {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	for other, state := range s.plexServers {
+		if state.ID == serverID && other < id && rt.Allows(groups.Playback, other) && state.Playback == rt.Revisions[groups.Playback] {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Service) plexPollFinished(id string, err error, revision int64, live []Stream) {
 	s.cacheMu.Lock()
 	defer s.cacheMu.Unlock()
 	state := s.plexServers[id]
+	if live != nil {
+		for other, duplicate := range s.plexServers {
+			if other > id && duplicate.ID == state.ID {
+				duplicate.Live = nil
+				s.plexServers[other] = duplicate
+			}
+		}
+	}
+	state.Playback, state.Live = revision, live
 	state.Failed = err != nil
 	if err != nil {
 		state.ID = ""

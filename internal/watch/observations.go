@@ -14,6 +14,7 @@ import (
 	"uuid"
 
 	"github.com/curatebrr/curatebrr/internal/emby"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/jellyfin"
 	"github.com/curatebrr/curatebrr/internal/mediasession"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -21,6 +22,7 @@ import (
 
 type observationPoll struct {
 	revision string
+	playback int64
 	at       time.Time
 	received time.Time // Receipt of the primary list, before any metadata lookup.
 	failed   bool
@@ -123,6 +125,13 @@ func (state *observationState) publish(read *observationRead, id string, next ob
 			for key, item := range read.confirmed {
 				older.supersede(key, item, read.follow.start)
 			}
+		}
+	}
+	for key, stream := range devices {
+		previous := state.live[key]
+		if stream.ID != "" && stream.StartedAt == nil && previous.ConnectionID == id && previous.nativeItemID == stream.nativeItemID && state.polls[id].playback == next.playback {
+			stream.ID = previous.ID
+			devices[key] = stream
 		}
 	}
 	state.polls[id] = next
@@ -254,7 +263,7 @@ func (state *observationState) snapshot() map[string]observationPoll {
 	return out
 }
 
-func (s *Service) readObservations(ctx context.Context, c store.Connection, credential string, read *observationRead, poll *observationPoll) (mediasession.Snapshot, error) {
+func (s *Service) readObservations(ctx context.Context, c store.Connection, credential string, read *observationRead, poll *observationPoll, rt store.Runtime) (mediasession.Snapshot, error) {
 	if len(c.SelectedLibraries) == 0 {
 		return mediasession.Snapshot{}, nil
 	}
@@ -263,13 +272,13 @@ func (s *Service) readObservations(ctx context.Context, c store.Connection, cred
 		s.observations.sampled(read, c.Kind, rows)
 	}
 	if c.Kind == "emby" {
-		client, err := emby.New(c, credential, 15*time.Second, s.transport)
+		client, err := emby.New(c, credential, 15*time.Second, s.playbackTransport(rt, c.ID))
 		if err != nil {
 			return mediasession.Snapshot{}, err
 		}
 		return client.Sessions(ctx, c.SelectedLibraries, sampled)
 	}
-	client, err := jellyfin.New(c, credential, 15*time.Second, s.transport)
+	client, err := jellyfin.New(c, credential, 15*time.Second, s.playbackTransport(rt, c.ID))
 	if err != nil {
 		return mediasession.Snapshot{}, err
 	}
@@ -356,10 +365,10 @@ func (state *observationState) earlierChange(read *observationRead, key observat
 	return nil
 }
 
-func (s *Service) pollObservations(ctx context.Context, c store.Connection, credential string) (err error) {
+func (s *Service) pollObservations(ctx context.Context, c store.Connection, credential string, rt store.Runtime) (err error) {
 	read := s.observations.begin()
-	next := observationPoll{revision: c.CredentialRevision, at: s.now()}
-	snap, readErr := s.readObservations(ctx, c, credential, read, &next)
+	next := observationPoll{playback: rt.Revisions[groups.Playback], revision: c.CredentialRevision, at: s.now()}
+	snap, readErr := s.readObservations(ctx, c, credential, read, &next, rt)
 	viewer := store.ViewerKey{ServerKind: c.Kind, ServerID: snap.Server, NativeID: snap.Profile}
 	if len(snap.Sessions) > 0 {
 		key := "sessions:" + c.Kind + ":" + snap.Server + ":" + snap.Profile
@@ -371,7 +380,7 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 	var devices map[observationDevice]Stream
 	defer func() {
 		if err != nil {
-			next = observationPoll{revision: c.CredentialRevision, at: s.now(), failed: true}
+			next = observationPoll{playback: rt.Revisions[groups.Playback], revision: c.CredentialRevision, at: s.now(), failed: true}
 		}
 		s.observations.publish(read, c.ID, next, devices)
 	}()
@@ -395,8 +404,10 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 		last := prior[old.NativeID]
 		continueObservation(p, old, last.stream, last.elapsed)
 	}
-	if err = s.db.RecordObservations(ctx, c, snap.Server, snap.Profile, samples, advance); err != nil {
-		return err
+	if rt.Option(groups.Playback, groups.Recording) {
+		if err = s.db.RecordObservations(ctx, c, snap.Server, snap.Profile, samples, advance); err != nil {
+			return err
+		}
 	}
 	devices = make(map[observationDevice]Stream, len(samples))
 	for i, sample := range samples {
@@ -404,6 +415,9 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 		if readErr == nil && !sample.Ended && sample.Play.NativeItemID != nil {
 			stream = observedStream(c, sample, rows[i].PlayState.IsPaused, next.at)
 			stream.nativeItemID = *sample.Play.NativeItemID
+			if !rt.Option(groups.Playback, groups.Recording) {
+				stream.StartedAt = nil
+			}
 		}
 		devices[observationDevice{viewer, sample.Device}] = stream
 	}

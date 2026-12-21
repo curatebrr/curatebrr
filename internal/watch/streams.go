@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -84,6 +85,7 @@ const siloStreamWait = time.Second
 // siloRead is one live read of a Silo connection. Its result fields are set before done closes.
 type siloRead struct {
 	revision string
+	playback int64
 	at       time.Time // when the read started
 	// finishedAt is when the read completed. The next read waits SiloSessionTTL from it,
 	// so a slow identity or sessions request neither brings Silo's reads closer together
@@ -105,31 +107,40 @@ type streamWatch struct {
 	last      *StreamList
 }
 
-// Streams lists what plays now. Plex streams come from the recorder's stored state,
-// Silo streams from a live session read shared by every caller for SiloSessionTTL.
+// Streams lists live samples from eligible servers, sharing Silo reads for SiloSessionTTL.
 func (s *Service) Streams(ctx context.Context) (StreamList, error) {
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		return StreamList{}, err
 	}
-	recorded, err := s.db.AllPlexStreams(ctx)
+	rt, err := s.db.Runtime(ctx)
 	if err != nil {
 		return StreamList{}, err
 	}
+	var recorded []store.PlexStream
+	if rt.Option(groups.Playback, groups.Recording) {
+		recorded, err = s.db.AllPlexStreams(ctx)
+		if err != nil {
+			return StreamList{}, err
+		}
+	}
 	observed := s.observations.snapshot()
 	now := s.now()
-	reads := s.siloReads(ctx, connections, now)
+	reads := s.siloReads(ctx, connections, now, rt)
 	wait, cancel := context.WithTimeout(ctx, s.siloWait)
 	defer cancel()
 	list := StreamList{Items: []Stream{}, Servers: []StreamServer{}}
 	complete := true
 	for _, c := range connections {
+		if !rt.Allows(groups.Playback, c.ID) {
+			continue
+		}
 		server := StreamServer{ConnectionID: c.ID, Kind: c.Kind, Name: c.Name}
 		var streams []Stream
 		switch c.Kind {
 		case "jellyfin", "emby":
 			poll, ok := observed[c.ID]
-			server.Available = ok && !poll.failed && poll.revision == c.CredentialRevision && !now.Before(poll.at) && now.Sub(poll.at) <= s.plexInterval+time.Second
+			server.Available = ok && poll.playback == rt.Revisions[groups.Playback] && !poll.failed && poll.revision == c.CredentialRevision && !now.Before(poll.at) && now.Sub(poll.at) <= s.plexInterval+time.Second
 			if !server.Available {
 				server.FailedAt = timestamp(poll.at)
 				break
@@ -139,9 +150,13 @@ func (s *Service) Streams(ctx context.Context) (StreamList, error) {
 			s.cacheMu.Lock()
 			state := s.plexServers[c.ID]
 			s.cacheMu.Unlock()
-			server.Available = state.Polled && !state.Failed && now.Sub(state.PolledAt) <= 3*s.plexInterval
+			server.Available = state.Polled && state.Playback == rt.Revisions[groups.Playback] && state.CredentialRevision == c.CredentialRevision && !state.Failed && now.Sub(state.PolledAt) <= 3*s.plexInterval
 			if !server.Available {
 				server.FailedAt = timestamp(cmp.Or(state.LastFailureAt, state.PolledAt))
+			}
+			if !rt.Option(groups.Playback, groups.Recording) {
+				streams = slices.Clone(state.Live)
+				break
 			}
 			for _, row := range recorded {
 				if row.ConnectionID == c.ID {
@@ -150,7 +165,7 @@ func (s *Service) Streams(ctx context.Context) (StreamList, error) {
 			}
 		case "silo":
 			read := reads[c.ID]
-			server.Available = finished(wait, read) && !read.failed
+			server.Available = read.playback == rt.Revisions[groups.Playback] && finished(wait, read) && !read.failed
 			if !server.Available {
 				server.FailedAt = timestamp(read.at)
 				break
@@ -183,6 +198,13 @@ func (s *Service) Streams(ctx context.Context) (StreamList, error) {
 	slices.SortFunc(list.Servers, func(a, b StreamServer) int {
 		return cmp.Or(cmp.Compare(a.Kind, b.Kind), cmp.Compare(a.Name, b.Name), cmp.Compare(a.ConnectionID, b.ConnectionID))
 	})
+	current, err := s.db.Runtime(ctx)
+	if err != nil {
+		return StreamList{}, err
+	}
+	if current.Revisions[groups.Playback] != rt.Revisions[groups.Playback] {
+		return StreamList{}, store.ErrPaused
+	}
 	s.announce(list)
 	return list, nil
 }
@@ -210,7 +232,7 @@ func (s *Service) resolveViewers(ctx context.Context, streams []Stream) error {
 
 // siloReads returns each Silo connection's current read. A new read starts only when the
 // last one finished SiloSessionTTL ago, or when the connection changed.
-func (s *Service) siloReads(ctx context.Context, connections []store.Connection, now time.Time) map[string]*siloRead {
+func (s *Service) siloReads(ctx context.Context, connections []store.Connection, now time.Time, rt store.Runtime) map[string]*siloRead {
 	s.live.mu.Lock()
 	defer s.live.mu.Unlock()
 	reads := map[string]*siloRead{}
@@ -220,14 +242,20 @@ func (s *Service) siloReads(ctx context.Context, connections []store.Connection,
 		}
 		revision := c.Revision + "\x00" + c.CredentialRevision
 		read := s.live.silo[c.ID]
+		if !rt.Allows(groups.Playback, c.ID) {
+			if read != nil && (!isClosed(read.done) || now.Sub(read.finishedAt) < SiloSessionTTL) {
+				reads[c.ID] = read
+			}
+			continue
+		}
 		if read == nil || read.revision != revision || (isClosed(read.done) && now.Sub(read.finishedAt) >= SiloSessionTTL) {
-			next := &siloRead{revision: revision, at: now, done: make(chan struct{})}
-			if read != nil && read.revision == revision {
+			next := &siloRead{playback: rt.Revisions[groups.Playback], revision: revision, at: now, done: make(chan struct{})}
+			if read != nil && read.playback == rt.Revisions[groups.Playback] && read.revision == revision {
 				next.serverID, next.identity = read.serverID, read.identity
 			}
 			read = next
 			// Every caller shares the read, so the caller that starts it must not cancel it.
-			go s.readSilo(context.WithoutCancel(ctx), c.ID, read)
+			go s.readSilo(context.WithoutCancel(ctx), c.ID, read, rt)
 		}
 		reads[c.ID] = read
 	}
@@ -236,7 +264,7 @@ func (s *Service) siloReads(ctx context.Context, connections []store.Connection,
 }
 
 // readSilo reads one Silo connection with the endpoint and credential stored together.
-func (s *Service) readSilo(ctx context.Context, id string, read *siloRead) {
+func (s *Service) readSilo(ctx context.Context, id string, read *siloRead, rt store.Runtime) {
 	defer func() {
 		read.finishedAt = s.now()
 		close(read.done)
@@ -244,7 +272,7 @@ func (s *Service) readSilo(ctx context.Context, id string, read *siloRead) {
 	c, credential, err := s.db.ConnectionWithCredential(ctx, id)
 	var client *silo.Client
 	if err == nil {
-		client, err = silo.New(c, credential, SiloSessionTTL, s.log, s.transport)
+		client, err = silo.New(c, credential, SiloSessionTTL, s.log, s.playbackTransport(rt, id))
 	}
 	if err == nil {
 		// The identity belongs to the endpoint loaded with the credential, which can be

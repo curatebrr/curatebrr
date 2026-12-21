@@ -6,6 +6,7 @@ import (
 	"encoding/json/v2"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -240,7 +241,7 @@ func TestWatchStatsReadEveryPlayFromTheGroupsIndexInOrder(t *testing.T) {
 			}
 			require.NoError(t, rows.Err())
 			require.NoError(t, rows.Close())
-			require.Len(t, plan, 1, "no temporary sort: %v", plan)
+			require.NotContains(t, strings.Join(plan, "\n"), "TEMP B-TREE", "no temporary sort: %v", plan)
 			assert.Contains(t, plan[0], "USING COVERING INDEX watch_plays_stats_groups", "%+v since %v", q, since)
 		}
 	}

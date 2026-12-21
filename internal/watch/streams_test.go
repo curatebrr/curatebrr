@@ -369,7 +369,7 @@ func TestSiloStreamsReadTheEndpointStoredWithTheCredential(t *testing.T) {
 	_, err = plex.db.UpdateConnection(t.Context(), moved, new("rotated"))
 	require.NoError(t, err)
 
-	reads := plex.svc.siloReads(t.Context(), listed, plex.at)
+	reads := plex.svc.siloReads(t.Context(), listed, plex.at, store.Runtime{})
 	<-reads[moved.ID].done
 
 	assert.Zero(t, former.Load(), "the rotated credential never goes to the former endpoint")
