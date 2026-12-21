@@ -64,7 +64,7 @@ fi
 
 status=0
 names=("$@")
-[ ${#names[@]} -eq 0 ] && names=(Safety TwoServers Liveness)
+[ ${#names[@]} -eq 0 ] && names=(Pause Safety TwoServers Liveness)
 for name in "${names[@]}"; do
   check "$model" "$name" || status=1
 done

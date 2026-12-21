@@ -13,6 +13,16 @@ CHECK = HERE / "scripts" / "check.sh"
 
 # name, config, property TLC must report, code break, model text, replacement
 MUTANTS = [
+    ("paused-folder-sent", "Pause", "NoPausedSend",
+     "refreshServer starts another request after a pause",
+     'IF phase = "paused" THEN "failhold" ELSE "await"', '"await"'),
+    ("paused-held-sent", "Pause", "NoPausedSend",
+     "refreshHeld sends a claimed delivery after a pause",
+     'IF phase = "paused" THEN "finish" ELSE "await"', '"await"'),
+    ("paused-folder-dropped", "Pause", "NoLostRefresh",
+     "paused server forgets the unsent delivery",
+     'IF phase = "paused" THEN "failhold" ELSE "await"',
+     'IF phase = "paused" THEN "done" ELSE "await"'),
     ("complete-ignores-connection-fence", "Safety", "NoLostRefresh",
      "CompleteRefresh consumes pending rows after an old-credential rejection",
      "/\\ IF \\A v \\in Servers : ~wstale[w][v]",
@@ -66,7 +76,8 @@ def main() -> int:
                              capture_output=True, text=True)
         text = run.stdout + run.stderr
         temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
-        if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal):
+        action = prop == "NoPausedSend" and "Action property NoPausedSend is violated" in text
+        if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal or action):
             print(f"MUTANT {name}: caught by {prop} ({code_break})")
             shutil.rmtree(work)
         else:
