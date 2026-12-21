@@ -2424,7 +2424,7 @@ components:
               type: object
               description: Independently selected Plex or Silo connections with selected libraries
               additionalProperties: {type: boolean}
-            videoDiscovery: {type: boolean, description: Discover with a video Arr and configured TMDB API}
+            videoDiscovery: {type: boolean, description: Discover with a video Arr and the TMDB API source enabled with a configured key}
             albumDiscovery: {type: boolean, description: Discover with a Lidarr calendar}
             albumConfirmation: {type: boolean, description: Confirmation with a Lidarr webhook and Plex}
     GroupState:

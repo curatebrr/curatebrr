@@ -37,6 +37,21 @@ func TestGroupCombinations(t *testing.T) {
 	}
 }
 
+func TestAllGroupsOffSuppressesSavedSources(t *testing.T) {
+	providers := Providers{TMDB: true, Fanart: true}
+	s := Existing(providers)
+	for g, choice := range s.Groups {
+		choice.Enabled = false
+		s.Groups[g] = choice
+	}
+	r := s.Resolve(nil, providers)
+	require.Len(t, r.Sources, 7)
+	for source, status := range r.Sources {
+		require.True(t, s.Sources[source], source)
+		require.Equal(t, Off, status, source)
+	}
+}
+
 func TestSourceIndependence(t *testing.T) {
 	s := Defaults()
 	for _, source := range []Source{TMDBAPI, TMDBImages, TVDBImages, MusicBrainz, Fanart, CoverArtArchive, RemotePosters} {
