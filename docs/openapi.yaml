@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: curatebrr
-  version: 0.0.0
+  version: 0.1.0
   description: |
     Each path is relative to the configured baseUrl. For /curatebrr/ use
     /curatebrr/health and /curatebrr/api/events. The publicURL setting
