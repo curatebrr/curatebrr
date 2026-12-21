@@ -1,0 +1,197 @@
+{
+  "source": "https://musicbrainz.org/ws/2/release/{id}?inc=recordings+release-groups+artist-credits&fmt=json",
+  "retrieved": "2026-11-29",
+  "artistId": "b10bbbfc-cf9e-42e0-be17-e2c3e1d2600d",
+  "artist": "The Beatles",
+  "releaseGroupId": "72d15666-99a7-321e-b1f3-a3f8c09dff9f",
+  "title": "Revolver",
+  "releases": [
+    {
+      "id": "c7f648e2-9c6d-32df-b5ee-ccab3e696a51",
+      "edition": "UK stereo",
+      "tracks": [
+        {
+          "disc": 1,
+          "position": 1,
+          "number": "A1",
+          "title": "Taxman",
+          "recordingId": "fc95bdb1-14ba-42fd-ab93-905d81b432b3"
+        },
+        {
+          "disc": 1,
+          "position": 2,
+          "number": "A2",
+          "title": "Eleanor Rigby",
+          "recordingId": "424c10aa-a857-4dc6-872e-2a8fb0b707f3"
+        },
+        {
+          "disc": 1,
+          "position": 3,
+          "number": "A3",
+          "title": "I’m Only Sleeping",
+          "recordingId": "4f2dee49-a3cf-4101-abbc-f98eb11422cc"
+        },
+        {
+          "disc": 1,
+          "position": 4,
+          "number": "A4",
+          "title": "Love You To",
+          "recordingId": "8d89f4a0-ce99-4336-b460-c1989210f834"
+        },
+        {
+          "disc": 1,
+          "position": 5,
+          "number": "A5",
+          "title": "Here, There and Everywhere",
+          "recordingId": "0bc0d92b-5b30-4f51-9da0-6164bbf7f448"
+        },
+        {
+          "disc": 1,
+          "position": 6,
+          "number": "A6",
+          "title": "Yellow Submarine",
+          "recordingId": "b2181aae-5cba-496c-bb0c-b4cc0109ebf8"
+        },
+        {
+          "disc": 1,
+          "position": 7,
+          "number": "A7",
+          "title": "She Said She Said",
+          "recordingId": "9e50d1db-d2f1-4ef2-bfa9-1eb7a71af489"
+        },
+        {
+          "disc": 1,
+          "position": 8,
+          "number": "B1",
+          "title": "Good Day Sunshine",
+          "recordingId": "809947a1-4836-46e1-9b59-bdd30e611e5a"
+        },
+        {
+          "disc": 1,
+          "position": 9,
+          "number": "B2",
+          "title": "And Your Bird Can Sing",
+          "recordingId": "a2f688ec-9842-4080-898f-01bac56bd495"
+        },
+        {
+          "disc": 1,
+          "position": 10,
+          "number": "B3",
+          "title": "For No One",
+          "recordingId": "c7580771-2c10-43dc-8833-1da0d46980f0"
+        },
+        {
+          "disc": 1,
+          "position": 11,
+          "number": "B4",
+          "title": "Doctor Robert",
+          "recordingId": "59e6487b-6c90-4e2a-82db-2e6a75afdb7e"
+        },
+        {
+          "disc": 1,
+          "position": 12,
+          "number": "B5",
+          "title": "I Want to Tell You",
+          "recordingId": "f80f65f4-3d60-4036-82c3-4be412bb3b6c"
+        },
+        {
+          "disc": 1,
+          "position": 13,
+          "number": "B6",
+          "title": "Got to Get You Into My Life",
+          "recordingId": "94daa927-6dbf-4a62-b6a5-77dd10e05be0"
+        },
+        {
+          "disc": 1,
+          "position": 14,
+          "number": "B7",
+          "title": "Tomorrow Never Knows",
+          "recordingId": "fe5faa4b-3f74-4bdd-b508-5d11e36df7ff"
+        }
+      ]
+    },
+    {
+      "id": "b4b04cbf-118a-3944-9545-38a0a88ff1a2",
+      "edition": "US stereo",
+      "tracks": [
+        {
+          "disc": 1,
+          "position": 1,
+          "number": "A1",
+          "title": "Taxman",
+          "recordingId": "fc95bdb1-14ba-42fd-ab93-905d81b432b3"
+        },
+        {
+          "disc": 1,
+          "position": 2,
+          "number": "A2",
+          "title": "Eleanor Rigby",
+          "recordingId": "424c10aa-a857-4dc6-872e-2a8fb0b707f3"
+        },
+        {
+          "disc": 1,
+          "position": 3,
+          "number": "A3",
+          "title": "Love You To",
+          "recordingId": "8d89f4a0-ce99-4336-b460-c1989210f834"
+        },
+        {
+          "disc": 1,
+          "position": 4,
+          "number": "A4",
+          "title": "Here, There and Everywhere",
+          "recordingId": "0bc0d92b-5b30-4f51-9da0-6164bbf7f448"
+        },
+        {
+          "disc": 1,
+          "position": 5,
+          "number": "A5",
+          "title": "Yellow Submarine",
+          "recordingId": "b2181aae-5cba-496c-bb0c-b4cc0109ebf8"
+        },
+        {
+          "disc": 1,
+          "position": 6,
+          "number": "A6",
+          "title": "She Said She Said",
+          "recordingId": "9e50d1db-d2f1-4ef2-bfa9-1eb7a71af489"
+        },
+        {
+          "disc": 1,
+          "position": 7,
+          "number": "B1",
+          "title": "Good Day Sunshine",
+          "recordingId": "809947a1-4836-46e1-9b59-bdd30e611e5a"
+        },
+        {
+          "disc": 1,
+          "position": 8,
+          "number": "B2",
+          "title": "For No One",
+          "recordingId": "c7580771-2c10-43dc-8833-1da0d46980f0"
+        },
+        {
+          "disc": 1,
+          "position": 9,
+          "number": "B3",
+          "title": "I Want to Tell You",
+          "recordingId": "f80f65f4-3d60-4036-82c3-4be412bb3b6c"
+        },
+        {
+          "disc": 1,
+          "position": 10,
+          "number": "B4",
+          "title": "Got to Get You Into My Life",
+          "recordingId": "94daa927-6dbf-4a62-b6a5-77dd10e05be0"
+        },
+        {
+          "disc": 1,
+          "position": 11,
+          "number": "B5",
+          "title": "Tomorrow Never Knows",
+          "recordingId": "fe5faa4b-3f74-4bdd-b508-5d11e36df7ff"
+        }
+      ]
+    }
+  ]
+}

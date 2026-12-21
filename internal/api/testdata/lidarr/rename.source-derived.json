@@ -1,0 +1,25 @@
+{
+  "eventType": "Rename",
+  "artist": {
+    "id": 7,
+    "name": "Artist",
+    "path": "/Music/Artist",
+    "mbId": "11111111-1111-1111-1111-111111111111"
+  },
+  "renamedTrackFiles": [
+    {
+      "id": 1,
+      "path": "/Music/Artist/Album/01.flac",
+      "size": 1234,
+      "previousPath": "/Music/Artist/Album/old-01.flac"
+    },
+    {
+      "id": 2,
+      "path": "/Music/Artist/Album/02.flac",
+      "size": 2345,
+      "previousPath": "/Music/Artist/Album/old-02.flac"
+    }
+  ],
+  "instanceName": "Lidarr",
+  "applicationUrl": ""
+}

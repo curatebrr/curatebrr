@@ -1,0 +1,27 @@
+# A disposable Silo for journeys/silo-sign-in.mjs: the build curatebrr is proven against, on
+# loopback only, with its database in memory. Start it with a fresh secret each time:
+#   export SILO_SECRET_KEY=$(openssl rand -base64 48)
+#   docker compose -f silo-sign-in.compose.yml -p curatebrr-silo-e2e up -d
+# Take it down from the same shell, so the secret is still set:
+#   docker compose -f silo-sign-in.compose.yml -p curatebrr-silo-e2e down -v
+name: curatebrr-silo-e2e
+services:
+  postgres:
+    image: pgvector/pgvector:pg18
+    environment: {POSTGRES_USER: silo, POSTGRES_PASSWORD: silo, POSTGRES_DB: silo}
+    healthcheck: {test: ["CMD-SHELL", "pg_isready -U silo"], interval: 3s, retries: 20}
+    tmpfs: [/var/lib/postgresql]
+  redis:
+    image: redis:8-alpine
+  silo:
+    # build-1353, revision aa8b53eb
+    image: ghcr.io/silo-server/silo-server@sha256:515e76895e081374d7a0419671c0e8cf19247851d77de2a7689ff663c1e0e884
+    environment:
+      MODE: integrated
+      PORT: "8080"
+      JF_PORT: "8096"
+      SECRET_KEY: ${SILO_SECRET_KEY:?set SILO_SECRET_KEY}
+      DATABASE_URL: postgres://silo:silo@postgres:5432/silo?sslmode=disable
+      REDIS_URL: redis://redis:6379
+    depends_on: {postgres: {condition: service_healthy}, redis: {condition: service_started}}
+    ports: ["127.0.0.1:18080:8080", "127.0.0.1:18096:8096"]

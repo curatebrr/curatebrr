@@ -1,0 +1,32 @@
+# Adapted from autobrr/qui, without rules for packages not yet present here.
+version: "2"
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0
+  uniq-by-line: false
+
+formatters:
+  enable: [goimports, gofmt]
+  settings:
+    goimports:
+      local-prefixes: [github.com/curatebrr/curatebrr]
+
+linters:
+  default: standard
+  enable:
+    - copyloopvar
+    - errorlint
+    - fatcontext
+    - gocritic
+    - loggercheck
+    - misspell
+    - noctx
+    - perfsprint
+    - prealloc
+    - rowserrcheck
+    - testifylint
+    - unconvert
+    - whitespace
+  exclusions:
+    presets: [comments, common-false-positives, legacy, std-error-handling]

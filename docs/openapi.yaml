@@ -1,0 +1,3604 @@
+openapi: 3.0.3
+info:
+  title: curatebrr
+  version: 0.0.0
+  description: |
+    Each path is relative to the configured baseUrl. For /curatebrr/ use
+    /curatebrr/health and /curatebrr/api/events. The publicURL setting
+    remains the browser origin without the mount path. For a nested
+    mount, set the server URL to that prefix without a trailing slash.
+
+    Owner routes include all /api operations except /api/household. Event
+    subscriptions recheck the owner before each event. X-API-Key takes
+    precedence over the session on owner routes. Only owner browser sessions
+    can manage sign-in providers or Plex and Silo links. Household routes
+    require an enabled requester's own session and reject API keys. Missing or
+    expired sessions return 401. The wrong role returns 403.
+
+    Jellyfin and Emby profile routes reject API keys. Owners and enabled
+    requesters link only their own profiles under /auth/profiles. A fresh
+    proof of the exact installation and profile can sign in the linked local
+    user. No account is created and local permissions and approvals stay in
+    effect. Sign out before starting a new profile sign-in.
+    Use same-origin requests and keep the browser session cookie. Submit
+    credentials and attempt values only in JSON bodies of at most 16 KiB.
+    Responses use Cache-Control no-store. Never log codes, passwords or
+    attempt values.
+servers:
+  - url: /
+    description: Default root installation
+  - url: /curatebrr
+    description: Example when baseUrl is /curatebrr/
+paths:
+  /api/auth/requesters:
+    get:
+      summary: List household accounts and their permissions as owner
+      security: [{apiKey: []}, {session: []}]
+      responses:
+        '200':
+          description: Accounts without credentials
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/Requester'}}
+    post:
+      summary: Create a local requester as owner
+      security: [{apiKey: []}, {session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: '#/components/schemas/RequestPermissions'}
+                - type: object
+                  required: [username, password]
+                  properties:
+                    username: {type: string}
+                    password: {type: string, minLength: 12, writeOnly: true}
+      responses:
+        '201':
+          description: Created account
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Requester'}
+        '400': {description: Invalid credentials or permissions}
+        '409': {description: Username already taken}
+        '429': {description: Password operations busy}
+  /api/auth/requesters/{id}:
+    put:
+      summary: Replace a requester's permissions as owner
+      description: Omitted switches turn off. Disabling invalidates existing sessions permanently. Automatic approval never grants permission or processes the existing queue.
+      security: [{apiKey: []}, {session: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/RequestPermissions'}
+      responses:
+        '200':
+          description: Updated account
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Requester'}
+        '404': {description: No such requester}
+  /api/requests/sources:
+    get:
+      summary: Read explicit household lookup defaults as owner
+      description: A missing entry uses the sole connection of that kind. A stale selection blocks lookup until the owner updates or clears it.
+      security: [{apiKey: []}, {session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/HouseholdSources'}
+  /api/requests/sources/{kind}:
+    put:
+      summary: Set the owner's lookup default for one kind
+      description: Send an empty connectionId and zero generation to clear the selection. Destination rules may route to a different server.
+      security: [{apiKey: []}, {session: []}]
+      parameters:
+        - {name: kind, in: path, required: true, schema: {type: string, enum: [movie, tv]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/HouseholdSource'}
+      responses:
+        '200': {$ref: '#/components/responses/HouseholdSources'}
+        '400': {description: Generation required}
+        '409': {description: Unknown or replaced connection or incorrect kind}
+  /api/requests/approvals:
+    get:
+      summary: Read the owner's open approval queue
+      security: [{apiKey: []}, {session: []}]
+      responses:
+        '200':
+          description: Pending requests and decisions still being confirmed
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: '#/components/schemas/ApprovalReview'}}
+  /api/requests/approvals/{id}/{action}:
+    post:
+      summary: Review, approve or decline one revision as owner
+      description: Review replaces all owner edits and returns the new preview. A connection override bypasses rule tags. Confirm the new revision separately. Only pending requests may be declined. After a lost reply repeat approval to reconcile on the original server. An uncertain write without evidence stays unresolved.
+      security: [{apiKey: []}, {session: []}]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: action, in: path, required: true, schema: {type: string, enum: [review, approve, decline]}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision]
+              properties:
+                revision: {type: integer, minimum: 1}
+                reason: {type: string, description: Private decision note}
+                edits:
+                  description: Required for review only
+                  allOf: [{$ref: '#/components/schemas/ApprovalEdits'}]
+      responses:
+        '200':
+          description: Updated review or decision
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApprovalReview'}
+        '400': {description: Invalid revision or edits}
+        '403': {description: Permission denied}
+        '409': {description: Changed or unconfirmed request. Refresh the queue and review again.}
+  /api/household/search:
+    get:
+      summary: Search permitted titles through the household lookup server
+      security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/HouseholdKind'}
+        - {name: term, in: query, required: true, schema: {type: string}}
+      responses:
+        '200': {$ref: '#/components/responses/HouseholdTitles'}
+        '403': {description: Requester session and permission for this kind required}
+        '503': {description: Lookup unavailable}
+  /api/household/discover:
+    get:
+      summary: Browse trending titles of a permitted kind
+      security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/HouseholdKind'}
+      responses:
+        '200': {$ref: '#/components/responses/HouseholdTitles'}
+        '403': {description: Requester session and permission for this kind required}
+        '503': {description: Discovery unavailable}
+  /api/household/title:
+    get:
+      summary: Read a permitted title and its season numbers
+      security: [{session: []}]
+      parameters:
+        - {$ref: '#/components/parameters/HouseholdKind'}
+        - {name: titleId, in: query, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        '200':
+          description: Public title information
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/HouseholdTitle'}
+        '403': {description: Requester session and permission for this kind required}
+        '503': {description: Lookup unavailable}
+  /api/household/requests:
+    get:
+      summary: Read only the current requester's permitted decisions and availability. New downloads are the available entries from this response.
+      security: [{session: []}]
+      responses:
+        '200': {$ref: '#/components/responses/HouseholdRequests'}
+        '403': {description: Requester session required}
+    post:
+      summary: Request a movie or TV series as the signed-in requester
+      description: Only owners can retry or recover work. Duplicate deliveries return the original private status. A fresh ID for the same pending, interrupted or declined request cannot start a new decision. Distinct work uses a new ID. A different destination requires owner review when the same requester has overlapping pending, interrupted or declined work. The server selects the source and destination. Automatic approval applies only to eligible new submissions. Omit TV fields for movies.
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [submissionId, kind, titleId]
+              properties:
+                submissionId: {type: string, minLength: 1}
+                kind: {type: string, enum: [movie, tv]}
+                titleId: {type: integer, format: int64, minimum: 1, description: TMDB movie or TVDB series ID}
+                allSeasons: {type: boolean, description: Include current and future regular seasons}
+                seasons: {type: array, items: {type: integer, minimum: 0}, description: Select seasons or use allSeasons. Include zero for specials.}
+      responses:
+        '200': {$ref: '#/components/responses/HouseholdRequests'}
+        '400': {description: Invalid input or reuse of an ID for different content}
+        '403': {description: Requester session and permission for this kind required}
+        '503': {description: Request unavailable}
+  /api/household/sign-out:
+    post:
+      summary: End the requester session
+      security: [{session: []}]
+      responses:
+        '204': {description: Signed out}
+        '401': {description: No active session}
+        '403': {description: Requester browser session required}
+  /api/watch/tautulli/{id}:
+    parameters:
+      - in: path
+        name: id
+        required: true
+        schema: {type: string}
+        description: Saved Tautulli connection id. Credentials are never returned.
+    get:
+      summary: Read committed Tautulli import progress
+      security: [{apiKey: []}, {session: []}]
+      responses:
+        '200':
+          description: Idle, running, done or error state. Counts cover committed pages only.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TautulliImport'}
+        '401': {description: Authentication required}
+        '404': {description: Tautulli connection not found}
+        '500': {description: Progress unavailable}
+    post:
+      summary: Start or resume a one-time Tautulli import in the background
+      description: A completed import starts a new reconciliation run. Running imports rescan on application startup. Failed imports rescan from the beginning while retaining committed observations. Fresh non-NULL row evidence corrects earlier imports; provider identity replaces known values only after a successful Plex item read or stored GUID match. The cutoff derives from stored recorder evidence, or the original import start when no recorder data exists.
+      security: [{apiKey: []}, {session: []}]
+      responses:
+        '202':
+          description: Durable request accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted]
+                properties:
+                  accepted: {type: boolean, enum: [true]}
+        '401': {description: Authentication required}
+        '404': {description: Tautulli connection not found}
+        '500': {description: Import could not start}
+  /api/music-art/{kind}/{id}:
+    get:
+      summary: Read an artist photo or album cover
+      description: >-
+        Owner-only image. Use the MusicBrainz artist, release group or track ID,
+        or unknown with identifying metadata. Follow posterUrl for playback.
+        An unknown or ambiguous match may have no image.
+      security: [{apiKey: []}, {session: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [artist, album, track]}}
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: query, name: name, schema: {type: string}, description: Artist name or album or track title}
+        - {in: query, name: artist, schema: {type: string}}
+        - {in: query, name: artistId, schema: {type: string}, description: MusicBrainz artist ID}
+        - {in: query, name: serverId, schema: {type: string}, description: Plex installation identity}
+        - {in: query, name: ratingKey, schema: {type: string}, description: Plex track key}
+        - {in: query, name: guid, schema: {type: string}, description: Plex track GUID}
+      responses:
+        '200':
+          description: Locally cached or freshly retrieved artwork
+          content:
+            image/jpeg: {schema: {type: string, format: binary}}
+            image/png: {schema: {type: string, format: binary}}
+            image/gif: {schema: {type: string, format: binary}}
+        '401': {description: Authentication required}
+        '403': {description: Owner required}
+        '404': {description: No artwork available}
+        '500': {description: Connections unavailable}
+  /api/plays:
+    get:
+      operationId: listPlays
+      summary: Read saved plays, newest first, with History filters
+      description: >-
+        Stored plays ordered by endedAt descending, then id descending. Unknown fields are JSON null.
+        For jellyfin and emby, startedAt and endedAt are first and last sightings of an observed session.
+        The play can still be active. Completion requires a directly observed position of at least 90% of
+        a known positive runtime. Time across missing or failed polls is excluded. No past plays are inferred.
+        Reading never contacts a media server. Movie, episode and other plays under 120 watched seconds
+        are short and hidden unless short=show; music is never hidden. The before cursor pins a page to
+        the plays with an earlier endedAt and id ordering. An ongoing observation may move to a newer page.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: limit, schema: {type: integer, minimum: 1, maximum: 500, default: 50}, description: Values above 500 are capped at 500.}
+        - {in: query, name: before, schema: {type: string}, description: Opaque nextCursor from a previous page.}
+        - {in: query, name: viewer, schema: {type: integer, minimum: 1}, description: Stored viewer id from /api/viewers.}
+        - {in: query, name: person, schema: {type: integer, minimum: 1}, description: "Person id from /api/people; matches the plays of every viewer joined into it, and none once it is separated. Not with viewer."}
+        - {in: query, name: server, schema: {type: string, enum: [plex, silo, jellyfin, emby]}, description: Media server kind.}
+        - {in: query, name: type, schema: {type: string, enum: [movie, episode, track, other]}}
+        - {in: query, name: from, schema: {type: string, format: date-time}, description: Plays ending or last observed at or after this time.}
+        - {in: query, name: to, schema: {type: string, format: date-time}, description: Plays ending or last observed before this time.}
+        - {in: query, name: title, schema: {type: string, pattern: "^((movie|series):[1-9][0-9]*|artist:.{1,64})$"}, description: "movie:<tmdbId>, series:<tvdbId> or artist:<MusicBrainz artist ID>. A series matches its episode plays. An artist matches track plays whose artist name equals, ignoring case, the name Lidarr gives that ID."}
+        - {in: query, name: q, schema: {type: string, maxLength: 200}, description: Case-insensitive match on the title or series title.}
+        - {in: query, name: short, schema: {type: string, enum: [show]}, description: Include short video plays.}
+        - {in: query, name: tz, schema: {type: string, default: UTC}, description: IANA time zone for the days totals.}
+      responses:
+        "200":
+          description: Plays, the next cursor (null at the end), counts on the first page, and per-day totals for the days this page covers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, nextCursor, total, shortPlays, days]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/HistoryPlay"}}
+                  nextCursor: {type: string, nullable: true}
+                  total: {type: integer, nullable: true, description: Matching plays shown by these filters. Null after the first page.}
+                  shortPlays: {type: integer, nullable: true, description: Matching short video plays, hidden or not. Null after the first page.}
+                  days: {type: array, items: {$ref: "#/components/schemas/PlayDay"}}
+        "400": {description: Invalid limit, cursor or filter}
+        "401": {description: Authentication required}
+        "404": {description: No Lidarr connection knows the artist}
+        "500": {description: Stored plays unavailable}
+        "502": {description: Lidarr did not return the artist}
+  /api/stats/watch:
+    get:
+      operationId: readWatchStats
+      summary: Read Play stats for one period
+      description: >-
+        Totals, leaderboards, one chart and the breakdown cards over stored plays that ended in the period. Reading never
+        contacts a media server and never writes. Movie, episode and other plays under 120 watched seconds
+        are left out; music always counts. The period starts at local midnight in tz, 7d, 30d, 90d or 365
+        days back including today; all reaches the first play. Chart buckets are the local day, week
+        (starting Monday) or month a play ended in. Hours of the day and weekdays are the local time a play
+        started. A field a media server did not report is its own null bucket, never 0. A group or split
+        that cannot apply is listed with off set and the response falls back to the default for the period.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: period, schema: {type: string, enum: [7d, 30d, 90d, 1y, all], default: 30d}}
+        - {in: query, name: type, schema: {type: string, enum: [movie, episode, track, other]}}
+        - {in: query, name: viewer, schema: {type: integer, minimum: 1}, description: Stored viewer id from /api/viewers.}
+        - {in: query, name: person, schema: {type: integer, minimum: 1}, description: "Person id from /api/people; matches the plays of every viewer joined into it, and none once it is separated. Not with viewer."}
+        - {in: query, name: group, schema: {type: string, enum: [day, week, month]}, description: "Defaults to day for 7d and 30d, week for 90d and month for 1y and all. Day needs 90 days or less, week 30 days to 1 year, month 90 days or more."}
+        - {in: query, name: show, schema: {type: string, enum: [plays, hours], default: plays}, description: What the chart and the most played and most active boards count.}
+        - {in: query, name: split, schema: {type: string, enum: [none, type, server, viewer], default: none}, description: "type is off with a type filter, viewer with a viewer or person filter, server with fewer than two media servers. viewer counts a person once and shows the top four viewers or people, then others."}
+        - {in: query, name: tz, schema: {type: string, default: UTC}, description: IANA time zone for the period start and every bucket.}
+      responses:
+        "200":
+          description: Play stats
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WatchStats"}
+        "400": {description: "Invalid period, filter, chart option or time zone, or both viewer and person"}
+        "401": {description: Authentication required}
+        "500": {description: Play stats unavailable}
+  /api/titles/{kind}/{id}/watch:
+    get:
+      operationId: readTitleWatch
+      summary: Read who played one title
+      description: Stored plays only; reading never contacts a media server. kind is movie (id is the TMDB id), series (id is the TVDB id) or artist (id is the MusicBrainz artist id). Track plays carry the artist only as its name, so an artist's plays are its track plays whose artist name matches the name Lidarr gives that id, folding ASCII case only (Unicode case folding waits on artist MBID matching). The name comes from Lidarr's library, then from a request's stored artist, and only for an artist neither managed nor requested from Lidarr's lookup. A recording or title on more than one album leaves the play's album unknown. A person counts once, with the plays of every viewer joined into it, and short video plays stay out, as in Watch stats and History; History shows them on request. Unknown fields are JSON null and never 0.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [movie, series, artist]}}
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Totals, one row per viewer or person and the unit disclosure
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TitleWatch"}
+        "400": {description: Invalid title id}
+        "401": {description: Authentication required}
+        "404": {description: Unknown kind, or no Lidarr connection knows the artist}
+        "500": {description: Stored plays unavailable}
+        "502": {description: Lidarr did not return the artist}
+  /api/titles/{kind}/{id}/refresh:
+    get:
+      operationId: readTitleRefresh
+      summary: Read one title's refresh and confirmation state per media server
+      description: Stored state only. One row per media server with work for the title, from held refreshes, quiet periods, targeted refreshes, confirmation passes and mismatches; Lidarr rows show Waiting, Held, Sent and album confirmation; music has no passes, retries or mismatches. A held retry of a confirmation shows as Retried, not Held. An unresolved mismatch stays on its row and in events when other folders of the title have newer held or pending work. events holds the latest five events for the title, newest first; Activity keeps the full log.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [movie, series, artist]}}
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Per-server refresh rows and the latest events
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/TitleRefresh"}
+        "400": {description: Invalid title id}
+        "401": {description: Authentication required}
+        "404": {description: Unknown kind}
+        "500": {description: Current state unavailable}
+  /api/viewers:
+    get:
+      operationId: listViewers
+      summary: Read stored viewers by name, for choosing plays by viewer
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Stored viewers
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/WatchViewer"}}
+        "401": {description: Authentication required}
+        "500": {description: Viewers unavailable}
+  /api/people:
+    get:
+      operationId: listPeople
+      summary: Read every person, by name, with their viewers
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: People
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/Person"}}
+        "401": {description: Authentication required}
+        "500": {description: People unavailable}
+    post:
+      operationId: joinViewers
+      summary: Join two or more viewers into a person
+      description: >-
+        Of the owner's joins, only this call and adding a viewer join viewers; no owner join happens on import, sync
+        or startup. A user's verified account links join the viewers they cover, including one that first
+        appears in a later import or sync. Plays are not changed.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewers]
+              additionalProperties: false
+              properties:
+                name: {type: string, maxLength: 100, description: Defaults to the first viewer's name.}
+                viewers: {type: array, minItems: 2, items: {type: integer, minimum: 1}}
+      responses:
+        "201":
+          description: The new person
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Person"}
+        "400": {description: Fewer than two distinct viewers, a name over 100 characters, or an invalid body}
+        "401": {description: Authentication required}
+        "404": {description: Viewer not found}
+        "409": {description: A viewer is joined into another person}
+        "415": {description: Body is not application/json}
+        "500": {description: People unavailable}
+  /api/people/suggestions:
+    get:
+      operationId: listPersonSuggestions
+      summary: Read viewers on different media servers whose names match
+      description: Read only. The server never applies a suggestion.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/PersonSuggestion"}}
+        "401": {description: Authentication required}
+        "500": {description: People unavailable}
+  /api/people/linked:
+    get:
+      operationId: listLinkedPeople
+      summary: Read people formed by users linking their own accounts
+      description: Includes verified Plex and Silo accounts and Jellyfin and Emby profiles. Each viewerId is null until the viewer exists.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Linked people
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/LinkedPerson"}}
+        "401": {description: Authentication required}
+        "500": {description: People unavailable}
+  /api/people/{id}:
+    delete:
+      operationId: separatePerson
+      summary: Separate a person, restoring every viewer
+      description: Deletes the person and leaves each viewer joined into none. Plays are not changed.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        "204": {description: Separated}
+        "400": {description: Invalid person}
+        "401": {description: Authentication required}
+        "404": {description: Person not found}
+        "409": {description: Linked accounts form this person; unlink them from Account instead}
+        "500": {description: People unavailable}
+  /api/people/{id}/viewers:
+    post:
+      operationId: addPersonViewer
+      summary: Join one more viewer into a person
+      description: Adding a viewer the person already holds changes nothing.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, minimum: 1}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [viewer]
+              additionalProperties: false
+              properties:
+                viewer: {type: integer, minimum: 1}
+      responses:
+        "200":
+          description: The person
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Person"}
+        "400": {description: Invalid person or body}
+        "401": {description: Authentication required}
+        "404": {description: Person or viewer not found}
+        "415": {description: Body is not application/json}
+        "409": {description: The viewer is joined into another person, or linked accounts form this person}
+        "500": {description: People unavailable}
+  /api/people/{id}/viewers/{viewer}:
+    delete:
+      operationId: removePersonViewer
+      summary: Restore one viewer from a person
+      description: A person never holds fewer than two viewers, so removing the second last separates it. Plays are not changed.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, minimum: 1}}
+        - {in: path, name: viewer, required: true, schema: {type: integer, minimum: 1}}
+      responses:
+        "204": {description: Removed}
+        "400": {description: Invalid person or viewer}
+        "401": {description: Authentication required}
+        "404": {description: Person not found, or the viewer is not in it}
+        "409": {description: Linked accounts form this person; unlink them from Account instead}
+        "500": {description: People unavailable}
+  /api/recently-added:
+    get:
+      operationId: listRecentlyAdded
+      summary: List the newest additions to selected Plex and Silo libraries
+      description: >-
+        Up to 20 titles after filtering, newest first, unknown times last.
+        Movies with the same TMDB ID and episodes with the same series TVDB ID,
+        season and episode appear once with the latest date and all reporting server kinds.
+        Each selected library contributes one bounded page per applicable media type.
+        Albums come from Plex. Silo music libraries are skipped because the native
+        catalog has no album filter. A missing poster leaves posterUrl null.
+        The server can check for an older copy outside the other server's page
+        and resolve missing series IDs using Plex show metadata.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: mediaType, schema: {type: string, enum: [movie, episode, album]}}
+      responses:
+        "200":
+          description: Additions from the libraries that answered
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, unavailable]
+                properties:
+                  items: {type: array, maxItems: 20, items: {$ref: "#/components/schemas/Addition"}}
+                  unavailable:
+                    description: Server kinds with at least one failed library read.
+                    type: array
+                    items: {type: string, enum: [plex, silo]}
+        "400": {description: Invalid media type}
+        "401": {description: Authentication required}
+        "500": {description: Recently added unavailable}
+  /api/streams:
+    get:
+      operationId: listStreams
+      summary: Read current streams on connected media servers
+      description: >-
+        Jellyfin and Emby return only current observations for the connection profile in selected,
+        permitted libraries. The owner sees the last reported position without extrapolation.
+        Plex streams come from the recorder's last poll. Silo streams come from its admin sessions,
+        read at most once per 5 seconds per connection and shared between callers. A media server
+        that does not answer contributes no streams and its count is null; the total count is null
+        unless every media server answered. Streams are ordered by start time, oldest first.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Current streams and the media servers they came from
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/StreamList"}
+        "401": {description: Authentication required}
+        "500": {description: Streams unavailable}
+  /api/discover:
+    get:
+      operationId: readDiscovery
+      summary: Read trending and upcoming titles to request
+      description: >-
+        Trending movies, trending TV and upcoming movies from TMDB, each card marked with the Radarr
+        or Sonarr connections that already have it (managedBy) or could request it (targets), and
+        upcoming albums from each Lidarr connection's calendar. Reads the arr libraries on each call
+        to mark cards and never refreshes or scans anything. status is unavailable when TMDB cannot
+        be read or has no application credential; the album row is read either way.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Discovery rows, each with its own status and reason
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Discovery"}
+        "401": {description: Authentication required}
+  /api/activity:
+    get:
+      operationId: readConfirmedActivity
+      summary: Read timestamped confirmed video and album arrivals
+      description: Read-only stored evidence, with no upstream calls. Returns current movies and episode files first confirmed on Silo strictly after since, including titles without a curatebrr request. Episodes are grouped by series and season and named by their Sonarr episode file. A file keeps its first confirmation time when later deliveries re-confirm its folder. Imports and obsolete evidence are excluded; a later media server health failure does not hide an earlier confirmation. Catalog-only agreement has no retained confirmation completion time and is excluded. Each movie and series includes mediaServers with public connection URLs supported by stored observations or current catalog agreement, including Plex only where that evidence shows the title. Albums lists release groups first confirmed on Plex strictly after since, grouped by Lidarr connection and release-group MBID, with artist identity and name, album title, Lidarr link, earliest confirmedAt and every confirming server. Only current Lidarr generations and server revisions count. Album media servers include a local nativeUrl when their confirming library is stored; older confirmations without it omit the link. Each video media server includes a local nativeUrl when the title's selected library is known; it resolves its title live when followed. The unavailable object is empty. arrUrl is included when saved metadata and current connection identity support it. This is current state, not an append-only history of superseded or removed files.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: since, required: true, schema: {type: string, format: date-time}}
+        - {in: query, name: state, schema: {type: string, enum: [confirmed], default: confirmed}}
+      responses:
+        "200":
+          description: Current confirmed arrivals, with explicit evidence availability
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [movies, episodes, albums, unavailable]
+                properties:
+                  movies:
+                    type: array
+                    items:
+                      type: object
+                      required: [connectionId, identity, title, confirmedAt, mediaServers]
+                      properties:
+                        connectionId: {type: string}
+                        identity: {type: string, example: "tmdb:329865"}
+                        title: {type: string}
+                        arrUrl: {type: string, format: uri}
+                        confirmedAt: {type: string, format: date-time}
+                        mediaServers: {type: array, items: {$ref: "#/components/schemas/ActivityMediaServer"}}
+                  episodes:
+                    type: array
+                    items:
+                      type: object
+                      required: [connectionId, identity, title, seasons, mediaServers]
+                      properties:
+                        connectionId: {type: string}
+                        identity: {type: string, example: "tvdb:1234"}
+                        title: {type: string}
+                        arrUrl: {type: string, format: uri}
+                        mediaServers: {type: array, items: {$ref: "#/components/schemas/ActivityMediaServer"}}
+                        seasons:
+                          type: array
+                          items:
+                            type: object
+                            required: [season, episodes]
+                            properties:
+                              season: {type: integer}
+                              episodes:
+                                type: array
+                                items:
+                                  type: object
+                                  required: [name, confirmedAt]
+                                  properties:
+                                    name: {type: string, description: Episode file name from Sonarr}
+                                    confirmedAt: {type: string, format: date-time}
+                  albums:
+                    type: array
+                    items:
+                      type: object
+                      required: [connectionId, identity, title, artist, confirmedAt, mediaServers]
+                      properties:
+                        connectionId: {type: string}
+                        identity: {type: string, description: MusicBrainz release-group MBID}
+                        title: {type: string}
+                        artist:
+                          type: object
+                          required: [identity, name]
+                          properties:
+                            identity: {type: string, description: MusicBrainz artist MBID}
+                            name: {type: string}
+                        arrUrl: {type: string}
+                        confirmedAt: {type: string, format: date-time, description: Earliest current server confirmation}
+                        mediaServers: {type: array, items: {$ref: "#/components/schemas/ActivityMediaServer"}}
+                  unavailable:
+                    type: object
+                    additionalProperties: {type: string}
+                    description: Empty when all activity sections are available
+        "400": {description: Missing or invalid RFC3339 since, or unsupported state}
+        "401": {description: Sign in required}
+        "500": {description: Confirmed activity unavailable}
+  /api/activity/open:
+    get:
+      operationId: openActivityTitle
+      summary: Resolve a current Plex or Silo title and redirect to its native URL
+      description: Resolves the native ID live without persisting it. Uses the current connection and selected library, so connection edits and token rotations do not invalidate issued links. Legacy revision parameters are ignored. Missing connections, unsupported server kinds, deselected libraries and unresolved titles return 404 with a reason. Album links read the saved confirmation and resolve its stored Plex GUID or the confirming title or artist query plus the Plex server identity, without persisting a ratingKey or walking a library. This costs two Plex requests with a stored GUID or none. A stored GUID that no longer resolves costs one extra request, after which the row heals. Older confirmations without a saved query route keep the title query.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+        - {in: query, name: libraryId, schema: {type: string}, description: Required for video links. Album links use the confirming library stored with their confirmation.}
+        - {in: query, name: lidarrId, schema: {type: string}, description: Lidarr connection ID for album links; omit for video links.}
+        - {in: query, name: identity, required: true, schema: {type: string}, description: 'tmdb:<id> for movies, tvdb:<id> for series, or a release-group MBID when lidarrId is supplied'}
+      responses:
+        "302":
+          description: Live native title URL
+          headers:
+            Location: {schema: {type: string, format: uri}, description: Credential-free Plex or Silo native URL}
+        "401": {description: Sign in required}
+        "404":
+          description: Title cannot be resolved on the current connection and selected library
+          content:
+            application/json:
+              schema: {type: object, required: [error], properties: {error: {type: string}}}
+  /api/requests/search:
+    get:
+      operationId: searchRequestTitles
+      summary: Look up movies, TV, artists or releases through the selected arr
+      description: Uses arr lookup. Lidarr returns artists and albums groups, falling back to MusicBrainz release groups when album lookup is empty. Bare music MBIDs resolve as artists when matched, otherwise as release groups; artist, release-group and release URLs resolve directly. No TMDB search fallback. Movie and TV posterUrl comes from remote arr lookup images. Managed Sonarr lookup hits read per-season statistics from the managed series endpoint; absent series or unavailable statistics have no season availability counts.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+        - {in: query, name: term, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Arr lookup results, including an empty array
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {type: array, items: {oneOf: [{$ref: "#/components/schemas/RequestMovie"}, {$ref: "#/components/schemas/RequestSeries"}]}}
+                  - {$ref: "#/components/schemas/MusicSearch"}
+        "400": {description: Title and Radarr or Sonarr connection required}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "502": {description: Arr lookup failed}
+  /api/requests/title:
+    get:
+      operationId: readManagedTitleStatus
+      summary: Read movie or series library evidence without a saved request
+      description: Uses the selected arr connection and its current inventory by external identity. Video status comes from stored agreement evidence on Silo, Plex, Jellyfin or Emby. Native links resolve live in selected video libraries for this read only. No request is created and no native identities are cached.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+        - {in: query, name: identity, required: true, schema: {type: string}, description: "tmdb:<id> for Radarr or tvdb:<id> for Sonarr"}
+        - {in: query, name: slug, schema: {type: string}, description: Managed arr title slug from lookup for native arr navigation}
+      responses:
+        "200":
+          description: Current title evidence, with unavailable fields omitted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  kind: {type: string, enum: [movie, series]}
+                  arrStatus: {type: string, enum: [imported, missing, removed]}
+                  arrUrl: {type: string}
+                  mediaServers: {type: array, items: {$ref: "#/components/schemas/RequestServer"}}
+        "400": {description: Identity does not match the selected arr}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "404": {description: Arr connection unavailable}
+        "500": {description: Library evidence unavailable}
+  /api/requests/details:
+    get:
+      operationId: readTitleDetails
+      summary: Read TMDB details for a movie or series title page
+      description: Movies are read by TMDB id. Series are found by their TVDB id through TMDB find, then read with their external ids. Without the TMDB application credential, without a TMDB match, or on any TMDB failure, the response is 200 with status unavailable and a reason, so the page can render from the arr lookup alone. The credential never appears in the response. Image URLs are omitted unless they use TMDB's secure image host and a safe path.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: kind, required: true, schema: {type: string, enum: [movie, tv]}}
+        - {in: query, name: id, required: true, schema: {type: integer, format: int64}, description: "TMDB id for a movie, TVDB id for a series"}
+      responses:
+        "200":
+          description: TMDB details, or an explicit unavailable state with its reason
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [available, unavailable]}
+                  reason: {type: string}
+                  tmdbId: {type: integer, format: int64}
+                  imdbId: {type: string}
+                  title: {type: string}
+                  year: {type: integer}
+                  overview: {type: string}
+                  tagline: {type: string}
+                  runtime: {type: integer, description: Minutes; a series reports its first episode run time}
+                  genres: {type: array, items: {type: string}}
+                  score: {type: integer, minimum: 0, maximum: 100, description: TMDB vote average as a percentage}
+                  releaseStatus: {type: string}
+                  releaseDate: {type: string, description: Release date for a movie, first air date for a series}
+                  seasons: {type: integer}
+                  posterUrl: {type: string}
+                  backdropUrl: {type: string, description: "w1280 when offered, else the largest width under it"}
+                  collection: {$ref: "#/components/schemas/TMDBCollectionRef"}
+        "400": {description: Unknown kind or id}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+  /api/requests/collection:
+    get:
+      operationId: collectionOptions
+      summary: Read TMDB collection movies and their live Radarr management state
+      description: Parts are in release order with undated movies last. Reads only the selected Radarr. Missing TMDB credentials or TMDB failures return status unavailable with a reason.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: id, required: true, schema: {type: integer, format: int64}}
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Collection options or TMDB unavailable
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - allOf:
+                      - {$ref: "#/components/schemas/TMDBCollectionRef"}
+                      - type: object
+                        required: [posterUrl, monitored, parts]
+                        properties:
+                          posterUrl: {type: string}
+                          monitored: {type: boolean}
+                          parts:
+                            type: array
+                            items:
+                              type: object
+                              required: [tmdbId, title, year, posterUrl, managed]
+                              properties:
+                                tmdbId: {type: integer, format: int64}
+                                title: {type: string}
+                                year: {type: integer}
+                                posterUrl: {type: string}
+                                managed: {type: boolean}
+                  - {$ref: "#/components/schemas/TMDBUnavailable"}
+        "400": {description: Choose a positive TMDB collection id and a Radarr connection}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "404": {description: Arr connection unavailable}
+        "502": {description: Radarr read failed}
+  /api/requests/tags:
+    get:
+      operationId: requestTags
+      summary: Read existing tags for one Radarr, Sonarr or Lidarr connection
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Current connection generation and available tags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [arrGeneration, tags]
+                properties:
+                  arrGeneration: {type: integer, format: int64}
+                  tags: {$ref: "#/components/schemas/RequestTags"}
+        "400": {description: Incompatible connection}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "404": {description: Connection unavailable}
+        "502": {description: Could not read tags}
+  /api/requests/rules:
+    get:
+      operationId: requestRules
+      summary: Read the owner's request rules in first-match order
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Ordered rules
+          headers:
+            Request-Rules-Revision: {description: Revision of the stored rules, schema: {type: string}}
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/RequestRule"}}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+    put:
+      operationId: replaceRequestRules
+      summary: Replace all request rules in order
+      parameters:
+        - name: Request-Rules-Revision
+          in: header
+          description: Send the revision header from the rules GET to reject a stale draft. Omit for unconditional replacement.
+          schema: {type: string}
+      description: Send [] to clear the list. Keep arrGeneration on unchanged destinations, including zero. For rules with tags use the generation from the tag list. A new untagged rule can omit it. Only new or edited rules need a live tag check. Moving an unchanged rule keeps its saved tags. Preview and submission always check the selected tags.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {type: array, items: {$ref: "#/components/schemas/RequestRule"}}
+      responses:
+        "200": {description: Saved rules, content: {application/json: {schema: {type: array, items: {$ref: "#/components/schemas/RequestRule"}}}}}
+        "400": {description: Invalid rules or incompatible connection}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "409": {description: A connection or tag changed. Choose it again.}
+        "502": {description: Could not verify tags on the selected connection}
+        "412": {description: Rules changed since the draft was loaded. Read the latest rules and review changes.}
+  /api/requests/preview:
+    post:
+      operationId: previewRequest
+      summary: Resolve a request destination without saving a request or changing an arr
+      description: Send connectionId and a movie tmdbId, collectionId with a member tmdbId, series tvdbId, artistMbid or releaseGroupId. The first matching rule within the selected choice wins. Omit choice for automatic routing. With an explicit choice a miss blocks submission. Unknown language skips language conditions. After a conflict preview again with live set, then omit live from submission.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - {$ref: "#/components/schemas/RequestTarget"}
+                - {$ref: "#/components/schemas/RequestTagSelection"}
+                - type: object
+                  required: [connectionId]
+                  properties:
+                    connectionId: {type: string}
+                    choice: {type: string}
+                    overrideConnectionId: {type: string}
+                    artistMbid: {type: string}
+                    releaseGroupId: {type: string}
+                    tmdbId: {type: integer, format: int64, minimum: 1, description: Movie ID. For collections supply the ID of a member movie.}
+                    collectionId: {type: integer, format: int64, minimum: 1}
+                    tvdbId: {type: integer, format: int64, minimum: 1}
+                    seriesType: {type: string, enum: [standard, daily, anime]}
+                    live: {type: boolean, default: false, description: Check existing titles on the selected destination. Preview only.}
+                  not: {required: [choice, overrideConnectionId]}
+                  oneOf:
+                    - required: [tmdbId]
+                      not: {anyOf: [{required: [tvdbId]}, {required: [seriesType]}, {required: [artistMbid]}, {required: [releaseGroupId]}]}
+                    - required: [tvdbId]
+                      not: {anyOf: [{required: [tmdbId]}, {required: [collectionId]}, {required: [artistMbid]}, {required: [releaseGroupId]}]}
+                    - oneOf: [{required: [artistMbid]}, {required: [releaseGroupId]}]
+                      not: {anyOf: [{required: [tmdbId]}, {required: [collectionId]}, {required: [tvdbId]}, {required: [seriesType]}]}
+      responses:
+        "200": {description: Resolved or blocked destination, content: {application/json: {schema: {$ref: "#/components/schemas/RequestPreview"}}}}
+        "400": {description: Invalid request identity or settings}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "502": {description: Cannot establish collection membership or managed titles}
+  /api/requests/options:
+    get:
+      operationId: requestOptions
+      summary: Read arr quality profiles, root folders and saved request defaults
+      description: Saved defaults remain visible when an upstream option disappears. No replacement is invented.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Current upstream options and independently retained defaults
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/DestinationOptions"
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "502": {description: Arr options unavailable}
+  /api/requests/defaults:
+    put:
+      operationId: saveRequestDefaults
+      summary: Save request defaults for one Radarr, Sonarr or Lidarr connection
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: connectionId, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/RequestDefaults"}
+      responses:
+        "200": {description: Defaults saved}
+        "400": {description: "Quality profile and root folder required, invalid enum, wrong-kind field or unknown field"}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required or cross-origin mutation refused}
+  /api/requests:
+    get:
+      operationId: listRequests
+      summary: List the signed-in owner's saved requests, newest first
+      description: Returns the same record variants as request detail. Reads saved records and current stored agreement evidence only, without upstream polling. No pagination or filtering. Missing metadata and library evidence are omitted. Music detail retains its existing live libraryStatus reads; the list omits that live evidence.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Owned requests ordered by creation time descending, then ID descending, or an empty array
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/RequestRecord"}}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "500": {description: "Saved requests unavailable"}
+    post:
+      operationId: submitRequest
+      summary: Retain owner request intent and add or attach through its arr
+      description: Ownership comes from authentication. Overrides never update defaults. Tags are added once per movie, series or artist. Album requests tag the artist. All current collection members must resolve to one tag set. Existing files, type and location are kept. Movie requests reconcile by TMDB identity. TV requests use TVDB identity and selected seasons or All seasons, which covers current and future regular seasons. All seasons excludes Specials (season 0) unless seasons is [0]; seasons may otherwise be empty or omitted with allSeasons=true. Other season numbers alongside allSeasons=true return 400. Existing TV searches include only missing selected episodes absent from the queue. All seasons with Specials retains season 0 intent even before Sonarr has that season. Polling monitors season 0 and searches its missing episodes when it first appears, then leaves later episodes to Sonarr like other monitored seasons. Accepted Specials remain in scope when later requests omit them. No cutoff upgrades, cleanup or new notifications are added.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              oneOf:
+                - allOf:
+                    - {$ref: "#/components/schemas/RequestTarget"}
+                    - {$ref: "#/components/schemas/RequestTagSelection"}
+                    - type: object
+                      required: [connectionId, tmdbId]
+                      properties:
+                        connectionId: {type: string}
+                        choice: {type: string, description: Selected label. Omit with overrideConnectionId.}
+                        overrideConnectionId: {type: string, description: Explicit owner destination for this submission.}
+                        routeToken: {type: string, description: Required with automatic rules of this kind or any choice or override or tags. Omit live from submission.}
+                        tmdbId: {type: integer, format: int64}
+                        collectionId: {type: integer, format: int64, description: "Movie only. Request this movie and unmanaged collection parts, then monitor the collection in Radarr after all adds finish."}
+                - allOf:
+                    - {$ref: "#/components/schemas/RequestTarget"}
+                    - {$ref: "#/components/schemas/RequestTagSelection"}
+                    - type: object
+                      required: [connectionId, tvdbId]
+                      description: Supply a finite seasons list or allSeasons=true. With All seasons, omit seasons or send [] to exclude Specials; send [0] to include them. No separate future-season control. Settings may be omitted to use connection defaults. Ownership cannot be supplied.
+                      properties:
+                        connectionId: {type: string}
+                        choice: {type: string, description: Selected label. Omit with overrideConnectionId.}
+                        overrideConnectionId: {type: string, description: Explicit owner destination for this submission.}
+                        routeToken: {type: string, description: Required with automatic rules of this kind or any choice or override or tags. Omit live from submission.}
+                        tvdbId: {type: integer, format: int64}
+                        seriesType:
+                          type: string
+                          enum: [standard, daily, anime]
+                          description: TV only. Overrides detected type for unmanaged series. Omitted uses Sonarr type, with Anime TVDB genre detection for unmanaged standard series. Managed series retain their settings.
+                        seasons: {type: array, items: {type: integer, minimum: 0}, description: "With allSeasons=true, only [] or [0] is allowed. Otherwise select at least one season."}
+                        allSeasons: {type: boolean, default: false}
+                      oneOf:
+                        - description: Finite selection.
+                          required: [seasons]
+                          properties:
+                            allSeasons: {enum: [false]}
+                            seasons: {type: array, minItems: 1}
+                        - description: All seasons, with Specials only when seasons is [0].
+                          required: [allSeasons]
+                          properties:
+                            allSeasons: {enum: [true]}
+                            seasons: {type: array, maxItems: 1, items: {enum: [0]}}
+                - allOf:
+                    - {$ref: "#/components/schemas/RequestTarget"}
+                    - {$ref: "#/components/schemas/RequestTagSelection"}
+                    - type: object
+                      required: [connectionId]
+                      oneOf:
+                        - required: [artistMbid]
+                        - required: [releaseGroupId]
+                      description: Supply artistMbid or releaseGroupId, never both. MusicBrainz URLs are accepted. Release requests change monitoring and search only for that release. Release-type exclusions return 422 naming the profile.
+                      properties:
+                        connectionId: {type: string}
+                        choice: {type: string, description: Selected label. Omit with overrideConnectionId.}
+                        overrideConnectionId: {type: string, description: Explicit owner destination for this submission.}
+                        routeToken: {type: string, description: Required with automatic rules of this kind or any choice or override or tags. Omit live from submission.}
+                        artistMbid: {type: string}
+                        releaseGroupId: {type: string}
+      responses:
+        "200":
+          description: Attached request or collection submission results. A submit-time TMDB failure returns status unavailable and a reason without saving requests.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/RequestRecord"}
+                  - {$ref: "#/components/schemas/CollectionSubmission"}
+                  - {$ref: "#/components/schemas/TMDBUnavailable"}
+        "201": {description: Movie or series added, or music artist or album added with acquisition waiting for the post-add sweep, content: {application/json: {schema: {$ref: "#/components/schemas/RequestRecord"}}}}
+        "202": {description: Music request waiting for Lidarr to finish adding the artist, content: {application/json: {schema: {$ref: "#/components/schemas/RequestRecord"}}}}
+        "400": {description: Title identity, scope or settings missing}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required or cross-origin mutation refused}
+        "409": {description: Missing or changed destination confirmation. Preview again before submitting.}
+        "422": {description: Arr validation problem retained on the durable request, content: {application/json: {schema: {$ref: "#/components/schemas/RequestRecord"}}}}
+        "502":
+          description: Arr failure retained on a single durable request. Collection submissions whose Radarr movie list cannot be read return only an error, with no saved request.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "#/components/schemas/RequestRecord"}
+                  - type: object
+                    required: [error]
+                    properties:
+                      error: {type: string}
+  /api/requests/{id}:
+    get:
+      operationId: readRequest
+      summary: Read an owned durable movie, TV or music request
+      description: Adds kind, title and available posterUrl to the saved record. Movie and TV arrStatus and mediaServers status come from current stored library evidence. Arr links require the original connection generation and a known managed title. Each media-server nativeUrl resolves current title identity live in the selected library and is omitted when unavailable. Title-link resolution does not persist Plex ratingKeys. The recorder keeps them in open streams and Plex play native ids, with a native item fallback when no GUID was reported. Existing music detail continues reading selected Plex libraries and returning known native links in libraryStatus.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        "200": {description: Request record, content: {application/json: {schema: {$ref: "#/components/schemas/RequestRecord"}}}}
+        "401": {description: Sign in required}
+        "403": {description: Owner access required}
+        "404": {description: Owned request not found}
+  /api/compare:
+    post:
+      operationId: checkNow
+      summary: Queue an immediate library comparison
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "202":
+          description: Comparison queued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [queued]}
+        "401": {description: Valid session or API key required}
+        "403": {description: Cross-origin browser mutation refused}
+        "409":
+          description: Comparison is unavailable during the fixed 02:00 to 05:00 scan window in the configured timeZone
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [error]
+                properties:
+                  error: {type: string}
+  /api/connections/{id}/libraries:
+    post:
+      operationId: savedConnectionLibraries
+      summary: List current libraries using saved credentials and draft metadata
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200":
+          description: Current media server libraries, without saving the draft
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/Library"}}
+        "400": {description: Re-enter credentials before changing the server origin}
+        "401": {description: Valid session or API key required}
+        "404": {description: Connection no longer exists}
+  /api/connections/profiles:
+    post:
+      operationId: listConnectionProfiles
+      summary: Read Silo household profiles before choosing a profile
+      description: Uses the supplied Bearer API key through the server-side native Silo client. GET /api/v2/profiles requires no X-Profile-Id. No connection is saved and no libraries are read.
+      security: [{session: []}, {apiKey: []}]
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200":
+          description: Profiles available to the Silo account
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/SiloProfile"}}
+        "400": {description: A Silo connection is required}
+        "401": {description: Valid session or API key required}
+        "403": {description: Cross-origin browser mutation refused}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+  /api/connections/{id}/profiles:
+    post:
+      operationId: savedConnectionProfiles
+      summary: Read Silo profiles using saved credentials and draft metadata
+      description: Omitting credential retains the saved key for the same origin. Discovery never changes the saved profile ID.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {$ref: "#/components/parameters/ConnectionID"}
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200":
+          description: Profiles available to the Silo account
+          content:
+            application/json:
+              schema: {type: array, items: {$ref: "#/components/schemas/SiloProfile"}}
+        "400": {description: A Silo connection is required; re-enter credentials before changing the server origin}
+        "401": {description: Valid session or API key required}
+        "403": {description: Cross-origin browser mutation refused}
+        "404": {description: Connection no longer exists}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+  /api/ui/activity:
+    get:
+      operationId: activity
+      summary: List newest arr events with current per-server refresh progress
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: query, name: arr, schema: {type: string}, description: Arr display name}
+        - {in: query, name: server, schema: {type: string}, description: Media server ID}
+        - {in: query, name: state, schema: {type: string}, description: Display state}
+      responses:
+        "200":
+          description: Events, aggregate counts and available filter choices
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UIActivity"}
+        "401": {description: Valid session or API key required}
+  /api/activity/{id}/events:
+    get:
+      operationId: titleEvents
+      summary: Read a title's event log and current server observation
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}, description: Opaque Activity ID}
+      responses:
+        "200":
+          description: Title and newest-first event log
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UITitleEvents"}
+        "401": {description: Valid session or API key required}
+        "404": {description: Activity no longer exists}
+  /api/mismatches:
+    get:
+      operationId: mismatches
+      summary: Read terminal mismatches with expected and observed files
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Mismatches and most recent completed comparison
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UIMismatches"}
+        "401": {description: Valid session or API key required}
+  /api/mismatches/{id}/refresh:
+    post:
+      operationId: refreshMismatch
+      summary: Reserve one targeted refresh and restart normal confirmation passes
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}, description: Opaque Mismatches ID}
+      responses:
+        "202": {description: Refresh reserved through the existing quiet period and availability gates}
+        "401": {description: Valid session or API key required}
+        "404": {description: Mismatch no longer exists}
+        "409": {description: Observation or current folder activity changed}
+  /api/servers:
+    get:
+      operationId: mediaServers
+      summary: Read media server availability, storage and refresh state
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Per-server health, held work, pass timestamp and observed capabilities
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/UIServers"}
+        "401": {description: Valid session or API key required}
+  /api/servers/{id}/libraries:
+    get:
+      operationId: serverLibraryCounts
+      summary: Read selected library totals on one Plex or Silo server
+      description: Successful reads are cached for five minutes per connection revision. No scans or item pagination.
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: Server totals and the time they were counted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [countedAt, items]
+                properties:
+                  countedAt: {type: string, format: date-time}
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, counts]
+                      properties:
+                        id: {type: string}
+                        name: {type: string}
+                        counts:
+                          type: object
+                          description: >-
+                            Applicable keys only. Movie libraries have movie, TV has series, season and episode,
+                            mixed has both sets, and music has artist, album and track. Unsupported libraries have
+                            no keys. Null means unknown, including Silo estimates, seasons and music totals.
+                          additionalProperties: {type: integer, format: int64, nullable: true}
+        "401": {description: Valid session or API key required}
+        "404": {description: Media server not found}
+        "502": {description: Library counts unavailable from this server}
+  /api/servers/{id}/send-held:
+    post:
+      operationId: sendHeldRefreshes
+      summary: Send this healthy server's quiet held folders through normal dispatch
+      security: [{session: []}, {apiKey: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        "202": {description: Eligible held work dispatched, with in-flight deliveries shared}
+        "401": {description: Valid session or API key required}
+        "404": {description: Media server no longer exists}
+        "409": {description: Server or configured storage is unavailable}
+  /api/events:
+    get:
+      operationId: uiEvents
+      summary: Subscribe to live UI invalidations without consuming dispatch wake-ups
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: >-
+            Initial event followed by coalesced change events. Reconnect reloads current state.
+            While any client listens, a `streams` event (event: streams) announces that /api/streams
+            changed: a stream started, stopped, paused, resumed or jumped, or a media server stopped
+            or started answering.
+          content:
+            text/event-stream:
+              schema: {type: string}
+        "401": {description: Valid session or API key required}
+  /auth/status:
+    get:
+      operationId: authStatus
+      summary: Report first-run setup and current sign-in state
+      responses:
+        "200":
+          description: Setup is required only before the first user exists. Owner sessions and keys report authenticated. Enabled requester sessions also include requester permissions.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [setupRequired, authenticated]
+                properties:
+                  setupRequired: {type: boolean}
+                  authenticated: {type: boolean}
+                  requester:
+                    type: object
+                    additionalProperties: false
+                    required: [username, movies, tv]
+                    properties:
+                      username: {type: string}
+                      movies: {type: boolean}
+                      tv: {type: boolean}
+  /auth/setup:
+    post:
+      operationId: createOwner
+      summary: Create the first owner with a password of at least 12 characters and start a session
+      requestBody:
+        $ref: "#/components/requestBodies/Credentials"
+      responses:
+        "201":
+          description: Owner created; session cookie issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "409":
+          description: A user already exists and setup is closed
+        "400":
+          description: Invalid or missing credentials
+        "429":
+          description: Two password operations are already running; retry later
+        "403":
+          description: Cross-origin browser mutation refused
+        "415":
+          description: application/json required
+  /auth/sign-in:
+    post:
+      operationId: signIn
+      summary: Verify local owner or enabled requester credentials and renew the session token
+      requestBody:
+        $ref: "#/components/requestBodies/Credentials"
+      responses:
+        "200":
+          description: Signed in; session cookie issued
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          description: Invalid username or password
+        "400":
+          description: Invalid or missing credentials
+        "429":
+          description: Two password operations are already running; retry later
+        "403":
+          description: Account disabled, sign-in method refused or cross-origin browser mutation refused
+        "415":
+          description: application/json required
+  /auth/profile-providers:
+    get:
+      operationId: listProfileProviders
+      summary: List public sign-in and linking choices
+      description: >-
+        Works signed out. Only choices permitted for this transport are offered.
+        Show the public label and kind. Warn about exposed passwords and sessions
+        before collecting credentials if insecure is true or the browser uses HTTP.
+        Send the selected opaque id to exactly one matching provider route.
+      parameters:
+        - in: header
+          name: X-Curatebrr-Browser-HTTP
+          description: A browser on HTTP sends true to hide choices that require HTTPS even behind a proxy.
+          schema: {type: boolean}
+      security: []
+      responses:
+        "200":
+          description: Public choices without connection names, addresses, installation IDs or users
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/PublicProfileProvider"}}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+  /api/auth/profile-providers:
+    get:
+      operationId: listProfileProviderSettings
+      summary: List enabled connections for the owner
+      security: [{session: []}]
+      responses:
+        "200":
+          description: Sign-in settings for the current connection revisions
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      additionalProperties: false
+                      required: [connectionId, label, allowHTTP]
+                      properties:
+                        connectionId: {type: string}
+                        label: {$ref: "#/components/schemas/ProfileLabel"}
+                        allowHTTP: {type: boolean}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+  /api/auth/profile-providers/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/ConnectionID"}
+    put:
+      operationId: enableProfileProvider
+      summary: Enable or update sign-in for one saved Jellyfin, Emby or Silo connection as owner
+      description: >-
+        Verifies the installation and pins the choice to the current connection
+        revision. For Silo the installation is its native identity, and Quick
+        Connect uses the Jellyfin-compatible address Silo advertises at
+        /api/v2/compat/connect-info, which must be reachable from curatebrr.
+        People approve on Silo's advertised public address (its Public URL)
+        from /api/v2/system/connections; without one, enabling returns 400 and
+        the connection's own address is never offered to a browser. For Silo, HTTPS is required on those two addresses
+        instead of the connection's own address unless allowHTTP is set. Each save issues a new public id. Enable any number of connections.
+        HTTPS is required by default on both legs. The configured publicURL takes
+        precedence over request TLS when determining browser transport.
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [label]
+              properties:
+                label: {$ref: "#/components/schemas/ProfileLabel"}
+                allowHTTP:
+                  type: boolean
+                  default: false
+                  description: Permit unencrypted HTTP on the browser or media server connection. Passwords and sessions can be exposed.
+      responses:
+        "204": {description: Sign-in enabled for this revision}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "404": {$ref: "#/components/responses/ProfileMissing"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+    delete:
+      operationId: disableProfileProvider
+      summary: Disable one connection for sign-in and linking as owner
+      description: Existing links remain removable. Other connections to the same installation are independent.
+      security: [{session: []}]
+      responses:
+        "204": {description: Disabled or already absent}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+  /auth/profiles:
+    get:
+      operationId: listOwnProfiles
+      summary: List only the current owner's or enabled requester's Jellyfin and Emby links
+      security: [{session: []}]
+      responses:
+        "200":
+          description: Own links without connection details, native IDs, viewers or other users
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/OwnProfile"}}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+  /auth/profiles/{id}:
+    delete:
+      operationId: unlinkOwnProfile
+      summary: Remove one of the current user's profile links
+      description: >-
+        Use the local link id even if the provider is no longer available.
+        Unlink before linking a different profile on the same installation.
+        Ends this session's pending account attempt.
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: integer, format: int64, minimum: 1}}
+      responses:
+        "204": {description: Link removed}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "404": {$ref: "#/components/responses/ProfileMissing"}
+  /auth/profiles/cancel:
+    post:
+      operationId: cancelProfileLink
+      summary: End the current user's pending account attempt and discard any Silo profile choice
+      security: [{session: []}]
+      responses:
+        "204": {description: Ended locally. A late Jellyfin approval can only be used for cleanup.}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+  /auth/profiles/jellyfin:
+    post:
+      operationId: startJellyfinLink
+      summary: Start Jellyfin Quick Connect to link a profile to the current user
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/JellyfinStart"}
+      responses:
+        "201": {$ref: "#/components/responses/QuickConnectStarted"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "429": {$ref: "#/components/responses/ProfileRateLimited"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+        "503": {$ref: "#/components/responses/QuickConnectUnavailable"}
+  /auth/profiles/jellyfin/poll:
+    post:
+      operationId: pollJellyfinLink
+      summary: Check Quick Connect once and link the approved profile
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/QuickConnectPoll"}
+      responses:
+        "202": {$ref: "#/components/responses/AccountPending"}
+        "204": {description: Profile linked to this local account}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "410": {$ref: "#/components/responses/QuickConnectGone"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+  /auth/profiles/silo:
+    post:
+      operationId: startSiloLink
+      summary: Start Silo Quick Connect to link a Silo profile for sign-in to the current user
+      description: >-
+        Separate from the Silo account link at /api/auth/accounts/silo, which covers
+        viewers and signs nobody in. Uses Silo's Jellyfin-compatible API at the
+        address Silo advertises, for sign-in only. The owner can link only a profile
+        on the account the connection's key belongs to, and only if it is that
+        account's one profile or has a PIN.
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/JellyfinStart"}
+      responses:
+        "201": {$ref: "#/components/responses/SiloQuickConnectStarted"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "429": {$ref: "#/components/responses/ProfileRateLimited"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+        "503": {$ref: "#/components/responses/QuickConnectUnavailable"}
+  /auth/profiles/silo/poll:
+    post:
+      operationId: pollSiloLink
+      summary: Check Silo Quick Connect once and link the approved profile
+      description: >-
+        403 when the owner approved a profile that is not on the connection's
+        account, or that shares its account with other profiles and has no PIN.
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/QuickConnectPoll"}
+      responses:
+        "202": {$ref: "#/components/responses/AccountPending"}
+        "204": {description: Profile linked to this local account}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "410": {$ref: "#/components/responses/QuickConnectGone"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+  /auth/profiles/emby:
+    post:
+      operationId: verifyEmbyLink
+      summary: Verify an Emby password and link the profile to the current user
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/EmbyProof"}
+      responses:
+        "204": {description: Profile linked to this local account}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "429": {$ref: "#/components/responses/ProfileRateLimited"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+  /auth/sign-in/jellyfin:
+    post:
+      operationId: startJellyfinSignIn
+      summary: Start Jellyfin Quick Connect to sign in with a linked profile
+      description: >-
+        The profile must be linked to an eligible local account before
+        starting. Changes to that link or access generation invalidate proof.
+      security: []
+      requestBody: {$ref: "#/components/requestBodies/JellyfinStart"}
+      responses:
+        "201": {$ref: "#/components/responses/QuickConnectStarted"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "429": {$ref: "#/components/responses/ProfileRateLimited"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+        "503": {$ref: "#/components/responses/QuickConnectUnavailable"}
+  /auth/sign-in/jellyfin/poll:
+    post:
+      operationId: pollJellyfinSignIn
+      summary: Check Quick Connect once and sign in the linked user
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/QuickConnectPoll"}
+      responses:
+        "200": {$ref: "#/components/responses/ProfileSignedIn"}
+        "202": {$ref: "#/components/responses/AccountPending"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "410": {$ref: "#/components/responses/QuickConnectGone"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+  /auth/sign-in/silo:
+    post:
+      operationId: startSiloSignIn
+      summary: Start Silo Quick Connect to sign in with a linked Silo profile
+      description: >-
+        The Silo profile must be linked for sign-in to an eligible local account
+        before starting. A Silo account link alone never signs in. Changes to
+        that link or access generation invalidate proof.
+      security: []
+      requestBody: {$ref: "#/components/requestBodies/JellyfinStart"}
+      responses:
+        "201": {$ref: "#/components/responses/SiloQuickConnectStarted"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "429": {$ref: "#/components/responses/ProfileRateLimited"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+        "503": {$ref: "#/components/responses/QuickConnectUnavailable"}
+  /auth/sign-in/silo/poll:
+    post:
+      operationId: pollSiloSignIn
+      summary: Check Silo Quick Connect once and sign in the linked user
+      description: >-
+        The owner signs in only while the linked profile is on the connection's
+        account and is that account's one profile or has a PIN.
+      security: [{session: []}]
+      requestBody: {$ref: "#/components/requestBodies/QuickConnectPoll"}
+      responses:
+        "200": {$ref: "#/components/responses/ProfileSignedIn"}
+        "202": {$ref: "#/components/responses/AccountPending"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "410": {$ref: "#/components/responses/QuickConnectGone"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+  /auth/sign-in/emby:
+    post:
+      operationId: verifyEmbySignIn
+      summary: Verify an Emby password and sign in the linked user
+      description: >-
+        The profile must be linked to an eligible local account before
+        starting. Changes to that link or access generation invalidate proof.
+      security: []
+      requestBody: {$ref: "#/components/requestBodies/EmbyProof"}
+      responses:
+        "200": {$ref: "#/components/responses/ProfileSignedIn"}
+        "400": {$ref: "#/components/responses/ProfileInvalid"}
+        "401": {$ref: "#/components/responses/ProfileUnauthorized"}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+        "409": {$ref: "#/components/responses/ProfileConflict"}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+        "429": {$ref: "#/components/responses/ProfileRateLimited"}
+        "500": {$ref: "#/components/responses/ProfileUnavailable"}
+        "502": {$ref: "#/components/responses/ProfileVerificationUnavailable"}
+        "503": {$ref: "#/components/responses/ProfileUnavailable"}
+  /auth/sign-in/{kind}:
+    post:
+      operationId: startAccountSignIn
+      summary: Start signing in with a linked Plex account
+      description: >-
+        Works signed out. Starts a plex.tv PIN, bound to this browser session until plex.tv says it expires. Replaces
+        this session's earlier attempt. Plex starts share a budget of 10 a minute across every session. The
+        response includes the code, approval URL and expiry.
+        Silo, Jellyfin and Emby use their own sign-in paths and JSON request bodies.
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [plex]}}
+      responses:
+        "201":
+          description: Approve the code at authUrl, then poll
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountSignInStart"}
+        "403": {description: Cross-origin browser mutation refused}
+        "404": {description: Unknown kind}
+        "429": {description: Too many sign-ins started; retry in a minute}
+        "502": {description: plex.tv unavailable}
+  /auth/sign-in/{kind}/poll:
+    post:
+      operationId: pollAccountSignIn
+      summary: Check this session’s Plex sign-in and sign in the linked owner
+      security: [{session: []}]
+      description: >-
+        Asks plex.tv at most once per its poll interval; an earlier poll answers 202 without asking. On approval the
+        account is identified and curatebrr revokes the token it issued straight away (plex.tv sign-out), retrying in
+        the background if that fails; if every retry fails, the token stays valid until it is removed under the
+        account's Authorized Devices on plex.tv. Only an account linked to the owner signs in, and the session token is renewed.
+        Anything else is refused and creates no user. A cancel or a newer attempt that ends this one first wins: the
+        approval is then discarded with 410.
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [plex]}}
+      responses:
+        "200":
+          description: Signed in; session cookie issued
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/User"}
+        "202": {$ref: "#/components/responses/AccountPending"}
+        "403": {description: The account is not linked to the owner, or a cross-origin browser mutation was refused}
+        "404": {description: Unknown kind, or no sign-in of this kind in progress in this session}
+        "410": {description: The code expired, was denied or the sign-in was canceled; start again}
+        "502": {description: plex.tv unavailable; start again}
+  /auth/sign-in/cancel:
+    post:
+      operationId: cancelAccountSignIn
+      summary: End this browser session's account attempt
+      description: >-
+        Ends this browser session's active pairing or Quick Connect attempt and discards
+        any pending Silo profile choice. A Plex PIN lapses on its own. Silo withdrawal
+        is best effort. A late Jellyfin or Silo Quick Connect approval can only be used for cleanup.
+      responses:
+        "204": {description: Ended locally. Upstream withdrawal is best effort.}
+        "403": {$ref: "#/components/responses/ProfileForbidden"}
+  /api/auth/me:
+    get:
+      operationId: currentUser
+      summary: Return the authenticated user
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Current user, without credentials
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/User"
+        "401":
+          description: Valid session or API key required
+        "403": {description: Owner access required}
+  /api/auth/sign-out:
+    post:
+      operationId: signOut
+      summary: Destroy the current browser session
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "204":
+          description: Session invalidated and cookie cleared
+        "401":
+          description: Valid session or API key required
+        "403":
+          description: Account disabled, sign-in method refused or cross-origin browser mutation refused
+  /api/auth/api-key:
+    post:
+      operationId: rotateAPIKey
+      summary: Generate a key, immediately invalidating the previous key
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Cleartext key shown once with Cache-Control no-store; only its SHA-256 hash is persisted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [key]
+                properties:
+                  key: {type: string}
+        "401":
+          description: Valid session or API key required
+        "403":
+          description: Account disabled, sign-in method refused or cross-origin browser mutation refused
+  /api/auth/accounts:
+    get:
+      operationId: listLinkedAccounts
+      summary: Read the owner’s linked accounts and profiles across all four providers
+      security: [{session: []}]
+      responses:
+        "200":
+          description: Linked accounts, without tokens
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/LinkedAccount"}}
+        "401": {description: Authentication required}
+        "403": {description: An API key was sent; linked accounts need a signed-in browser}
+  /api/auth/accounts/{kind}:
+    post:
+      operationId: startAccountLink
+      summary: Start signing in to Plex or Silo to link that account to the current user
+      description: Bound to this owner session. Plex and Silo each replace the previous link of the same kind. Use /auth/profiles for Jellyfin and Emby.
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [plex, silo]}}
+      responses:
+        "201":
+          description: Approve the code at authUrl, then poll
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/AccountSignInStart"}
+        "401": {description: Authentication required}
+        "403": {description: An API key was sent (linked accounts need a signed-in browser), or a cross-origin browser mutation}
+        "404": {description: Unknown kind}
+        "409": {description: No Silo connection to pair with}
+        "502": {description: plex.tv or Silo unavailable}
+    delete:
+      operationId: unlinkAccount
+      summary: Unlink the current user's account of this kind
+      description: Viewers no remaining link covers leave the user's person; with no link left the person is gone. Plays are not changed.
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [plex, silo]}}
+      responses:
+        "204": {description: Unlinked}
+        "401": {description: Authentication required}
+        "403": {description: An API key was sent (linked accounts need a signed-in browser), or a cross-origin browser mutation}
+        "404": {description: No account of this kind is linked}
+  /api/auth/accounts/{kind}/poll:
+    post:
+      operationId: pollAccountLink
+      summary: Check this session's link once
+      description: >-
+        A Plex account links on approval, covering itself on each Plex server it can use, and the response lists the
+        user's accounts. A Silo approval answers with the account's profiles to choose from. curatebrr logs out the
+        Silo login session the approval issued straight away and retries in the background if Silo refuses; if every
+        retry fails, that session (device name curatebrr, platform Web) can stay active until Silo expires it or it is
+        signed out in Silo. A linked account's recorded viewers join the user's person; plays are not changed.
+      security: [{session: []}]
+      parameters:
+        - {in: path, name: kind, required: true, schema: {type: string, enum: [plex, silo]}}
+      responses:
+        "200":
+          description: Linked (Plex), or profiles to choose (Silo)
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [items]
+                    properties:
+                      items: {type: array, items: {$ref: "#/components/schemas/LinkedAccount"}}
+                  - type: object
+                    required: [username, serverName, profiles]
+                    properties:
+                      username: {type: string}
+                      serverName: {type: string}
+                      profiles:
+                        type: array
+                        items: {type: object, required: [id, name], properties: {id: {type: string}, name: {type: string}}}
+        "202": {$ref: "#/components/responses/AccountPending"}
+        "401": {description: Authentication required}
+        "403": {description: An API key was sent (linked accounts need a signed-in browser), or a cross-origin browser mutation}
+        "404": {description: No link of this kind in progress in this session}
+        "409": {description: The account is linked to another curatebrr user}
+        "410": {description: The code expired, was denied or the link was canceled; start again}
+        "502": {description: plex.tv or Silo unavailable; start again}
+  /api/auth/accounts/silo:
+    put:
+      operationId: chooseSiloProfiles
+      summary: Link the approved Silo account with the profiles that are the current user's
+      security: [{session: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [profiles]
+              additionalProperties: false
+              properties:
+                profiles: {type: array, minItems: 1, items: {type: string}}
+      responses:
+        "200":
+          description: The user's linked accounts
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items: {type: array, items: {$ref: "#/components/schemas/LinkedAccount"}}
+        "400": {description: No profile, or one the Silo account does not hold}
+        "401": {description: Authentication required}
+        "403": {description: An API key was sent (linked accounts need a signed-in browser), or a cross-origin browser mutation}
+        "404": {description: No approved Silo sign-in waiting in this session}
+        "409": {description: The account is linked to another curatebrr user}
+        "415": {$ref: "#/components/responses/ProfileJSONRequired"}
+  /api/auth/accounts/cancel:
+    post:
+      operationId: cancelAccountLink
+      summary: End the owner’s pending account attempt or Silo profile choice
+      description: >-
+        Ends the attempt locally. Silo withdrawal is best effort. A late Jellyfin approval can only be used for cleanup.
+      security: [{session: []}]
+      responses:
+        "204": {description: Ended here}
+        "401": {description: Authentication required}
+        "403": {description: An API key was sent (linked accounts need a signed-in browser), or a cross-origin browser mutation}
+  /api/connections:
+    get:
+      operationId: listConnections
+      summary: List connection metadata without credentials
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Connections
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Connection"}
+        "401": {description: Sign in required}
+    post:
+      operationId: createConnection
+      summary: Save a connection and list its media-server libraries for selection
+      security: [{session: []}, {apiKey: []}]
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "201":
+          description: Saved metadata without credentials
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Connection"}
+        "202": {$ref: "#/components/responses/PlexPINPending"}
+        "400": {description: Invalid connection or selected library ID}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "410": {description: Plex PIN expired; start a new PIN flow}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+  /api/connections/libraries:
+    post:
+      operationId: listConnectionLibraries
+      summary: Read libraries from an unsaved connection for selection
+      security: [{session: []}, {apiKey: []}]
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200":
+          description: Media-server libraries and any known roots
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Library"}
+        "202": {$ref: "#/components/responses/PlexPINPending"}
+        "400": {description: Invalid connection}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "410": {description: Plex PIN expired; start a new PIN flow}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+  /api/connections/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/ConnectionID"}
+    get:
+      operationId: getConnection
+      summary: Read connection metadata without credentials
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "200":
+          description: Connection metadata
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Connection"}
+        "401": {description: Sign in required}
+        "404": {description: Connection not found}
+    put:
+      operationId: updateConnection
+      summary: Replace connection metadata and optionally its write-only credential
+      security: [{session: []}, {apiKey: []}]
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200":
+          description: Updated metadata without credentials
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Connection"}
+        "202": {$ref: "#/components/responses/PlexPINPending"}
+        "400": {description: Invalid connection or selected library ID}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "404": {description: Connection not found}
+        "409": {description: Connection changed while preparing the edit; reload and try again}
+        "410": {description: Plex PIN expired; start a new PIN flow}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+    delete:
+      operationId: deleteConnection
+      summary: Delete a connection and its owned library state
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "204": {description: Deleted}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "404": {description: Connection not found}
+  /api/connections/plex/pins:
+    post:
+      operationId: createPlexPIN
+      summary: Start Plex authorization for a connection, using plex.tv's PIN flow
+      description: Requires curatebrr authentication. Plex authorization never signs in to curatebrr. No owner token is returned.
+      security: [{session: []}, {apiKey: []}]
+      responses:
+        "201":
+          description: Open authUrl in Plex, then supply the PIN fields when listing libraries or saving the connection
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: "#/components/schemas/PlexPIN"}
+                  - type: object
+                    properties:
+                      authUrl: {type: string, format: uri}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "502": {description: Plex authorization unavailable}
+  /api/connections/{id}/test:
+    parameters:
+      - {$ref: "#/components/parameters/ConnectionID"}
+    post:
+      operationId: testConnection
+      summary: Test a saved connection; optionally resolve a known Silo title at a mapped path
+      description: Jellyfin and Emby check authenticated server identity and version. Emby also checks the restricted profile. Both return resolved false.
+      security: [{session: []}, {apiKey: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                titleId: {type: string}
+                path: {type: string}
+      responses:
+        "200":
+          description: Connection reachable; resolved indicates a matching known title
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, resolved]
+                properties:
+                  ok: {type: boolean}
+                  resolved: {type: boolean}
+        "400": {description: Invalid test input}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "404": {description: Connection not found}
+        "409": {description: Jellyfin or Emby connection changed during the test. Reload and try again.}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+  /webhooks/arr/{id}:
+    parameters:
+      - {$ref: "#/components/parameters/ConnectionID"}
+    post:
+      operationId: arrWebhook
+      summary: Request an arr history poll or save Lidarr folder intents
+      description: Radarr and Sonarr ordinary payloads supply no current-file state, and title-delete payloads are retained. Lidarr Download (including upgrades), Rename, AlbumDelete and ArtistDelete payloads save deduplicated containing-folder intents for later dispatch after the quiet period and checks of server health and any configured anchor. AlbumDelete falls back to the artist folder because the payload supplies no album path. Test and unrelated notifications are acknowledged without work. This handler sends no media-server requests. Credentials belong to this arr connection and are independent of local sign-in and integration keys.
+      security: [{arrWebhook: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                eventType: {type: string}
+              additionalProperties: true
+      responses:
+        "204": {description: Poll requested, title-delete payload retained, Lidarr folder intents saved, or test and unrelated Lidarr notifications acknowledged without work}
+        "400": {description: Invalid JSON webhook payload or invalid Lidarr folder paths}
+        "401": {description: Missing or invalid per-connection basic auth, or unknown arr connection; no work enqueued}
+        "409": {description: Webhook write skipped because the connection changed}
+        "503": {description: Waiting for one of the two separate webhook password-work slots ended on request cancellation or after 30 seconds; retry later}
+        "500": {description: Webhook storage unavailable}
+  /health:
+    get:
+      operationId: health
+      summary: Report that startup and database migrations completed
+      responses:
+        "200":
+          description: The HTTP server is ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status, version]
+                properties:
+                  status:
+                    type: string
+                    enum: [ok]
+                  version:
+                    type: string
+                    description: Build version, including the v prefix for tagged releases
+components:
+  responses:
+    ProfileSignedIn:
+      description: The linked owner or enabled requester now has a fresh local session. Read /auth/status for the local role and grants.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [username]
+            properties:
+              username: {type: string, description: Local username}
+    AccountPending:
+      description: Approval pending or polled too early. Wait for the next poll interval.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [pending]
+            properties:
+              pending: {type: boolean, enum: [true]}
+    QuickConnectStarted:
+      description: >-
+        Approve the code in Jellyfin, then poll from the same browser session
+        for the same purpose. The code lasts at most ten minutes. A restart
+        or cancellation invalidates the browser attempt. A sleeping browser
+        can resume within the window. The server verifies and revokes an
+        approved login independently of browser polling. The encrypted device
+        challenge survives for cleanup until revocation or expiry. No profile
+        login token is stored.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, attempt, expiresAt, interval]
+            properties:
+              code: {type: string, pattern: '^[0-9]+$', description: Display code for Jellyfin Quick Connect}
+              attempt: {type: string, minLength: 1, description: Opaque browser attempt value distinct from the Jellyfin secret}
+              expiresAt: {type: string, format: date-time}
+              interval: {type: integer, minimum: 1, description: Seconds between polls}
+    SiloQuickConnectStarted:
+      description: >-
+        Open approveUrl, Silo's own approval page with the code filled in, then
+        poll from the same browser session for the same purpose. Nobody types the
+        code. Otherwise as QuickConnectStarted: the approved Silo login is signed
+        out at once and no token is stored.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code, attempt, expiresAt, interval, approveUrl]
+            properties:
+              code: {type: string, pattern: '^[0-9]+$', description: The Quick Connect code approveUrl carries}
+              attempt: {type: string, minLength: 1, description: Opaque browser attempt value distinct from the Quick Connect secret}
+              expiresAt: {type: string, format: date-time}
+              interval: {type: integer, minimum: 1, description: Seconds between polls}
+              approveUrl: {type: string, format: uri, description: "Silo's advertised public address followed by /activate?code="}
+    ProfileInvalid:
+      description: Invalid JSON, unexpected fields, invalid input or HTTP not permitted
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileUnauthorized:
+      description: A valid local session is required for private operations. Profile verification and sign-in failures do not identify the account.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileForbidden:
+      description: API key, wrong role or cross-origin request refused
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileMissing:
+      description: Saved connection or own link unavailable
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileConflict:
+      description: Choice unavailable, label or link conflict, or already signed in when starting a new sign-in
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    QuickConnectGone:
+      description: Quick Connect attempt missing, stale, canceled or expired. Start again.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileJSONRequired:
+      description: Use application/json
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileRateLimited:
+      description: Jellyfin and Emby share 10 starts per minute across linking and sign-in. Retry in a minute.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileUnavailable:
+      description: Account or session service unavailable
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    ProfileVerificationUnavailable:
+      description: Cannot verify the selected installation or its transport, or Quick Connect is unavailable
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    QuickConnectUnavailable:
+      description: Quick Connect could not start. Start a fresh attempt.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/ProfileError"}
+    HouseholdSources:
+      description: Saved movie and TV defaults
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              movie: {$ref: '#/components/schemas/HouseholdSource'}
+              tv: {$ref: '#/components/schemas/HouseholdSource'}
+    HouseholdTitles:
+      description: Public title cards without routing or playback information
+      content:
+        application/json:
+          schema: {type: array, items: {$ref: '#/components/schemas/HouseholdTitle'}}
+    HouseholdRequests:
+      description: Private request history or the single submitted request. Playback never changes availability.
+      content:
+        application/json:
+          schema: {type: array, items: {$ref: '#/components/schemas/HouseholdRequest'}}
+    ConnectionRequestFailed:
+      description: Connection request failed. Silo non-2xx HTTP responses include the method, endpoint path, HTTP status and sanitized problem detail, with no credentials or query strings. Silo transport failures and malformed 2xx bodies may omit the method, endpoint or status. Jellyfin and Emby return a fixed denial for HTTP 401 or 403. Emby also returns this denial when the profile lacks an explicit restricted library policy. Other upstream errors remain generic. A failed library listing never saves or changes a connection.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error: {type: string}
+              code: {type: string, enum: [silo_request_failed, jellyfin_access_denied, emby_access_denied], description: Sanitized server failure category}
+    PlexPINPending:
+      description: Plex authorization is pending; no connection was saved and no refresh was sent
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [pending]
+            properties:
+              pending: {type: boolean, enum: [true]}
+  securitySchemes:
+    arrWebhook:
+      type: http
+      scheme: basic
+      description: Per-arr credentials set through the authenticated connections API; use the existing arr webhook values when moving from Autoscan
+    session:
+      type: apiKey
+      in: cookie
+      name: curatebrr_session
+      description: The persisted scs session uses an HttpOnly, SameSite=Lax cookie scoped to baseUrl. Each sign-in sets the cookie and the stored session to expire 30 days later; requests do not extend it, and sign-out ends it at once. When secureCookie is enabled, the server sets and clears it with Secure.
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: Integration key belonging to the current owner. Account linking requires a browser session.
+  parameters:
+    HouseholdKind:
+      name: kind
+      in: query
+      required: true
+      schema: {type: string, enum: [movie, tv]}
+    ConnectionID:
+      name: id
+      in: path
+      required: true
+      schema: {type: string}
+  schemas:
+    ProfileError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: {type: string, description: A local explanation without credentials or raw upstream details}
+    ProfileLabel:
+      type: string
+      minLength: 1
+      description: >-
+        Public label unique within Jellyfin or Emby after Unicode case folding.
+        Start with a Unicode letter or decimal digit. Continue with letters,
+        combining marks, decimal digits, single spaces, hyphens, underscores
+        or straight or curly apostrophes. Omit private details. URLs, controls
+        and hidden formatting characters are invalid.
+    PublicProfileProvider:
+      type: object
+      additionalProperties: false
+      required: [id, kind, label, insecure]
+      properties:
+        id: {$ref: "#/components/schemas/ProfileProviderID"}
+        kind: {type: string, enum: [jellyfin, emby, silo]}
+        label: {$ref: "#/components/schemas/ProfileLabel"}
+        insecure: {type: boolean, description: The server detects HTTP on either leg for this request.}
+    ProfileProviderID:
+      type: string
+      minLength: 1
+      description: Opaque id from /auth/profile-providers. A connection id, installation id or address cannot select a target.
+    BrowserHTTP:
+      type: boolean
+      default: false
+      description: Send true when the browser uses HTTP. This cannot override the owner's transport policy.
+    OwnProfile:
+      type: object
+      additionalProperties: false
+      required: [id, kind, label, name, providers]
+      properties:
+        id: {type: integer, format: int64, minimum: 1, description: Local link id for unlinking}
+        kind: {type: string, enum: [jellyfin, emby, silo]}
+        label: {type: string, description: A current matching public label or the label saved at link time}
+        name: {type: string, description: Profile name when verified}
+        providers:
+          type: array
+          description: >-
+            Enabled choices for the same kind and installation. Can be empty.
+            Use only ids also returned by /auth/profile-providers for this request.
+          items: {$ref: "#/components/schemas/ProfileProviderID"}
+    RequestPermissions:
+      type: object
+      properties:
+        enabled: {type: boolean, default: false}
+        movies: {type: boolean, default: false}
+        tv: {type: boolean, default: false}
+        autoMovies: {type: boolean, default: false}
+        autoTV: {type: boolean, default: false}
+    Requester:
+      allOf:
+        - {$ref: '#/components/schemas/RequestPermissions'}
+        - type: object
+          required: [id, username, enabled, movies, tv, autoMovies, autoTV]
+          properties:
+            id: {type: string}
+            username: {type: string}
+    HouseholdSource:
+      type: object
+      required: [connectionId, arrGeneration]
+      properties:
+        connectionId: {type: string}
+        arrGeneration: {type: integer, format: int64, minimum: 0}
+    HouseholdTitle:
+      type: object
+      additionalProperties: false
+      required: [kind, titleId, title]
+      properties:
+        kind: {type: string, enum: [movie, tv]}
+        titleId: {type: integer, format: int64, description: TMDB movie or TVDB series ID}
+        title: {type: string}
+        year: {type: integer}
+        seasons: {type: array, items: {type: integer}}
+        poster: {type: string, format: uri}
+        pastRequests:
+          type: array
+          description: Own historical request IDs that no longer cover a new request for this title. Only included in title details when applicable.
+          items: {type: string}
+    HouseholdRequest:
+      type: object
+      additionalProperties: false
+      required: [id, kind, titleId, title, status]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [movie, tv]}
+        titleId: {type: integer, format: int64, minimum: 1, description: Public catalog identifier}
+        title: {type: string}
+        status: {type: string, enum: [pending, approved, declined, available]}
+        seasons: {type: array, items: {type: integer}}
+        allSeasons: {type: boolean}
+    ApprovalEdits:
+      allOf:
+        - {$ref: '#/components/schemas/RequestTarget'}
+        - {$ref: '#/components/schemas/RequestTagSelection'}
+        - type: object
+          properties:
+            overrideConnectionId: {type: string}
+    ApprovalReview:
+      type: object
+      required: [id, requesterId, kind, title, allSeasons, edits, destination, state, revision, reason, automatic]
+      properties:
+        id: {type: string}
+        requesterId: {type: string}
+        kind: {type: string, enum: [movie, tv]}
+        title: {type: string}
+        seasons: {type: array, items: {type: integer}}
+        allSeasons: {type: boolean}
+        choice: {type: string}
+        edits: {$ref: '#/components/schemas/ApprovalEdits'}
+        destination:
+          allOf:
+            - {$ref: '#/components/schemas/RequestTarget'}
+            - type: object
+              properties:
+                connectionId: {type: string}
+                generation: {type: integer, format: int64}
+                tags: {$ref: '#/components/schemas/RequestTags'}
+                reason: {type: string}
+                minimumAvailability: {type: string}
+                managed: {type: boolean}
+                needsReview: {type: boolean}
+        state: {type: string, enum: [pending, approving, reconfirm, approved, declined, superseded]}
+        revision: {type: integer, format: int64}
+        reason: {type: string}
+        automatic: {type: boolean}
+    TautulliImport:
+      type: object
+      required: [connectionId, plexConnectionId, serverId, status, error, beganAt, cutoff, recorderBoundary, rowsRead, total, imported, skippedCutoff, skippedOverlap, skippedMalformed, completedTrue, completedFalse, completedUnknown, siloOverlap, siloOverlapNote]
+      properties:
+        runId: {type: string}
+        datasetId: {type: string}
+        offset: {type: integer}
+        pass: {type: integer}
+        passNew: {type: integer}
+        passTotal: {type: integer}
+        passChanged: {type: boolean}
+        rowsFetched: {type: integer}
+        existing: {type: integer}
+        connectionId: {type: string}
+        plexConnectionId: {type: string}
+        serverId: {type: string}
+        status: {type: string, enum: [idle, running, done, error]}
+        error: {type: string, description: Sanitized failure and recovery message}
+        beganAt: {type: string, description: Original import start time or empty while idle}
+        cutoff: {type: string, description: Derived boundary or empty while idle}
+        recorderBoundary: {type: boolean}
+        rowsRead: {type: integer}
+        total: {type: integer}
+        imported: {type: integer}
+        skippedCutoff: {type: integer}
+        skippedOverlap: {type: integer}
+        skippedMalformed: {type: integer}
+        completedTrue: {type: integer}
+        completedFalse: {type: integer}
+        completedUnknown: {type: integer}
+        siloOverlap: {type: integer, nullable: true, description: "Potential overlap from Silo Plex import-run history_created counts, not individually matched plays"}
+        siloOverlapNote: {type: string}
+
+    StatsCount:
+      type: object
+      required: [plays, watchedSeconds, unknownWatched]
+      properties:
+        plays: {type: integer}
+        watchedSeconds: {type: number, nullable: true, description: Sum over plays that reported a play duration. Null when every play counted lacks one.}
+        unknownWatched: {type: integer, description: Plays with no play duration.}
+    StatsOption:
+      type: object
+      required: [value]
+      properties:
+        value: {type: string}
+        off: {type: string, enum: [period, filtered, one-server], description: Why the option cannot apply. Absent when it can.}
+    StatsShare:
+      type: object
+      required: [value, plays]
+      properties:
+        value: {type: string, nullable: true, description: Null when the media server did not report it.}
+        plays: {type: integer}
+    StatsTitle:
+      allOf:
+        - {$ref: "#/components/schemas/StatsCount"}
+        - type: object
+          required: [mediaType, tmdbId, tvdbId, name, artistId, people]
+          properties:
+            mediaType: {type: string, nullable: true, enum: [movie, episode, track, other, null]}
+            tmdbId: {type: integer, nullable: true}
+            tvdbId: {type: integer, nullable: true}
+            name: {type: string, nullable: true, description: The movie, series or artist name.}
+            artistId: {type: string, nullable: true, description: MusicBrainz artist id when Lidarr knows the artist by this name.}
+            people: {type: integer, description: Each person counts once across joined viewers. Each unjoined viewer counts separately.}
+    StatsTitleBoards:
+      type: object
+      description: Up to five movies, shows by series and artists by track artist. Each row uses the latest reported name in the selection. Empty boards are omitted.
+      properties:
+        movie: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/StatsTitle"}}
+        episode: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/StatsTitle"}}
+        track: {type: array, maxItems: 5, items: {$ref: "#/components/schemas/StatsTitle"}}
+    WatchStats:
+      type: object
+      required: [period, from, groupBy, show, splitBy, groupOptions, splitOptions, plays, watchedSeconds, unknownWatched, viewers, peak, lastPlayAt, chart, hours, weekdays, platforms, playMethods, topTitles, topViewers, leaderboards]
+      properties:
+        period: {type: string, enum: [7d, 30d, 90d, 1y, all]}
+        from: {type: string, format: date-time, nullable: true, description: Start of the period. Null for all time.}
+        groupBy: {type: string, enum: [day, week, month], description: The group the chart used.}
+        show: {type: string, enum: [plays, hours]}
+        splitBy: {type: string, enum: [none, type, server, viewer], description: The split the chart used.}
+        groupOptions: {type: array, items: {$ref: "#/components/schemas/StatsOption"}}
+        splitOptions: {type: array, items: {$ref: "#/components/schemas/StatsOption"}}
+        plays: {type: integer}
+        watchedSeconds: {type: number, nullable: true, description: Null when no play in the period reported a play duration.}
+        unknownWatched: {type: integer}
+        viewers: {type: integer, description: Distinct viewers with a play; the viewers joined into a person count as one.}
+        peak:
+          type: object
+          nullable: true
+          description: Most plays overlapping at once, and the latest start that reached it. Null with no plays.
+          required: [streams, at, directPlay, transcode]
+          properties:
+            streams: {type: integer}
+            directPlay: {type: integer, nullable: true, description: Independent peak of direct_play streams. Null when no play reported its method.}
+            transcode: {type: integer, nullable: true, description: Independent peak of transcode streams. Null when no play reported its method.}
+            at: {type: string, format: date-time}
+        lastPlayAt: {type: string, format: date-time, nullable: true, description: With no plays in the period, when the newest matching play ended at any time. Null otherwise.}
+        chart:
+          type: object
+          required: [series, buckets]
+          properties:
+            series:
+              type: array
+              description: One series with no split. Otherwise sorted by total, with unknown and others last.
+              items:
+                type: object
+                required: [key, name, total]
+                properties:
+                  key: {type: string, description: "all with no split; a media type or unknown; a media server kind; for the viewer split, viewer:<id> or person:<id> as in topViewers; or others."}
+                  name: {type: string, nullable: true, description: The viewer's name for a viewer series.}
+                  total: {type: number, nullable: true, description: Null for hours when no play in the series reported a play duration.}
+            buckets:
+              type: array
+              items:
+                type: object
+                required: [start, values, plays, unknownWatched]
+                properties:
+                  start: {type: string, format: date, description: Local first day of the bucket.}
+                  values: {type: array, items: {type: number, nullable: true}, description: "One value per series, in series order. Hours are in seconds; null when none of that series' plays in the bucket reported a play duration."}
+                  plays: {type: integer, description: Plays in the bucket.}
+                  unknownWatched: {type: integer, description: Plays in the bucket with no play duration.}
+        hours: {type: array, minItems: 24, maxItems: 24, items: {$ref: "#/components/schemas/StatsCount"}, description: Local hour of day 0 to 23.}
+        weekdays: {type: array, minItems: 7, maxItems: 7, items: {$ref: "#/components/schemas/StatsCount"}, description: Monday first.}
+        platforms: {type: array, items: {$ref: "#/components/schemas/StatsShare"}, description: Most plays first, unknown last.}
+        playMethods: {type: array, items: {$ref: "#/components/schemas/StatsShare"}, description: "direct_play, direct_stream, transcode, then unknown."}
+        topTitles:
+          type: array
+          description: Up to six titles by plays. Episodes count for their series and tracks for their artist.
+          items: {$ref: "#/components/schemas/StatsTitle"}
+        leaderboards:
+          type: object
+          required: [played, popular, libraries]
+          properties:
+            played:
+              allOf: [{$ref: "#/components/schemas/StatsTitleBoards"}]
+              description: Most plays or longest reported play duration, according to show. Unknown durations rank last.
+            popular:
+              allOf: [{$ref: "#/components/schemas/StatsTitleBoards"}]
+              description: Most distinct people, then most plays, regardless of show.
+            libraries:
+              type: array
+              maxItems: 5
+              description: Most plays or longest reported play duration by media server and library ID, with the last name read from that server's library list or the latest name reported in the selection. Without an ID, plays group by name or count in that server's unknown bucket.
+              items:
+                allOf:
+                  - {$ref: "#/components/schemas/StatsCount"}
+                  - type: object
+                    required: [serverKind, serverId, libraryId, name]
+                    properties:
+                      serverKind: {type: string, enum: [plex, silo, jellyfin, emby]}
+                      serverId: {type: string}
+                      libraryId: {type: string, nullable: true}
+                      name: {type: string, nullable: true}
+        topViewers:
+          type: array
+          description: Up to ten viewers or people by play duration; a person counts once.
+          items:
+            allOf:
+              - {$ref: "#/components/schemas/StatsCount"}
+              - type: object
+                required: [key, name, serverKind]
+                properties:
+                  key: {type: string, pattern: "^(viewer|person):[1-9][0-9]*$", description: "viewer:<id> for a viewer joined into no person, else person:<id>. A viewer split's series use the same keys."}
+                  name: {type: string}
+                  serverKind: {type: string, nullable: true, enum: [plex, silo, jellyfin, emby, null], description: Null for a person, which spans media servers.}
+    Play:
+      type: object
+      required: [id, serverKind, serverId, nativeId, source, viewerId, viewerName, mediaType, tmdbId, tvdbId, seasonNumber, episodeNumber, musicBrainzId, plexGuid, nativeItemId, libraryId, libraryName, title, seriesTitle, startedAt, endedAt, measured, watchedSeconds, pausedSeconds, durationSeconds, startPositionSeconds, endPositionSeconds, completed, playMethod, player, platform, clientIp, streamLocation]
+      properties:
+        id: {type: integer}
+        serverKind: {type: string, enum: [plex, silo, jellyfin, emby]}
+        serverId: {type: string}
+        nativeId: {type: string}
+        source: {type: string, enum: [silo, recorder, tautulli, jellyfin, emby]}
+        viewerId: {type: integer}
+        viewerName: {type: string, description: "Linked curatebrr username or, if unlinked, the username from the media server."}
+        mediaType: {type: string, nullable: true, enum: [movie, episode, track, other]}
+        tmdbId: {type: integer, nullable: true}
+        tvdbId: {type: integer, nullable: true}
+        seasonNumber: {type: integer, nullable: true}
+        episodeNumber: {type: integer, nullable: true}
+        musicBrainzId: {type: string, nullable: true}
+        plexGuid: {type: string, nullable: true}
+        nativeItemId: {type: string, nullable: true}
+        libraryId: {type: string, nullable: true, description: Library ID within this media server.}
+        libraryName: {type: string, nullable: true, description: Library name reported for this play or recovered from its item.}
+        title: {type: string, nullable: true}
+        seriesTitle: {type: string, nullable: true}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+        measured: {type: boolean, nullable: true}
+        watchedSeconds: {type: number, nullable: true}
+        pausedSeconds: {type: number, nullable: true}
+        durationSeconds: {type: number, nullable: true}
+        startPositionSeconds: {type: number, nullable: true}
+        endPositionSeconds: {type: number, nullable: true}
+        completed: {type: boolean, nullable: true}
+        playMethod: {type: string, nullable: true}
+        player: {type: string, nullable: true}
+        platform: {type: string, nullable: true}
+        clientIp: {type: string, nullable: true}
+        streamLocation: {type: string, nullable: true}
+    HistoryPlay:
+      allOf:
+        - {$ref: "#/components/schemas/Play"}
+        - type: object
+          required: [artistId, posterUrl]
+          properties:
+            artistId: {type: string, nullable: true, description: "MusicBrainz ID of the Lidarr artist a track play names; null when Lidarr knows no artist by that name, two artists share it, or Lidarr is unavailable. Always null for video."}
+            posterUrl: {type: string, format: uri-reference, nullable: true, description: "Remote TMDB or TVDB poster listed by Radarr or Sonarr for a movie or episode, or a local album cover path for a track. Never an arr’s own MediaCover URL. Null without a lookup. A missing local image returns 404."}
+    PlayDay:
+      type: object
+      required: [date, plays, watchedSeconds, unknownWatched]
+      properties:
+        date: {type: string, format: date, description: Local calendar day in the tz parameter's zone.}
+        plays: {type: integer}
+        watchedSeconds: {type: number, description: Sum of known play durations in seconds.}
+        unknownWatched: {type: integer, description: Plays on this day without a known play duration.}
+    WatchViewer:
+      type: object
+      required: [id, name, serverKind, lastSeenAt, personId]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        serverKind: {type: string, enum: [plex, silo, jellyfin, emby]}
+        lastSeenAt: {type: string, format: date-time}
+        personId: {type: integer, nullable: true, description: "The person associated by an owner join or verified link, or null."}
+    Person:
+      type: object
+      required: [id, name, linked, viewers]
+      description: >-
+        Viewers joined across media servers. Play stats count a person once. A person the owner joined always holds two
+        or more viewers. A linked person is formed by a user's linked accounts and changes only by linking and unlinking.
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        linked: {type: boolean}
+        viewers: {type: array, minItems: 1, items: {$ref: "#/components/schemas/WatchViewer"}}
+    LinkedPerson:
+      type: object
+      required: [id, name, accounts]
+      description: A user's person, formed by the accounts they linked by signing in to each.
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        accounts: {type: array, items: {$ref: "#/components/schemas/LinkedAccount"}}
+    LinkedAccount:
+      type: object
+      required: [kind, name, linkedAt, viewers]
+      description: >-
+        Owner view of a verified link. One Plex and one Silo account per user.
+        Jellyfin and Emby allow one profile per user per kind and installation.
+      properties:
+        kind: {type: string, enum: [plex, silo, jellyfin, emby]}
+        name: {type: string, description: "Plex display name, Silo username or the verified profile name."}
+        linkedAt: {type: string, format: date-time}
+        viewers: {type: array, items: {$ref: "#/components/schemas/LinkedViewer"}}
+    LinkedViewer:
+      type: object
+      required: [serverId, serverName, name, viewerId, serverRecorded]
+      description: Owner view of a Plex account on one server, a selected Silo profile or a verified Jellyfin or Emby profile.
+      properties:
+        serverId: {type: string}
+        serverName: {type: string, description: For Jellyfin and Emby this is the public label saved when the profile was linked.}
+        name: {type: string}
+        viewerId: {type: integer, nullable: true, description: Stored viewer, null until a play by it is recorded.}
+        serverRecorded: {type: boolean, description: Whether curatebrr has recorded any play on this server.}
+    AccountSignInStart:
+      type: object
+      additionalProperties: false
+      required: [code, authUrl, expiresAt]
+      properties:
+        code: {type: string, description: The code to approve; a Silo code is eight digits.}
+        authUrl: {type: string, format: uri, description: app.plex.tv for Plex, the Silo server's pairing page for Silo.}
+        expiresAt: {type: string, format: date-time}
+        interval: {type: integer, description: Silo only; seconds between polls.}
+    PersonSuggestion:
+      type: object
+      required: [name, viewers]
+      description: Viewers on more than one media server whose names match, ignoring case and spaces, that one person does not already hold. Only the owner joins them.
+      properties:
+        name: {type: string}
+        viewers: {type: array, minItems: 2, items: {$ref: "#/components/schemas/WatchViewer"}}
+    Addition:
+      type: object
+      required: [id, mediaType, title, seriesTitle, artist, artistId, tmdbId, tvdbId, seasonNumber, episodeNumber, addedAt, servers, posterUrl]
+      properties:
+        id: {type: string, description: Opaque card identifier.}
+        mediaType: {type: string, enum: [movie, episode, album]}
+        title: {type: string, nullable: true}
+        seriesTitle: {type: string, nullable: true}
+        artist: {type: string, nullable: true}
+        artistId: {type: string, nullable: true, description: MusicBrainz artist ID when matched in Lidarr.}
+        tmdbId: {type: integer, nullable: true}
+        tvdbId: {type: integer, nullable: true, description: Series TVDB ID for an episode.}
+        seasonNumber: {type: integer, nullable: true}
+        episodeNumber: {type: integer, nullable: true}
+        addedAt: {type: string, format: date-time, nullable: true}
+        servers: {type: array, minItems: 1, items: {type: string, enum: [plex, silo]}}
+        posterUrl: {type: string, nullable: true, description: Stored arr poster or local album cover path when available.}
+    Stream:
+      type: object
+      required: [id, connectionId, serverKind, serverName, viewerId, viewerName, mediaType, tmdbId, tvdbId, seasonNumber, episodeNumber, title, seriesTitle, state, positionSeconds, durationSeconds, observedAt, startedAt, pausedSeconds, playMethod, player, platform, clientIp, streamLocation, recordedBy, artistId, posterUrl]
+      properties:
+        id: {type: string, description: "Opaque stream ID. For Jellyfin and Emby this is the recorded observation ID."}
+        connectionId: {type: string}
+        serverKind: {type: string, enum: [plex, silo, jellyfin, emby]}
+        serverName: {type: string}
+        viewerId: {type: integer, nullable: true, description: Stored viewer, null until the viewer has a recorded play.}
+        viewerName: {type: string, description: "Linked curatebrr username or, if unlinked, the username from the media server."}
+        mediaType: {type: string, nullable: true, enum: [movie, episode, track, other]}
+        tmdbId: {type: integer, nullable: true}
+        tvdbId: {type: integer, nullable: true, description: The series TVDB id for an episode.}
+        seasonNumber: {type: integer, nullable: true}
+        episodeNumber: {type: integer, nullable: true}
+        title: {type: string, nullable: true}
+        seriesTitle: {type: string, nullable: true, description: The series for an episode, the artist for a track.}
+        state: {type: string, nullable: true, enum: [playing, paused, buffering]}
+        positionSeconds: {type: number, nullable: true, description: Position at observedAt.}
+        durationSeconds: {type: number, nullable: true}
+        observedAt: {type: string, format: date-time}
+        startedAt: {type: string, format: date-time, nullable: true}
+        pausedSeconds: {type: number, nullable: true}
+        playMethod: {type: string, nullable: true, enum: [direct_play, direct_stream, transcode]}
+        player: {type: string, nullable: true}
+        platform: {type: string, nullable: true}
+        clientIp: {type: string, nullable: true}
+        streamLocation: {type: string, nullable: true, enum: [local, remote]}
+        recordedBy: {type: string, enum: [recorder, silo, jellyfin, emby]}
+        artistId: {type: string, nullable: true, description: As HistoryPlay.artistId.}
+        posterUrl: {type: string, format: uri-reference, nullable: true, description: As HistoryPlay.posterUrl.}
+    StreamServer:
+      type: object
+      required: [connectionId, kind, name, available, failedAt, count]
+      properties:
+        connectionId: {type: string}
+        kind: {type: string, enum: [plex, silo, jellyfin, emby]}
+        name: {type: string}
+        available: {type: boolean}
+        failedAt: {type: string, format: date-time, nullable: true}
+        count: {type: integer, nullable: true, description: Null while the media server does not answer.}
+    StreamList:
+      type: object
+      required: [items, servers, count]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/Stream"}}
+        servers: {type: array, items: {$ref: "#/components/schemas/StreamServer"}}
+        count: {type: integer, nullable: true, description: Null unless every media server answered.}
+    ActivityMediaServer:
+      type: object
+      required: [connectionId, name, kind, url]
+      properties:
+        connectionId: {type: string}
+        name: {type: string}
+        kind: {type: string, enum: [silo, plex]}
+        url: {type: string, description: Credential-free public media-server URL}
+        nativeUrl: {type: string, description: "Origin-relative curatebrr URL including baseUrl, resolving the movie, series or album live when followed. Contains no connection revision. Omitted when the selected or confirming library is unknown"}
+    DestinationOptions:
+      type: object
+      properties:
+        qualityProfiles: {type: array, items: {type: object, properties: {id: {type: integer}, name: {type: string}}}}
+        rootFolders: {type: array, items: {type: object, properties: {id: {type: integer}, path: {type: string}}}}
+        defaults: {$ref: "#/components/schemas/RequestDefaults"}
+    RequestTags:
+      type: array
+      description: Existing tags on one connection. Match both ID and label. Duplicate selections merge by ID.
+      items:
+        type: object
+        required: [id, label]
+        properties:
+          id: {type: integer, format: int64, minimum: 1}
+          label: {type: string, minLength: 1}
+    RequestTagSelection:
+      type: object
+      description: Additional owner selections on the resolved connection. Send the same selections in preview and submission. The preview response combines them with the matching rule tags.
+      properties:
+        tags: {$ref: "#/components/schemas/RequestTags"}
+        tagConnectionId: {type: string, description: Required with nonempty tags.}
+        tagGeneration: {type: integer, format: int64, description: Connection generation from the tag list. Required with nonempty tags even if zero.}
+    RequestRule:
+      allOf:
+        - {$ref: "#/components/schemas/RequestTarget"}
+        - type: object
+          required: [name, kind, connectionId]
+          properties:
+            name: {type: string}
+            kind: {type: string, enum: [movie, tv, music]}
+            choice: {type: string, description: User-defined request label. Leave empty or omit for automatic routing.}
+            originalLanguage: {type: string, description: Video only. Two-letter TMDB code or empty for any language.}
+            anime: {type: boolean, description: TV only. Omit to match any series type.}
+            connectionId: {type: string}
+            tags: {$ref: "#/components/schemas/RequestTags"}
+            arrGeneration: {type: integer, format: int64}
+            destinationChanged: {type: boolean, readOnly: true}
+    RequestRoute:
+      allOf:
+        - {$ref: "#/components/schemas/RequestTarget"}
+        - type: object
+          required: [connectionId, reason, originalLanguage, managed]
+          properties:
+            connectionId: {type: string}
+            tags: {$ref: "#/components/schemas/RequestTags"}
+            arrGeneration: {type: integer, format: int64}
+            originalLanguage: {type: string, description: Empty when unknown.}
+            reason: {type: string}
+            managed: {type: boolean}
+            problem: {type: string}
+    RequestPreview:
+      allOf:
+        - {$ref: "#/components/schemas/RequestRoute"}
+        - type: object
+          required: [routeToken]
+          properties:
+            choices: {type: array, items: {type: string}, description: Available labels for this media type in rule order.}
+            routeToken: {type: string, description: Echo the latest confirmed value with the same request inputs. Empty when blocked.}
+            options: {$ref: "#/components/schemas/DestinationOptions"}
+            collection: {type: object, properties: {tmdbId: {type: integer, format: int64}, name: {type: string}}}
+            detailsProblem: {type: string}
+            parts:
+              type: array
+              items:
+                allOf:
+                  - {$ref: "#/components/schemas/RequestRoute"}
+                  - type: object
+                    properties:
+                      tmdbId: {type: integer, format: int64}
+    RequestTarget:
+      type: object
+      properties:
+        qualityProfileId: {type: integer}
+        rootFolderPath: {type: string}
+    RequestDefaults:
+      allOf:
+        - {$ref: "#/components/schemas/RequestTarget"}
+        - type: object
+          required: [qualityProfileId, rootFolderPath]
+          description: One defaults row per arr connection. Saving requires a positive standard quality profile and a nonempty root folder. Wrong-kind fields and unknown fields are rejected.
+          properties:
+            minimumAvailability:
+              type: string
+              enum: ["", announced, inCinemas, released]
+              description: Radarr only. Empty or omitted means inCinemas.
+            anime:
+              allOf:
+                - {$ref: "#/components/schemas/RequestTarget"}
+              description: Sonarr only. Each blank field falls back to the standard field. Omitted when unset.
+    RequestReadFields:
+      type: object
+      description: Additive fields on list and detail reads. Missing poster, link or library evidence is omitted. The title is empty when no title metadata has been saved yet. Submission responses also include these additive fields.
+      properties:
+        watch:
+          type: object
+          description: Completed plays on any media server. Omitted when none match or the store cannot answer. Movie watched and total are 1 and viewers counts distinct viewers. Series watched counts distinct reported season/episode pairs within requested seasons, including reported zeros and excluding nulls. The count is capped at the latest positive requested episode total when known; otherwise total is omitted and the count remains visible without claiming Watched. Viewer and time identify the most recent matching completed play. Music requests are unchanged. Does not replace acquisition or media-server evidence.
+          required: [watched, viewers, viewerName, endedAt]
+          properties:
+            watched: {type: integer}
+            total: {type: integer, minimum: 1, description: "Requested episode total, or 1 for a movie. Omitted when the requested episode total is unknown."}
+            viewers: {type: integer}
+            viewerName: {type: string, description: "Linked curatebrr username or, if unlinked, the username from the media server."}
+            endedAt: {type: string, format: date-time}
+        kind: {type: string, enum: [movie, series, artist, release]}
+        title: {type: string}
+        posterUrl: {type: string, format: uri, description: "Remote arr poster or cover URL without credentials, query or fragment"}
+        arrUrl: {type: string, format: uri, description: "Known managed title on the original current arr connection, without credentials, query or fragment"}
+        arrStatus: {type: string, enum: [imported, missing, removed], description: "Current stored arr files or removal state. Imported does not imply media-server confirmation."}
+        progressStatus: {type: string, enum: [requested, searching, downloading, imported, confirmed], description: "One server must confirm the current movie files or all requested aired episodes. A selected Silo library takes priority for the files it covers, even offline. Silo catalog matches survive midnight. Recorded mismatches block confirmation. Plex, Jellyfin and Emby require a current mapped path and matching positive size. Jellyfin and Emby require separate refresh confirmation. Only a comparison completed today in the configured time zone can fill a gap in Plex refresh evidence. Split coverage leaves the request imported."}
+        confirmedBy: {type: string, description: "Name of the media server that confirmed this request. Omitted until one server covers the whole request."}
+        progressProblems: {type: array, items: {type: string}, description: "Visible acquisition or agreement problems. Unknown, stale, held and unreadable evidence never establishes success."}
+        progressHistory:
+          type: array
+          description: Recorded intent and observed acquisition events only. Skipped phases are not invented. Later upgrades and removals retain earlier events.
+          items:
+            type: object
+            required: [status, at]
+            properties:
+              status: {type: string, enum: [requested, searching, downloading, imported, confirmed, removed]}
+              at: {type: string, format: date-time}
+        ongoing: {type: boolean, description: "TV scope includes unaired episodes or All seasons, which also includes future seasons."}
+        progressCounts:
+          type: object
+          description: Requested TV episode scope. Aired confirmation is distinct from whole-season or future completion.
+          properties:
+            total: {type: integer}
+            aired: {type: integer}
+            unaired: {type: integer}
+            unknown: {type: integer}
+            imported: {type: integer}
+            confirmed: {type: integer, description: "Individually confirmed episodes, possibly on different servers. Use progressStatus for the whole request."}
+            downloading: {type: integer}
+        mediaServers:
+          type: array
+          description: Stored evidence from selected media-server libraries. matched means current-file agreement from a catalog snapshot without a receipt. present means identity-only presence in a revision-valid catalog snapshot, without current-file verification. Identity presence never replaces a receipt status. Title reads include an unknown row with a reason when no observation answers. Native title links resolve live on detail reads only. List reads omit them.
+          items: {$ref: "#/components/schemas/RequestServer"}
+    RequestServer:
+      type: object
+      required: [connectionId, name, kind, status]
+      properties:
+        connectionId: {type: string}
+        name: {type: string}
+        kind: {type: string, enum: [silo, plex, jellyfin, emby]}
+        url: {type: string, format: uri, description: "Configured service URL without credentials, query or fragment"}
+        nativeUrl: {type: string, format: uri, description: "Current native title URL resolved for a detail read, omitted from lists and when identity or service is unavailable. Contains no credentials."}
+        libraryId: {type: string}
+        status: {type: string, enum: [pending, retry, mismatch, confirmed, deleted, matched, present, unknown]}
+        inLibrary: {type: boolean, description: "Identity seen in a selected, revision-valid catalog snapshot. May accompany an existing status without changing it. Never true for a deleted receipt. Omitted when false."}
+        reason: {type: string, description: "Explanation when library state is unknown. An absent identity observation does not prove absence from the library."}
+    RequestMovie:
+      type: object
+      required: [tmdbId]
+      properties:
+        posterUrl: {type: string, format: uri, description: "Remote arr poster or cover URL when supplied"}
+        id: {type: integer, format: int64}
+        tmdbId: {type: integer, format: int64}
+        imdbId: {type: string}
+        title: {type: string}
+        titleSlug: {type: string}
+        year: {type: integer}
+        overview: {type: string}
+        hasFile: {type: boolean}
+    TMDBCollectionRef:
+      type: object
+      required: [tmdbId, name]
+      properties:
+        tmdbId: {type: integer, format: int64}
+        name: {type: string}
+    TMDBUnavailable:
+      type: object
+      required: [status, reason]
+      properties:
+        status: {type: string, enum: [unavailable]}
+        reason: {type: string}
+    CollectionSubmission:
+      type: object
+      required: [collection, requests]
+      properties:
+        collection:
+          allOf:
+            - {$ref: "#/components/schemas/TMDBCollectionRef"}
+            - type: object
+              required: [monitoring]
+              properties:
+                monitoring: {type: string, enum: [monitored, pending, failed]}
+                tagFailures: {type: array, description: TMDB IDs of movies whose tags could not be applied. Retrying checks the whole collection and can add missing movies unless they already have an accepted request on the selected server., items: {type: integer, minimum: 1}}
+                problem: {type: string}
+        requests: {type: array, items: {$ref: "#/components/schemas/MovieRequest"}}
+    MovieRequest:
+      allOf:
+        - {$ref: "#/components/schemas/RequestReadFields"}
+        - {$ref: "#/components/schemas/RequestTarget"}
+        - type: object
+          required: [tmdbId]
+          properties:
+            id: {type: string}
+            ownerId: {type: string}
+            connectionId: {type: string}
+            tmdbId: {type: integer, format: int64}
+            movie: {allOf: [{$ref: "#/components/schemas/RequestMovie"}], nullable: true}
+            state: {type: string, enum: [requested, accepted, failed]}
+            problem: {type: string}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+    RequestRecord:
+      oneOf:
+        - {$ref: "#/components/schemas/MovieRequest"}
+        - {$ref: "#/components/schemas/SeriesRequest"}
+        - {$ref: "#/components/schemas/MusicRequest"}
+    RequestSeries:
+      type: object
+      required: [tvdbId]
+      properties:
+        posterUrl: {type: string, format: uri, description: "Remote arr poster or cover URL when supplied"}
+        id: {type: integer, format: int64}
+        tvdbId: {type: integer, format: int64}
+        title: {type: string}
+        titleSlug: {type: string}
+        year: {type: integer}
+        overview: {type: string}
+        seriesType: {type: string, enum: [standard, daily, anime]}
+        monitored: {type: boolean}
+        monitorNewItems: {type: string, enum: [all, none]}
+        seasons:
+          type: array
+          items:
+            type: object
+            properties:
+              seasonNumber: {type: integer, minimum: 0}
+              monitored: {type: boolean}
+              statistics:
+                type: object
+                description: Supplied Sonarr season statistics for a managed series only; omitted when unavailable. Zero counts remain explicit.
+                properties:
+                  episodeFileCount: {type: integer}
+                  episodeCount: {type: integer}
+    SeriesRequest:
+      description: A new series' quality profile and root folder resolve after the Sonarr lookup, so a request that failed before then has qualityProfileId 0 and an empty rootFolderPath.
+      allOf:
+        - {$ref: "#/components/schemas/RequestReadFields"}
+        - {$ref: "#/components/schemas/RequestTarget"}
+        - type: object
+          required: [tvdbId]
+          properties:
+            id: {type: string}
+            ownerId: {type: string}
+            connectionId: {type: string}
+            tvdbId: {type: integer, format: int64}
+            series: {allOf: [{$ref: "#/components/schemas/RequestSeries"}], nullable: true}
+            seasons: {type: array, items: {type: integer, minimum: 0}}
+            allSeasons: {type: boolean, description: Includes all existing and future seasons. Re-requests use the submitted scope; rejected attempts leave earlier accepted monitoring active.}
+            progress:
+              type: object
+              properties:
+                total: {type: integer}
+                current: {type: integer, description: Episodes with a current Sonarr file, regardless of media server confirmation}
+                downloading: {type: integer}
+                episodes:
+                  type: array
+                  description: Requested episode evidence from the latest successful Sonarr read.
+                  items:
+                    type: object
+                    properties:
+                      id: {type: integer, format: int64}
+                      season: {type: integer}
+                      airDateUtc: {type: string, description: "Sonarr air date when known. Missing or unreadable dates count as unknown."}
+                      file:
+                        type: object
+                        properties:
+                          path: {type: string}
+                          size: {type: integer, format: int64}
+            state: {type: string, enum: [requested, accepted, failed]}
+            problem: {type: string}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+    MusicSearch:
+      type: object
+      properties:
+        artists: {type: array, items: {$ref: "#/components/schemas/RequestArtist"}}
+        albums: {type: array, items: {$ref: "#/components/schemas/RequestAlbum"}}
+        musicbrainz:
+          type: object
+          description: Present when name lookup tries the MusicBrainz fallback. Unavailability leaves successful Lidarr results intact.
+          required: [available]
+          properties:
+            available: {type: boolean}
+            problem: {type: string}
+    RequestArtist:
+      type: object
+      properties:
+        posterUrl: {type: string, format: uri, description: "Remote arr poster or cover URL when supplied"}
+        id: {type: integer}
+        foreignArtistId: {type: string, format: uuid}
+        artistName: {type: string}
+        monitored: {type: boolean}
+        libraryStatus: {$ref: "#/components/schemas/MusicLibraryStatus"}
+        arrUrl: {type: string, description: Current credential-free Lidarr artist URL when managed}
+    Discovery:
+      type: object
+      required: [status, rows]
+      properties:
+        status: {type: string, enum: [available, unavailable], description: unavailable when the TMDB rows could not be read.}
+        rows: {type: array, items: {$ref: "#/components/schemas/DiscoveryRow"}}
+    DiscoveryRow:
+      type: object
+      required: [name, kind, row, status, cards]
+      properties:
+        name: {type: string, enum: [Trending movies, Trending TV, Upcoming movies, Upcoming albums]}
+        kind: {type: string, enum: [movie, tv, album]}
+        row: {type: string, enum: [trending, upcoming]}
+        status: {type: string, enum: [available, unknown], description: unknown when this row could not be read.}
+        reason: {type: string, description: "Why the row is empty, failed or incomplete, such as \"No known releases in the Lidarr calendar window\"."}
+        cards: {type: array, items: {$ref: "#/components/schemas/DiscoveryCard"}}
+        source: {type: string}
+        coverage: {type: string}
+        window: {type: string}
+        albums: {type: array, items: {$ref: "#/components/schemas/UpcomingAlbum"}, description: Upcoming albums row only.}
+    DiscoveryCard:
+      type: object
+      required: [tmdbId, kind, title, overview, managedBy, targets]
+      properties:
+        tmdbId: {type: integer}
+        tvdbId: {type: integer, description: TV only, when TMDB maps the series to TVDB.}
+        kind: {type: string, enum: [movie, tv]}
+        title: {type: string}
+        overview: {type: string}
+        posterUrl: {type: string, format: uri}
+        managedBy: {type: array, items: {$ref: "#/components/schemas/DiscoveryArr"}, description: Connections that already have the title.}
+        targets: {type: array, items: {$ref: "#/components/schemas/DiscoveryArr"}, description: Connections that do not already have the title.}
+        reason: {type: string, description: Why the title cannot be requested.}
+    DiscoveryArr:
+      type: object
+      required: [connectionId, name]
+      properties:
+        connectionId: {type: string}
+        name: {type: string, description: The connection's name, so a card can say where the title lives without reading the connection list.}
+    UpcomingAlbum:
+      allOf:
+        - {$ref: "#/components/schemas/RequestAlbum"}
+        - type: object
+          required: [connectionId, releaseDate]
+          properties:
+            connectionId: {type: string, description: The Lidarr connection whose calendar listed the album.}
+            releaseDate: {type: string, format: date-time}
+    RequestAlbum:
+      type: object
+      properties:
+        posterUrl: {type: string, format: uri, description: "Remote arr poster or cover URL when supplied"}
+        id: {type: integer}
+        foreignAlbumId: {type: string, format: uuid}
+        title: {type: string}
+        albumType: {type: string}
+        year: {type: integer}
+        source: {type: string, enum: [lidarr, musicbrainz]}
+        artist: {$ref: "#/components/schemas/RequestArtist"}
+        libraryStatus: {$ref: "#/components/schemas/MusicLibraryStatus"}
+        arrUrl: {type: string, description: Current credential-free Lidarr album URL when managed}
+    MusicLibraryStatus:
+      type: object
+      description: Selected Plex music library evidence. Counts describe observed catalog content, never a whole-discography claim. Full coverage requires independently known release identities and track totals. Read failures, conflicting identities and unavailable completeness remain Unknown.
+      properties:
+        status: {type: string, enum: [In library, Partially in library, Not in library, Unknown]}
+        coverageScope: {type: string}
+        completenessKnown: {type: boolean}
+        observedAlbums: {type: integer}
+        observedTracks: {type: integer, description: Tracks actually read for a release scope. Unscoped artist searches report zero and do not read tracks.}
+        servers: {type: array, items: {type: object, additionalProperties: true}}
+    MusicRequest:
+      allOf:
+        - {$ref: "#/components/schemas/RequestReadFields"}
+        - {$ref: "#/components/schemas/RequestTarget"}
+        - type: object
+          required: [artistMbid]
+          properties:
+            id: {type: string}
+            ownerId: {type: string}
+            connectionId: {type: string}
+            artistMbid: {type: string, description: Resolved MusicBrainz artist identity. May be empty when release resolution fails before the artist is known.}
+            releaseGroupId: {type: string}
+            artist: {$ref: "#/components/schemas/RequestArtist"}
+            album: {$ref: "#/components/schemas/RequestAlbum"}
+            state: {type: string, enum: [requested, waiting, accepted, failed], description: Waiting means Lidarr is finishing the artist add or a later acquisition call needs retry. Waiting requests resume after restart without a webhook.}
+            problem: {type: string}
+            libraryStatus: {$ref: "#/components/schemas/MusicLibraryStatus"}
+            createdAt: {type: string, format: date-time}
+            updatedAt: {type: string, format: date-time}
+    TitlePlay:
+      type: object
+      required: [viewerName, title, seasonNumber, episodeNumber, startedAt, endedAt, plays, completed, positionSeconds, durationSeconds, source]
+      properties:
+        viewerName: {type: string, description: "Linked curatebrr username or, if unlinked, the username from the media server."}
+        title: {type: string, nullable: true}
+        seasonNumber: {type: integer, nullable: true}
+        episodeNumber: {type: integer, nullable: true}
+        startedAt: {type: string, format: date-time}
+        endedAt: {type: string, format: date-time}
+        plays: {type: integer, description: Plays this row stands for; a movie row is one play, a series row one episode for one viewer or person, an artist row one track.}
+        completed: {type: boolean, nullable: true}
+        positionSeconds: {type: number, nullable: true}
+        durationSeconds: {type: number, nullable: true}
+        source: {type: string, enum: [silo, recorder, tautulli, jellyfin, emby]}
+        album: {type: string, description: "Track plays only: the Lidarr album holding the track, matched on its MusicBrainz track or recording ID, else on a title only one album holds. Absent when unknown."}
+    TitleWatch:
+      type: object
+      required: [plays, shortPlays, lastPlayedAt, viewers, units]
+      properties:
+        plays: {type: integer}
+        shortPlays: {type: integer, description: Short video plays of the title, left out of plays, viewers and units as History hides them. History lists them with short=show.}
+        lastPlayedAt: {type: string, format: date-time, nullable: true}
+        viewers:
+          type: array
+          items:
+            type: object
+            required: [key, name, servers, plays, completed, units, latest]
+            description: A viewer, or a person counted once with the plays of every viewer joined into it. Short video plays stay out, as in Watch stats and History.
+            properties:
+              key: {type: string, description: '"person:<id>" for a person, otherwise "viewer:<id>", as Watch stats keys them.'}
+              name: {type: string, description: The person's name, or the viewer's.}
+              servers:
+                type: array
+                description: Media servers the plays came from, newest play first, each name once.
+                items:
+                  type: object
+                  required: [kind, name]
+                  properties:
+                    kind: {type: string, enum: [plex, silo, jellyfin, emby]}
+                    name: {type: string, nullable: true, description: Connection name of the media server, when one still syncs it.}
+              plays: {type: integer}
+              completed: {type: boolean, nullable: true, description: True when any play completed; null when no play reported completion.}
+              units: {type: integer, nullable: true, description: Completed episodes for a series or played tracks for an artist; null for movies and when no play reported completion.}
+              latest: {$ref: "#/components/schemas/TitlePlay"}
+        units: {type: array, maxItems: 50, items: {$ref: "#/components/schemas/TitlePlay"}, description: Newest first. Plays by date for a movie, by episode and viewer or person for a series, by track for an artist.}
+    TitleRefresh:
+      type: object
+      required: [rows, events]
+      properties:
+        rows:
+          type: array
+          items:
+            type: object
+            required: [id, serverId, server, serverKind, arr, sourceKind, state, note, folder, at, sentAt, retryAt, finishedAt, receipt, mismatch]
+            properties:
+              id: {type: string, description: Activity event log id.}
+              serverId: {type: string}
+              server: {type: string}
+              serverKind: {type: string, enum: [plex, silo, jellyfin, emby]}
+              library: {type: string}
+              arr: {type: string}
+              sourceKind: {type: string, enum: [radarr, sonarr, lidarr]}
+              state: {type: string, enum: [Waiting, Held, Sent, Sent to new location, "Left to Silo's daily scan", Confirmed, Retried, Mismatch]}
+              note: {type: string}
+              folder: {type: string}
+              at: {type: string, format: date-time, nullable: true, description: The held folder's last activity, when Waiting's quiet period ends, or when the state was reached.}
+              sentAt: {type: string, format: date-time, nullable: true}
+              retryAt: {type: string, format: date-time, nullable: true}
+              finishedAt: {type: string, format: date-time, nullable: true}
+              receipt: {type: array, items: {$ref: "#/components/schemas/UIFile"}}
+              mismatch: {nullable: true, description: "An unresolved mismatch on this server, also when the row's state is Held or Waiting.", allOf: [{$ref: "#/components/schemas/UIMismatch"}]}
+              albums:
+                type: object
+                required: [confirmed, latest, latestAt]
+                properties:
+                  confirmed: {type: integer}
+                  latest: {type: string}
+                  latestAt: {type: string, format: date-time}
+        events:
+          type: array
+          maxItems: 5
+          items:
+            type: object
+            required: [id, occurredAt, server, state, detail]
+            properties:
+              id: {type: string}
+              occurredAt: {type: string, format: date-time}
+              server: {type: string}
+              state: {type: string}
+              detail: {type: string}
+    UIActivity:
+      type: object
+      required: [items, summary, arrs, servers]
+      properties:
+        items: {type: array, items: {$ref: "#/components/schemas/UIActivityRow"}}
+        summary:
+          type: object
+          required: [confirmedToday, awaitingConfirmation, held, mismatches]
+          properties:
+            confirmedToday: {type: integer}
+            awaitingConfirmation: {type: integer}
+            held: {type: integer}
+            mismatches: {type: integer}
+        arrs: {type: array, items: {type: string}}
+        servers:
+          type: array
+          items:
+            type: object
+            properties:
+              id: {type: string}
+              name: {type: string}
+    UIActivityRow:
+      type: object
+      required: [id, title, detail, arr, sourceKind, serverId, server, state, occurredAt, note, titleRef]
+      properties:
+        id: {type: string, description: Opaque event and server identity}
+        title: {type: string}
+        detail: {type: string}
+        arr: {type: string}
+        sourceKind: {type: string, enum: [radarr, sonarr, lidarr]}
+        serverId: {type: string}
+        server: {type: string}
+        state:
+          type: string
+          enum: [Waiting, Held, Sent, Sent to new location, "Left to Silo's daily scan", Confirmed, Retried, Mismatch]
+        occurredAt: {type: string, format: date-time}
+        note: {type: string}
+        titleRef:
+          nullable: true
+          description: The title page the row's name opens; null when the arr title has no TMDB or TVDB id, or Lidarr sent no artist MusicBrainz id.
+          type: object
+          required: [kind]
+          properties:
+            kind: {type: string, enum: [movie, series, artist]}
+            tmdbId: {type: integer}
+            tvdbId: {type: integer}
+            foreignArtistId: {type: string}
+    UITitleEvents:
+      type: object
+      required: [title, detail, events]
+      properties:
+        title: {type: string}
+        detail: {type: string}
+        events:
+          type: array
+          items:
+            type: object
+            required: [id, occurredAt, server, state, detail]
+            properties:
+              id: {type: string}
+              occurredAt: {type: string, format: date-time}
+              server: {type: string}
+              state: {type: string}
+              detail: {type: string}
+    UIFile:
+      type: object
+      required: [path, size]
+      properties:
+        path: {type: string}
+        size: {type: integer, format: int64}
+    UIMismatches:
+      type: object
+      required: [items, lastCompare]
+      properties:
+        lastCompare: {type: string, format: date-time, nullable: true}
+        items:
+          type: array
+          items: {$ref: "#/components/schemas/UIMismatch"}
+    UIMismatch:
+      type: object
+      required: [id, activityId, title, detail, arr, server, serverKind, expected, actual, since, notified]
+      properties:
+        id: {type: string}
+        activityId: {type: string}
+        title: {type: string}
+        detail: {type: string}
+        arr: {type: string}
+        sourceKind: {type: string, enum: [radarr, sonarr, lidarr], description: Omitted for files the media server reports that no arr knows}
+        server: {type: string}
+        serverKind: {type: string, enum: [silo, plex, jellyfin, emby]}
+        expected: {type: array, items: {$ref: "#/components/schemas/UIFile"}}
+        actual: {type: array, items: {$ref: "#/components/schemas/UIFile"}}
+        since: {type: string, format: date-time}
+        notified: {type: boolean, nullable: true, description: Null when delivery status was not recorded}
+    UIServers:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [id, name, kind, url, libraries, healthy, anchor, heldCount, readyCount, lastPass, nextPass, confirmedCount, build, capabilities, consecutiveFailures]
+            properties:
+              id: {type: string}
+              name: {type: string}
+              kind: {type: string, enum: [silo, plex, jellyfin, emby]}
+              url: {type: string, description: Sanitized connection endpoint}
+              libraries: {type: array, items: {type: string}}
+              healthy: {type: boolean, description: Server is reachable and any configured storage anchor is present}
+              anchor:
+                type: object
+                required: [state, path]
+                properties:
+                  state: {type: string, enum: ["Not configured", Present, Missing]}
+                  path: {type: string, description: Absolute marker path or an empty string when disabled}
+              heldCount: {type: integer}
+              readyCount: {type: integer}
+              lastPass: {type: string, format: date-time, nullable: true}
+              nextPass: {type: string, format: date-time, nullable: true}
+              confirmedCount: {type: integer, nullable: true}
+              build: {type: string}
+              capabilities:
+                type: object
+                required: [folderRefresh, filePathSize, observedAt]
+                properties:
+                  folderRefresh: {type: boolean, nullable: true}
+                  filePathSize: {type: boolean, nullable: true}
+                  observedAt: {type: string, format: date-time, nullable: true}
+              consecutiveFailures: {type: integer}
+    PlexPIN:
+      type: object
+      required: [id, code, clientId]
+      properties:
+        id: {type: integer, format: int64}
+        code: {type: string}
+        clientId: {type: string, description: Reuse the client identifier from PIN creation}
+    ConnectionFields:
+      type: object
+      properties:
+        kind: {type: string, enum: [plex, silo, jellyfin, emby, radarr, sonarr, lidarr, discord, tautulli]}
+        name: {type: string}
+        url: {type: string, description: "Base URL. URL user information, query strings and fragments are write-only; Discord URLs are entirely write-only. Discord can use credential for its complete webhook URL. Emby uses its API base including /emby. Jellyfin and Emby require HTTP(S) with an optional base path and no user information, query or fragment. Every Jellyfin or Emby request sends the token to this server. Plain HTTP transmits it in cleartext. Use HTTPS or a protected network path."}
+        profileId: {type: string, description: "Silo profile chosen from profile discovery; sent as X-Profile-Id for catalog reads, scans and connection tests. Library and profile discovery omit this header."}
+        pathMapping:
+          type: object
+          description: >-
+            Replace the arr prefix with the media server prefix. New connections use unchanged paths.
+            Omitting this field on PUT keeps the current mapping if kind and full URL match exactly.
+            When changing either, include the mapping to keep it.
+            Send an empty object or two empty strings to clear it. Jellyfin and Emby allow mappings and reject nonempty profileId.
+          properties:
+            from: {type: string}
+            to: {type: string}
+        selectedLibraries:
+          type: array
+          description: Explicit library IDs; empty selects none. Jellyfin and Emby verify selected collection membership before file refresh. Comparison is unavailable.
+          items: {type: string}
+    Connection:
+      allOf:
+        - {$ref: "#/components/schemas/ConnectionFields"}
+        - type: object
+          properties:
+            id: {type: string}
+            arrGeneration: {type: integer, format: int64, minimum: 0, readOnly: true, description: Current instance generation for owner source selection}
+            webhookCredentialsSet:
+              type: boolean
+              readOnly: true
+              description: Whether an inbound webhook username and password hash are stored. Credentials are never returned. Clearing credentials changes this to false.
+            webhookURL:
+              type: string
+              readOnly: true
+              description: Full arr webhook URL built from publicURL, baseUrl and this connection ID. When a proxy also requires Basic authentication, use the same path on the same-host instance loopback port with the arr webhook credentials. Empty for non-arr connections or when publicURL is unset; set publicURL in config.toml to enable it.
+            health:
+              $ref: "#/components/schemas/ServerHealth"
+            libraries:
+              type: array
+              items: {$ref: "#/components/schemas/Library"}
+    ServerHealth:
+      type: object
+      readOnly: true
+      description: Persisted connection health. Radarr and Sonarr report the latest poll outcome. Media servers report health and capability observations. Unproven capability is not a reachability failure. A configured storage anchor is checked live before refreshes.
+      properties:
+        connectionId: {type: string}
+        failures: {type: integer, minimum: 0, maximum: 3}
+        unhealthy: {type: boolean}
+        lastError: {type: string, description: Sanitized arr poll, server health or file refresh failure. A successful identity check alone cannot clear a refresh denial.}
+        build: {type: string}
+        refreshCapable: {type: boolean}
+        itemFiles: {type: boolean}
+        refreshStatus: {type: string, enum: [unproven, proven, missing]}
+        itemFilesStatus: {type: string, enum: [unproven, proven, missing]}
+        probeTitleId: {type: string, description: Optional sample learned from a successful item read}
+        outageId: {type: string}
+        availableSince: {type: string, format: date-time}
+    SiloProfile:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+    Library:
+      type: object
+      description: Jellyfin lists visible collection folders from UserViews. Emby lists collection folders from the restricted profile’s Views, matching policy by GUID. Pass the returned opaque ID unchanged when saving. It binds the folder item ID to the installation and library GUID. Rediscover libraries if either changes. Both leave paths empty. Physical coverage is checked live during dispatch.
+      properties:
+        type: {type: string, description: Library type when reported by the server}
+        id: {type: string}
+        name: {type: string}
+        paths:
+          type: array
+          items: {type: string}
+    User:
+      type: object
+      required: [username]
+      properties:
+        username: {type: string}
+        apiKeySet: {type: boolean, description: Whether an integration API key exists; returned by /api/auth/me only}
+  requestBodies:
+    JellyfinStart:
+      required: true
+      description: Begin a fresh attempt on one Jellyfin provider. Replaces the browser's previous attempt.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [provider]
+            properties:
+              provider: {$ref: "#/components/schemas/ProfileProviderID"}
+              browserHTTP: {$ref: "#/components/schemas/BrowserHTTP"}
+    QuickConnectPoll:
+      required: true
+      description: Send the attempt value returned at initiation. A display code is insufficient.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [attempt]
+            properties:
+              attempt: {type: string, minLength: 1}
+    EmbyProof:
+      required: true
+      description: >-
+        Send the password once to the selected Emby provider. No redirects
+        or retries on other servers. The temporary session must be revoked
+        before success. Neither password nor sign-in token is retained.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [provider, username, password]
+            properties:
+              provider: {$ref: "#/components/schemas/ProfileProviderID"}
+              browserHTTP: {$ref: "#/components/schemas/BrowserHTTP"}
+              username: {type: string, pattern: '\S'}
+              password: {type: string, minLength: 1, format: password, writeOnly: true}
+    ConnectionInput:
+      required: true
+      content:
+        application/json:
+          schema:
+            allOf:
+              - {$ref: "#/components/schemas/ConnectionFields"}
+              - type: object
+                required: [kind]
+                properties:
+                  credential:
+                    type: string
+                    writeOnly: true
+                    description: Token, API key, or full Discord webhook URL. Omit on PUT to retain the saved value. Jellyfin takes a restricted user access token. Emby takes a dedicated restricted device credential in the form profileID:accessToken with a 32-digit hexadecimal profile ID. Both require a credential on creation or any change to the complete URL or kind, including a proxy base path change.
+                  webhookUsername:
+                    type: string
+                    writeOnly: true
+                    description: Radarr, Sonarr or Lidarr inbound basic-auth username. Saving credentials requires a username containing a non-whitespace character and a non-empty password, otherwise 400. The username is stored and compared exactly as supplied. Omit on PUT to retain it. An explicitly empty or whitespace-only username paired with an empty password clears credentials and refuses webhooks until new ones are set. Never returned.
+                  webhookPassword:
+                    type: string
+                    format: password
+                    writeOnly: true
+                    description: Radarr, Sonarr or Lidarr inbound basic-auth password. Stored as an encrypted Argon2id hash. Saving credentials requires a non-empty username and password, otherwise 400. Omit on PUT to retain it. Send an explicitly empty or whitespace-only username with an empty password to clear credentials. Never returned.
+                  plexPin:
+                    allOf:
+                      - {$ref: "#/components/schemas/PlexPIN"}
+                    description: Plex only. Exchanges a claimed PIN on the server. Supplying both plexPin and credential returns 400; owner tokens are never returned. A fresh PIN can replace a saved token.
+    Credentials:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [username, password]
+            properties:
+              username: {type: string, minLength: 1}
+              password: {type: string, minLength: 1, format: password}

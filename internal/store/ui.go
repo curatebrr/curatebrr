@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"time"
+)
+
+// ErrNotMismatch rejects manual retries for stale or resolved observations.
+var ErrNotMismatch = errors.New("title is not a current mismatch")
+
+// UIRefreshTitleID round-trips source-scoped title IDs and containing folders.
+func UIRefreshTitleID(r RefreshConfirmation) string {
+	data, _ := json.Marshal([]any{r.ConnectionID, r.Folder, r.TitleID})
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+
+// ManualRefreshTarget reads only a current terminal mismatch, never an obsolete
+// endpoint or target revision. Invalid keys share the non-mismatch error.
+func (s *Store) ManualRefreshTarget(ctx context.Context, serverID, titleID string) (RefreshConfirmation, error) {
+	var r RefreshConfirmation
+	data, err := base64.RawURLEncoding.DecodeString(titleID)
+	if err != nil {
+		return r, ErrNotMismatch
+	}
+	var key []json.RawMessage
+	if json.Unmarshal(data, &key) != nil || len(key) != 3 {
+		return r, ErrNotMismatch
+	}
+	var source, folder string
+	var id int64
+	if json.Unmarshal(key[0], &source) != nil || json.Unmarshal(key[1], &folder) != nil || json.Unmarshal(key[2], &id) != nil {
+		return r, ErrNotMismatch
+	}
+	var record string
+	err = s.db.QueryRowContext(ctx, `SELECT r.record FROM refresh_confirmations r
+	 JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
+	 WHERE r.server_id = ? AND r.connection_id = ? AND r.folder = ? AND r.title_id = ? AND r.state = 'mismatch'
+	 AND (EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision)
+	 OR (r.origin = 'compare' AND r.target_revision = 'compare'
+	 AND NOT EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id)))
+	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = r.folder)`, serverID, source, folder, id).Scan(&record)
+	if errors.Is(err, sql.ErrNoRows) {
+		return r, ErrNotMismatch
+	}
+	if err != nil {
+		return r, err
+	}
+	err = json.Unmarshal([]byte(record), &r)
+	return r, err
+}
+
+// ResetMismatch reserves the existing target without affecting another media
+// server's observation. A queued manual attempt retains the terminal receipt
+// fields until acceptance, so a fatal rejection can restore the entire record.
+func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation) (_ *HeldRefresh, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := reserveManualTarget(ctx, tx, previous); err != nil {
+		return nil, err
+	}
+	if err := requeueFiles(ctx, tx, previous); err != nil {
+		return nil, err
+	}
+	next := previous
+	next.State = ConfirmationPending
+	data, err := json.Marshal(next)
+	if err != nil {
+		return nil, err
+	}
+	updated, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = 'pending'
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'mismatch' AND target_revision = ? AND server_revision = ?
+	 AND EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id AND t.revision = refresh_confirmations.target_revision)
+	 AND EXISTS (SELECT 1 FROM connections c WHERE c.id = refresh_confirmations.server_id AND c.revision = refresh_confirmations.server_revision)
+	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`, string(data), previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision)
+	if err != nil {
+		return nil, err
+	}
+	n, err := updated.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n == 0 {
+		return nil, ErrNotMismatch
+	}
+	// The original sent time predates its terminal mismatch and retains the
+	// folder's already elapsed quiet period. New activity remains independently
+	// fenced by refresh_pending and ClaimHeldRefresh.
+	if err := mergeHeldRefresh(ctx, tx, previous.ServerID, previous.Folder, previous.FirstSentAt); err != nil {
+		return nil, err
+	}
+	h := HeldRefresh{ServerID: previous.ServerID, Folder: previous.Folder}
+	var activity string
+	if err := tx.QueryRowContext(ctx, "SELECT revision, activity_at FROM refresh_held WHERE server_id = ? AND folder = ?", h.ServerID, h.Folder).Scan(&h.Revision, &activity); err != nil {
+		return nil, err
+	}
+	h.ActivityAt, err = time.Parse(time.RFC3339Nano, activity)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.signalRefresh()
+	return &h, nil
+}
+
+// First comparisons are state-only and deliberately create no refresh targets.
+// An explicit manual attempt supplies the missing target using the existing
+// arr-owned or server-owned representation. Its original revision preserves the
+// terminal receipt for exact restoration if the media server rejects the call.
+func reserveManualTarget(ctx context.Context, tx *sql.Tx, previous RefreshConfirmation) error {
+	var revision string
+	err := tx.QueryRowContext(ctx, `SELECT revision FROM refresh_targets
+	 WHERE connection_id = ? AND folder = ? AND title_id = ?`, previous.ConnectionID, previous.Folder, previous.TitleID).Scan(&revision)
+	if err == nil {
+		if revision != previous.TargetRevision {
+			return ErrNotMismatch
+		}
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if previous.Origin != "compare" || previous.TargetRevision != "compare" {
+		return ErrNotMismatch
+	}
+	if previous.ConnectionID != previous.ServerID {
+		source := Connection{ID: previous.ConnectionID, Kind: previous.SourceKind}
+		if source.Kind != "radarr" && source.Kind != "sonarr" {
+			return ErrNotMismatch
+		}
+		if err := queueConfirmationTarget(ctx, tx, source, ArrEvent{TitleID: previous.TitleID}, previous.Folder, previous.Absent, previous.RetryFolder, previous.Removal); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE refresh_targets SET revision = ?
+		 WHERE connection_id = ? AND folder = ? AND title_id = ?`, previous.TargetRevision, previous.ConnectionID, previous.Folder, previous.TitleID)
+		return err
+	}
+	data, err := json.Marshal(previous)
+	if err != nil {
+		return err
+	}
+	absent, err := json.Marshal(previous.Absent)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO refresh_targets (connection_id, folder, title_id, revision, absent, removal, fallback_folder, compare_record)
+	 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, string(absent), previous.Removal, previous.RetryFolder, string(data))
+	return err
+}
+
+// LastPass returns the latest pass for this server revision.
+func (s *Store) LastPass(ctx context.Context, serverID string) (time.Time, error) {
+	var at string
+	err := s.db.QueryRowContext(ctx, `SELECT p.last_pass_at FROM confirmation_passes p
+	 JOIN connections c ON c.id = p.server_id AND c.revision = p.server_revision WHERE p.server_id = ?`, serverID).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339Nano, at)
+}
+
+// RecordUIPass records completed pass attempts, including attempts with no due
+// confirmations. It adds no historical values when the migration is applied.
+func (s *Store) RecordUIPass(ctx context.Context, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO confirmation_passes (server_id, server_revision, last_pass_at)
+	 SELECT id, revision, ? FROM connections WHERE kind IN ('silo', 'plex', 'jellyfin', 'emby')
+	 ON CONFLICT(server_id) DO UPDATE SET server_revision = excluded.server_revision, last_pass_at = excluded.last_pass_at`, at.UTC().Format(time.RFC3339Nano))
+	if err == nil {
+		s.NotifyUI()
+	}
+	return err
+}
+
+// LidarrSentReceipt records delivery without claiming music confirmation.
+type LidarrSentReceipt struct {
+	ServerID string
+	Folder   string
+	SentAt   time.Time
+}
+
+// LidarrSent lists music refresh deliveries, newest first.
+func (s *Store) LidarrSent(ctx context.Context) ([]LidarrSentReceipt, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT server_id, folder, sent_at FROM lidarr_refresh_receipts ORDER BY sent_at DESC, server_id, folder")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := make([]LidarrSentReceipt, 0)
+	for rows.Next() {
+		var receipt LidarrSentReceipt
+		var at string
+		if err := rows.Scan(&receipt.ServerID, &receipt.Folder, &at); err != nil {
+			return nil, err
+		}
+		receipt.SentAt, err = time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, err
+		}
+		result = append(result, receipt)
+	}
+	return result, rows.Err()
+}
+
+// RecordUIRefreshSent runs before a held delivery can retire. Only manually
+// queued pending rows retain FinishedAt; normal receipts never reset.
+// Lidarr gets a delivery receipt only, with no confirmation state.
+func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, folder string, at time.Time, gone bool) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.record FROM refresh_confirmations r
+	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
+	 WHERE r.server_id = ? AND r.folder = ? AND r.server_revision = ? AND r.state = 'pending'`, server.ID, folder, server.Revision)
+	if err != nil {
+		return err
+	}
+	var pending []RefreshConfirmation
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		var r RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &r); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		if !r.FinishedAt.IsZero() {
+			pending = append(pending, r)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, r := range pending {
+		r.FirstSentAt = at.UTC()
+		r.Origin = ""
+		r.RetryAt, r.FinishedAt, r.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}
+		r.Seen = nil
+		if gone && r.Removal && len(r.Absent) > 0 && len(r.Expected) == 0 {
+			r.DailyScanAfter = s.dailyScanAfter(at)
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, origin = ''
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ?`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision); err != nil {
+			return err
+		}
+	}
+	var lidarr bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM connections c JOIN arr_events e ON e.connection_id = c.id
+	 WHERE c.kind = 'lidarr' AND e.title_key = ? AND e.event_key LIKE 'lidarr:%')`, folder).Scan(&lidarr); err != nil {
+		return err
+	}
+	if lidarr && !gone {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO lidarr_refresh_receipts (server_id, folder, sent_at) VALUES (?, ?, ?)
+		 ON CONFLICT(server_id, folder) DO UPDATE SET sent_at = excluded.sent_at`, server.ID, folder, at.UTC().Format(time.RFC3339Nano)); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.NotifyUI()
+	return nil
+}
+
+// RestoreManualMismatch restores only the still-current manual attempt after a
+// completed rejection or retirement without sending. Retiring that claimed
+// hold in the same transaction keeps an unsent attempt out of passes, including
+// after recovery or restart.
+func (s *Store) RestoreManualMismatch(ctx context.Context, server Connection, held HeldRefresh) (_ bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return false, err
+	}
+	// Selection changes can retire a hold for an older server revision. Restore
+	// its original observation only while this exact held attempt is current.
+	var current bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM refresh_held
+	 WHERE server_id = ? AND folder = ? AND revision = ?)`, held.ServerID, held.Folder, held.Revision).Scan(&current); err != nil {
+		return false, err
+	}
+	if !current {
+		return false, nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT r.record FROM refresh_confirmations r
+	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
+	 WHERE r.server_id = ? AND r.folder = ? AND r.state = 'pending'`, server.ID, held.Folder)
+	if err != nil {
+		return false, err
+	}
+	var restored []RefreshConfirmation
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return false, errors.Join(err, rows.Close())
+		}
+		var r RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &r); err != nil {
+			return false, errors.Join(err, rows.Close())
+		}
+		if !r.FinishedAt.IsZero() {
+			restored = append(restored, r)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return false, err
+	}
+	if len(restored) == 0 {
+		return false, nil
+	}
+	for _, r := range restored {
+		previous, err := json.Marshal(r)
+		if err != nil {
+			return false, err
+		}
+		r.State = ConfirmationMismatch
+		data, err := json.Marshal(r)
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = 'mismatch'
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ? AND record = ?`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision, string(previous)); err != nil {
+			return false, err
+		}
+	}
+	if err := retireHold(ctx, tx, held); err != nil {
+		return false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	s.NotifyUI()
+	return true, nil
+}

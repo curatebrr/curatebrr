@@ -1,0 +1,180 @@
+---
+name: verify-refresh-queue
+description: Model-check curatebrr's targeted-refresh queue (refresh_pending, refresh_held, and the dispatch scheduler and workers that drain them) with TLC, to prove a change cannot drop a refresh a media server still owes or start the same folder dispatch twice. Use when a change touches internal/dispatch/dispatch.go, runner.go or manual.go, internal/store/refresh.go or held.go, RecordRetrySent, AdvanceConfirmation, the confirmation pass, the connection fences (currentConnection in internal/store/health.go, and when internal/store/connections.go rotates a connection's revision or credential_revision), or any SQL that writes refresh_pending or refresh_held, and before trusting a refactor of the dispatcher.
+---
+
+# Verify the refresh queue
+
+When Radarr, Sonarr or Lidarr reports an import, rename or delete, curatebrr queues the containing folder in `refresh_pending`, waits for the quiet period, and sends one targeted refresh to each Silo or Plex server whose selected libraries cover it. Jellyfin and Emby use the same folder schedule for changed video files in `refresh_files`. An unreachable server's refresh moves to `refresh_held` and is sent when the server comes back. Many goroutines, a restart, and new activity can interleave with any of this. Unit tests cover the orders someone thought of; this check covers every order inside the model's bounds.
+
+All paths are relative to the repository root. `Q=.agents/skills/verify-refresh-queue`.
+
+## The promises
+
+| Property | Plain sentence | Harm if broken |
+| --- | --- | --- |
+| `NoLostRefresh` | While any arr activity in a folder has not been covered by a refresh that a media server accepted, `refresh_pending` or that server's `refresh_held` row still records it. | A new or renamed file never appears in Silo or Plex, and nothing retries it, not even after a restart. |
+| `NoDuplicateDispatch` | Two in-flight folder dispatches never carry the same observed revisions. | While one slow request waits, every scheduler wake-up starts another identical refresh against the media server. |
+| `EventuallyDelivered` | Once every media server stays reachable, every owed refresh is delivered. | Work stays queued or held for ever even though the server is back. |
+
+Coverage credits only the activity included in the second target check or the successful held claim. Folder refreshes may cover later activity as well. A file batch succeeds only after every eligible change is accepted. Partial transient failures retain work. New activity during delivery has its own revision.
+
+## Does my change touch it?
+
+CI runs `scripts/test-drift.sh` and `scripts/drift.sh --check` on every pull request. The check compares the exact covered file contents and current writer list with the sync fingerprint below. It also requires the writer list to match `expected_writers`. Even a whitespace-only edit requires a new fingerprint. CI does not run TLC.
+
+Run the history check first. It lists commits and uncommitted edits to covered files since the sync commit, and every SQL write to the two queue tables that differs from the table below.
+
+```sh
+bash $Q/scripts/drift.sh
+```
+
+Exit 0 means nothing covered changed. Exit 1 means read each listed change against the coverage table. A change touches the model when it alters one of the rows below: what a step reads or writes, which transaction it runs in, its condition, or its order relative to the steps around it. Formatting, logging, the confirmation records themselves, and the HTTP client internals do not. For such a change, record "no effect" and explain why in the PR. Follow "Update the model for an intended change", including the model checks and new fingerprint, before CI can pass.
+
+### Coverage: code to model
+
+Each model action is one indivisible step in the code: one SQLite transaction, one read, or one step under `Service.mu`. The one exception is `HeldRecordSent`, which joins `RecordRetrySent` and `CompleteHeldRefresh`; both require the captured connection and claimed revision. An edit between the two transactions can retain already-accepted work; joining them cannot hide a lost refresh.
+
+| Code | Model action in `$Q/model/RefreshQueue.tla` |
+| --- | --- |
+| `store.queueFolder` (`internal/store/refresh.go`), inside the arr event transaction | `ArrActivity` |
+| `Service.schedule` folder loop, `covered`, `revisionOf` (`internal/dispatch/dispatch.go`) | `ScheduleFolder`, `Covered`, `Reserved` |
+| `refreshServer`: first `RefreshTargets` observed-vector check (`internal/store/confirmation.go`), `ErrRefreshChanged` | `FirstCheck`, `Observed` |
+| `refreshServer`: `s.gate.Available` | `GateCheck` |
+| `refreshServer`: `HoldPendingRefresh` when unavailable | `HoldUnavailable`, `HoldIfObserved` |
+| `refreshServer`: `s.db.HeldRefresh` | `ReadHeld` |
+| `refreshServer`: second `RefreshTargets` observed-vector check | `SecondCheck` |
+| `Service.refresh` or all required sends in `refreshFiles` leave; accepted (nil or `silo.ErrPathNotFound`) | `SendRefresh`, `RefreshAccepted` |
+| `transientRefreshFailure` then `HoldPendingRefresh` | `RefreshFailed`, `HoldFailed` |
+| old-credential HTTP rejection covers no activity; completion still checks the captured fence | `RefreshRejected`, `CompleteFolder` |
+| `RecordRetrySent(held)` after acceptance (`internal/store/confirmation.go`) | `RecordSent` |
+| `refreshFolder` join + `store.CompleteRefresh`, including atomic connection revision and credential fences | `CompleteFolder` |
+| `Service.finish` / `release`, called from `Run` (`internal/dispatch/runner.go`) | `ReleaseFolder` |
+| `Service.schedule` held loop, `heldFlight` | `ScheduleHeld`, `hpc` |
+| `SendHeldNow` (`internal/dispatch/manual.go`) | `SendHeldNowPressed` |
+| `refreshHeld`: `PendingRefreshFolder`, `s.gate.Available` | `HeldPendingCheck`, `HeldGateCheck` |
+| `store.ClaimHeldRefresh` (`internal/store/held.go`), including inactive retry deletion | `ClaimHeld` |
+| `refreshHeld`: `Service.refresh` or `refreshFiles`, accepted, transient or old-credential rejection | `HeldSend`, `HeldAccepted`, `HeldFailed`, `HeldRejected` |
+| `refreshHeld`: `RecordRetrySent(c, h)` then `CompleteHeldRefresh(c, h)`, with the captured connection fence | `HeldRecordSent` |
+| `store.HoldPendingRefresh` + `mergeHeldRefresh` | `HoldIfObserved` |
+| `Service.Pass`: `PendingConfirmations` read (`internal/dispatch/passes.go`) | `ReadConfirmations` |
+| `passFolder`: acquire `heldFlight` before slow title reads | `BeginPass` |
+| `store.AdvanceConfirmation`: pending to retry transaction, with target/endpoint/state and pending-row fences, then merge and conditional retry flag | `AdvanceRetry` |
+| `deliverRetry`: read the merged hold while the pass owns `heldFlight` | `PassDelivery` |
+| connection evidence revision edit or earlier title target removal, without clearing its hold | `InvalidateRetry` |
+| credential-only edit retaining observations and holds, staling captured pass, folder and held calls | `RotateCredential`, stale `AdvanceRetry`, `CompleteFolder` and `HeldRecordSent` |
+| process restart: memory lost, SQLite kept | `Restart` |
+| health gate answer changes | `GateFlips` |
+
+### Writers of the queue tables
+
+`scripts/drift.sh` keeps both lists. It scans every Go and SQL file under `internal`, tracked or untracked, except tests, for `INSERT`, `REPLACE`, `DELETE` or `UPDATE` on either table, in any case and across line breaks, and for every call to `queueFolder`, `mergeHeldRefresh`, `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh`, `ClaimHeldRefresh`, `RecordRetrySent` `AdvanceConfirmation` or `retireHold`. It cannot see a table name built at run time; do not write one. A new store function that writes either table belongs in the scanner's call list. A new writer, or a writer that moved, must be added to the model or to "Not verified" below, and to the script's `expected_writers`. After changing the scanner, run `bash $Q/scripts/test-drift.sh`.
+
+SQL writers:
+
+| Writer | Statement | In the model |
+| --- | --- | --- |
+| `queueFolder` | DELETE, INSERT `refresh_pending` | `ArrActivity` |
+| `CompleteRefresh` | DELETE `refresh_pending` by revision after checking every captured connection and credential in the same transaction | `CompleteFolder` |
+| `HoldPendingRefresh`, `mergeHeldRefresh` | UPDATE, DELETE, INSERT `refresh_held` | `HoldIfObserved` (clears the retry flag on merge) |
+| `ClaimHeldRefresh` | UPDATE `refresh_held` revision | `ClaimHeld` |
+| `retireHold` | DELETE the revision-matched hold and release its file receipts when no pending activity remains | `ClaimHeld`, `RecordSent`, `HeldRecordSent` |
+| `AdvanceConfirmation` | merge then UPDATE `retry = TRUE` only for a missing or already-retry hold | `AdvanceRetry` |
+| `SaveLibraryCompare` | compare-only UPDATE `refresh_pending`, UPDATE and DELETE `refresh_held` | not modelled |
+| `resetReplacedArr` | DELETE an arr's `refresh_pending` | not modelled |
+
+Callers of the write helpers:
+
+| Caller | Calls | In the model |
+| --- | --- | --- |
+| `ClaimHeldRefresh`, `CompleteHeldRefresh`, `RecordRetrySent` | `retireHold` | `ClaimHeld`, `HeldRecordSent`, `RecordSent` |
+| `RestoreManualMismatch` | `retireHold` | not modelled |
+| `queueArrEvent`, `SaveLidarrWebhook` | `queueFolder` | `ArrActivity` |
+| `refreshFolder` | `CompleteRefresh` | `CompleteFolder` |
+| `passFolder` | `AdvanceConfirmation` | `AdvanceRetry` |
+| `refreshServer` | `HoldPendingRefresh` (unavailable, transient failure, unavailable retry fallback) | `HoldUnavailable`, `HoldFailed` |
+| `refreshServer` | `RecordRetrySent`, `CompleteHeldRefresh` | `RecordSent` |
+| `refreshHeld` | `ClaimHeldRefresh`, `RecordRetrySent`, `CompleteHeldRefresh` | `ClaimHeld`, `HeldRecordSent` |
+| `HoldPendingRefresh` | `mergeHeldRefresh` | `HoldIfObserved` |
+| `retireUnsentHeld` (ineligible folder, compare-only hold with no targets) | `CompleteHeldRefresh` | not modelled |
+| `AdvanceConfirmation` | `mergeHeldRefresh` (retry hold, preserving ordinary work) | `AdvanceRetry` |
+| `ResetMismatch` | `mergeHeldRefresh` (manual hold) | not modelled |
+| `SaveLibraryCompare` | `mergeHeldRefresh`, `queueFolder` (compare-only) | not modelled |
+| `HoldRefresh` (tests only) | `mergeHeldRefresh` | not modelled |
+
+The foreign keys `ON DELETE CASCADE` from `connections` (migrations 0007 and 0008) also delete rows from both tables; connection deletes are not verified.
+
+## Run
+
+```sh
+bash $Q/scripts/check.sh              # Safety, TwoServers, Liveness
+bash $Q/scripts/check.sh Safety       # one config
+python3 -I $Q/scripts/mutants.py      # each property still fails on a known break
+```
+
+`check.sh` fetches tla2tools 1.7.4 into `~/.cache/curatebrr-formal` and checks its SHA-256. It uses a local Java 11 or later, or else the pinned `eclipse-temurin:17-jre-jammy` image through Docker. It prints one block per config and exits 0 only if every config reports `Model checking completed. No error has been found.` On failure it keeps the full TLC output and prints its path.
+
+Run `mutants.py` after any change to the model. `complete-ignores-connection-fence` removes the combined stale-activity and connection-fence guard on pending completion. `held-complete-ignores-connection-fence` removes the captured connection guard on held completion and must lose held work after an old-credential rejection. The pending mutant's counterexample rotates a captured credential, receives a rejection that covers no activity, and consumes the pending rows. `internal/store/health.go`, which owns `currentConnection`, is in the drift fingerprint. Each mutant applies one code break to a copy of the model and must be caught; a mutant that is not caught means the model lost the ability to fail. A mutant whose text is gone from the model must be rewritten to break the same thing in the new model. `retry-merge-overwrites-ordinary` restores the old unconditional retry flag. Its counterexample reads confirmations, holds new arr activity during folder dispatch, completes the pending rows, merges the retry, invalidates it, and deletes the mixed hold without sending. A pure retry has no arr obligation, so dropping only that retry is intended.
+
+Run the model checks on a development machine or in CI.
+
+## Read a result
+
+If TLC reports a violation, open the output file that `check.sh` keeps. Read the error trace one state at a time.
+
+When a property fails, decide whether it is a real bug or a modelling error:
+
+1. Replay the path against the code, one step per action, with the coverage table. For each step, open the code and confirm it can happen at that point: the reads and writes, the transaction boundary, and the condition.
+2. If any step cannot happen in the code, for example because the code does two of the model's steps in one transaction, or checks a condition the model leaves out, the model is wrong. Fix the model to describe the code, say what was wrong, and rerun. Never weaken a property to make it pass.
+3. If every step can happen, it is a bug. Report it with the path told in the code's words, the harm in one sentence, and the commit that introduced it. A Go test in `internal/dispatch` that drives the same order through a fake store or the real SQLite store is the strongest evidence. Do not change product code to make the check pass unless the user asks.
+
+## Update the model for an intended change
+
+1. Read the diff for each row the drift check flagged.
+2. Change the matching action so it again does what the code does, from the code and before rerunning. Keep one indivisible step in the code as one action. Update the action's comment to name the code.
+3. If the promise itself changed on purpose, change the property only with evidence from the change (doc comment, tests, commit message), and record the old and new wording in the PR.
+4. Run `check.sh`, then `mutants.py`. Add a mutant for any new guard you modelled that a promise depends on. A guard no promise depends on goes in the list under "Not verified".
+5. Update the coverage and writer tables and `expected_writers` in `scripts/drift.sh` for any changed writers.
+6. After the model change, `check.sh`, and `mutants.py` pass, run `bash $Q/scripts/drift.sh --fingerprint`. Paste its output into `Sync fingerprint:` below. For a change with no model effect, record "no effect" and the reason in the PR, run both checks, then record the fingerprint.
+7. Leave the sync commit as is, or move it forward on a later maintenance sweep after reviewing its history.
+
+## What is verified
+
+- **Model:** one containing folder; every server's selected libraries cover it. Each server starts with one pending confirmation for an earlier, already-sent title. Modelled arr activity belongs to other titles, so it leaves that earlier target revision unchanged. A bounded connection edit or target removal makes the earlier confirmation inactive. Retry work does not increment arr activity or create an owed arr refresh.
+- **Safety:** two arr sources, one media server, three arr events, two concurrent folder dispatches, one transient failure, one gate flip, one restart, one confirmation snapshot, one evidence invalidation or credential edit. Jellyfin and Emby credential edits invalidate evidence. Other media server credential edits preserve evidence while rejecting an in-flight pass and both pending and held consumption by an old-credential result.
+- **TwoServers:** Silo and Plex fanned out from the same dispatch, with two arr events and the same dispatch, failure, gate and restart bounds. Retry passes and invalidations are disabled in this config. The same fan-out bounds apply after the credential split.
+- **Liveness:** `EventuallyDelivered` with two arr events, one server, the Safety bounds otherwise, and weak fairness on every step the program takes by itself. Arr activity, gate flips, restarts, transient failures, retry invalidations and the send-now button get no fairness. No symmetry, because TLC's symmetry reduction is unsound for temporal properties. TLC explored 15,628,816 distinct states.
+- **Retry bounds:** Safety and Liveness allow one confirmation snapshot and one event that invalidates evidence or rotates credentials per behaviour. TwoServers disables both new actions to retain its original fan-out coverage at a tractable cost; the single-server configs cover retry interleavings and invalidation. The snapshot happens before the pass takes `heldFlight`. Folder dispatch can interleave while the pass owns that lock; held dispatch cannot. A restart forgets the snapshot but retains the confirmation and retry flag.
+- **Symmetry:** sources, servers and slots are model values that no action singles out, so Safety and TwoServers check one representative per relabelling (`Symmetry` in the spec). Keep it that way: an action that names a particular source or server breaks the reduction, and those configs must then drop `SYMMETRY`.
+- **Why this complements the Go tests:** at the sync commit, removing the revision match from `RecordRetrySent`'s DELETE leaves `go test ./internal/store/ ./internal/dispatch/` green, and this check fails on it in seconds.
+- **Time:** the quiet period, the 30-second held cadence and Silo's 429 waits only delay steps. The model lets any step happen at any time, which includes every timing.
+- **Assumptions:** an arr reports activity after the file is on disk; SQLite transactions are serializable; revisions are unique (`rand.Text()`).
+
+## Not verified
+
+- Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
+
+- Retry HTTP details (`retryRefresh`, fallback folders, and retry receipt timestamps), compare-only holds (`SaveLibraryCompare`), manual refresh (`RefreshNow`, `ResetMismatch`), and `RestoreManualMismatch`. The shared retry flag rule is modelled; the compare-only flag and its send eligibility are not.
+- Individual stale-send and quiet-period guards are not negative controls: the `ClaimHeldRefresh` revision and pending-row fences, the stale activity result that keeps `CompleteRefresh` from running on its own, and the observed-activity checks (`FirstCheck`, `SecondCheck`, `HoldIfObserved`). The atomic `CompleteRefresh` connection fence is a negative control through `complete-ignores-connection-fence`, which drops pending work after an old-credential rejection. That mutant removes both stale activity and connection fencing together; it does not isolate the stale-activity guard. The atomic `CompleteHeldRefresh` connection fence has its own `held-complete-ignores-connection-fence` negative control. In particular, the model reads the retry flag from the revision-matched row instead of retaining a separate flag snapshot in the held worker. That abstraction is valid with the revision fence present; it cannot establish what happens if that fence is removed.
+- Which failures count as transient. The model chooses failure or acceptance freely; `transientRefreshFailure` and `refreshRetryGuard` (`internal/dispatch/rate_limit.go`) decide it in the code. A change that makes a transient failure count as accepted loses the refresh and still passes.
+- Current-credential rejections that are not transient. The code consumes them by policy; their queue transitions match acceptance, so the model treats them as accepted. Old-credential rejections instead use `RefreshRejected` or `HeldRejected`, which cover no activity and rely on the atomic completion fences.
+- The credential fence on `AdvanceConfirmation` rejects a pass begun with the old token without invalidating its observation. `RotateCredential` models that rejection with a stale pass state. The queue properties do not depend on this guard, so it has no queue-property mutant; Go tests cover the rejected commit and a fresh pass. The post-HTTP `currentRefreshConnection` checks keep pending or held work for a fresh credential attempt, like the existing stale-send paths. `CompleteRefresh` also checks both captured connection revisions atomically when consuming pending rows, including a rotation after that post-HTTP check. `CompleteHeldRefresh` checks both captured revisions in its delete transaction as well; `RotateCredential` stales held workers and `HeldRejected` reaches that terminal write without covering activity.
+- The `RefreshTargets` fence after the claim in `refreshHeld` (`store.ErrRefreshChanged`). It ends the attempt and keeps its rows, so the code keeps work the model may complete. A trace of this path found no lost refresh, but the model does not check it. The two `refreshServer` fences are `FirstCheck` and `SecondCheck`.
+- Eligibility and library selection (`connections.EligiblePath`), connection deletes, and `resetReplacedArr`, which drops an arr's pending rows on purpose. Connection edits and target removals are modelled only as invalidation of the earlier confirmation; their other effects are outside the model.
+- Storage errors. They only leave rows queued for the next attempt.
+- More than one folder, more events, dispatches or servers than the bounds above, and the HTTP clients themselves.
+- Album confirmation (`recordAlbumsSent`, `RunAlbumChecks`, `CheckAlbums`). It reads and writes only `album_checks`, `album_confirmations` and `plex_guids`, never a queue table, `inFlight` or `heldFlight`.
+
+## Sync
+
+The module path change has no effect on queue behavior. Only imports and comments changed in the covered files.
+
+Sync commit: `root`
+
+Sync fingerprint: f837e64786451c2962b10d973aad6a479f82f11b5f7a05121f646016eee4f0f9
+
+The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
+
+The fingerprint is CI's merge gate. It hashes each covered file's contents in the script's fixed order, separated by NUL bytes, then the sorted scanner output over every non-test Go and SQL file under `internal`. It contains no file metadata or absolute checkout paths. It survives squash merges because it depends on content rather than a branch commit SHA.
+
+For an intended change, update the model or record "no effect", run `check.sh`, run `mutants.py`, then record `scripts/drift.sh --fingerprint`. Keep the sync commit unchanged during the PR. Move it forward on a later sweep only after reading every change that `scripts/drift.sh` lists, confirming the model describes that commit, and rerunning both checks.

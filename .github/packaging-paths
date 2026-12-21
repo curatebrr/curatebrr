@@ -1,0 +1,10 @@
+Dockerfile
+\.dockerignore
+\.goreleaser\.yaml
+LICENSE
+\.github/packaging-paths
+\.github/workflows/(ci|release)\.yml
+\.github/actions/setup-release/.*
+\.github/scripts/(Dockerfile\.release|setup-release\.sh|with-project-keys\.sh|download-tool\.sh|check-snapshot\.sh|release-image\.sh|test-release-image\.sh)
+internal/buildinfo/.*
+internal/config/.*

@@ -1,0 +1,317 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CGO_ENABLED: "0"
+
+jobs:
+  refresh-queue-model:
+    name: Refresh-queue model drift
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - run: bash .agents/skills/verify-refresh-queue/scripts/test-drift.sh
+      - run: bash .agents/skills/verify-refresh-queue/scripts/drift.sh --check
+
+  # Pull requests can read only their own caches and develop's. When develop has
+  # none for this go.sum, the next job runs CI once so its jobs save them. The
+  # lookup runs in the Go jobs' container because actions/cache versions a cache
+  # by its compression, which differs between the container (gzip) and the host.
+  caches:
+    name: Check develop's Go caches
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    container:
+      image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+      options: --init --label ci=true --label ci.repository=curatebrr
+    outputs:
+      hit: ${{ steps.lookup.outputs.cache-hit }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: lookup
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            /go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+          lookup-only: true
+
+  tested:
+    name: Reuse an earlier full pass of this tree
+    needs: caches
+    if: ${{ !cancelled() && github.event_name == 'push' }}
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          sparse-checkout: .github/scripts
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SEED_CACHES: ${{ github.ref == 'refs/heads/develop' && needs.caches.outputs.hit != 'true' }}
+        run: |
+          if ! run=$(bash .github/scripts/find-tested-run.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"); then
+            echo "::warning::Could not look up earlier runs; running CI."
+            run=
+          fi
+          if [ -n "$run" ] && [ "$SEED_CACHES" = true ]; then
+            echo "This tree already passed CI in $run, but develop has no Go caches for this go.sum. Running CI to save them." >> "$GITHUB_STEP_SUMMARY"
+            run=
+          fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          if [ -n "$run" ]; then
+            echo "This tree already passed CI in $run. Skipping." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  packaging:
+    name: Detect packaging changes
+    if: github.event_name == 'pull_request'
+    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    outputs:
+      changed: ${{ steps.diff.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+      - id: diff
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --no-renames --name-only "$BASE_SHA...$HEAD_SHA")
+          if grep -qxE -f .github/packaging-paths <<< "$changed"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "No packaging files changed; the snapshot image job is skipped." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  lint:
+    name: Two-tier static analysis
+    timeout-minutes: 20
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+      options: --init --label ci=true --label ci.repository=curatebrr
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Allow Go to read VCS metadata from the mounted checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/setup-node@v6
+        env:
+          RUNNER_TOOL_CACHE: /tmp/node-toolcache
+        with:
+          node-version: "24.15.0"
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+          dest: /tmp/setup-pnpm
+      - name: Restore Go and golangci-lint caches
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+            /go/pkg/mod
+          key: go-lint-${{ hashFiles('go.sum') }}
+      - name: Prepare pinned golangci-lint inside the job container
+        run: bash .github/scripts/setup-lint.sh
+      - name: Check lint baseline counting
+        run: node --test .github/scripts/test-lint-baseline.mjs
+      - name: Build frontend, count lint baseline and run pre-push checks
+        run: make lint-baseline lint
+      - name: Exercise edited-file hook and record per-file timings
+        run: node .github/scripts/check-lint-hook.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          retention-days: 7
+          name: lint-${{ github.event.pull_request.head.sha || github.sha }}
+          path: .evidence/lint
+          if-no-files-found: error
+
+  frontend:
+    name: Frontend lint, typecheck, test and build
+    timeout-minutes: 10
+    needs: tested
+    if: ${{ !cancelled() && needs.tested.outputs.run == '' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: node:24.15.0-bookworm@sha256:f22d6a1f082c02f292e86929b5b0442ac2e5eaf438a5dea9b1566601c3e05940
+      options: --init --label ci=true --label ci.repository=curatebrr
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Allow web lint to read VCS metadata from the mounted checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+          dest: /tmp/setup-pnpm
+      - run: pnpm --dir web install --frozen-lockfile
+      - run: pnpm --dir web lint
+      - run: pnpm --dir web typecheck
+      - run: pnpm --dir web test --maxWorkers=100%
+      - run: pnpm --dir web build
+      - uses: actions/upload-artifact@v4
+        with:
+          retention-days: 7
+          name: web-dist
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+
+  go:
+    name: Go tests
+    timeout-minutes: 20
+    needs: frontend
+    if: ${{ !cancelled() && needs.frontend.result == 'success' }}
+    runs-on: ubuntu-24.04
+    container:
+      image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+      options: --init --label ci=true --label ci.repository=curatebrr
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Allow Go to read VCS metadata from the mounted checkout
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - name: Restore Go build and module caches
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cache/go-build
+            /go/pkg/mod
+          key: go-test-${{ hashFiles('go.sum') }}
+      # The build cache also holds test results; -count=1 runs every test anyway.
+      - run: bash .github/scripts/test-scratch.sh go test -count=1 -v ./...
+        env:
+          CURATEBRR_CONNECTIONS_PROOF_DIR: ${{ runner.temp }}/connections-proof
+      - name: Grep connection proof database and logs for plaintext secrets
+        run: |
+          test -f "$RUNNER_TEMP/connections-proof/connections.db"
+          test -f "$RUNNER_TEMP/connections-proof/captured.log"
+          if grep -aE 'connection-proof-(original|rotated|api|discord|url)-secret' "$RUNNER_TEMP/connections-proof/"*; then
+            echo "Plaintext connection secret found"
+            exit 1
+          fi
+          echo "PASS: no plaintext connection secrets in SQLite or captured logs"
+
+  docker:
+    name: GoReleaser snapshot image and health proof
+    needs: [frontend, packaging]
+    if: ${{ !cancelled() && needs.frontend.result == 'success' && (github.event_name != 'pull_request' || needs.packaging.outputs.changed != 'false') }}
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    container:
+      image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+      # Runner hosts can restrict unprivileged user namespaces. These capabilities
+      # allow mapped-root BuildKit and runc inside this disposable container.
+      options: >-
+        --init --user 0:0 --label ci=true --label ci.repository=curatebrr
+        --cap-add SYS_ADMIN
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+        --security-opt systempaths=unconfined
+        --tmpfs /var/lib/buildkit:rw,exec
+    env:
+      DOCKER_CONFIG: /tmp/docker-config
+      RUNNER_TOOL_CACHE: /tmp/release-toolcache
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - uses: ./.github/actions/setup-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: web/dist
+      - run: goreleaser check --config /tmp/goreleaser.yaml
+      - name: Build snapshot binary and image without publishing
+        env:
+          CURATEBRR_TMDB_PROJECT_KEY: snapshotTMDB
+          CURATEBRR_FANART_PROJECT_KEY: snapshotFanart
+        run: |
+          wrapper=.github/scripts/with-project-keys.sh
+          if CURATEBRR_TMDB_PROJECT_KEY= bash "$wrapper" true || CURATEBRR_FANART_PROJECT_KEY= bash "$wrapper" true; then
+            echo "A missing project key must stop publication" >&2
+            exit 1
+          fi
+          CURATEBRR_TEST_PROJECT_KEYS=1 bash "$wrapper" go test -count=1 ./internal/config
+          bash "$wrapper" goreleaser release --config /tmp/goreleaser.yaml --snapshot --clean --skip=before
+          for marker in snapshotTMDB snapshotFanart; do
+            grep -aFq "$marker" dist/curatebrr_linux_amd64_v1/curatebrr
+          done
+      - uses: actions/setup-node@v6
+        env:
+          RUNNER_TOOL_CACHE: /tmp/node-toolcache
+        with:
+          node-version: "24.15.0"
+      - name: Validate digest selection against GoReleaser snapshot metadata
+        # GoReleaser appends the architecture to single-platform snapshot tags.
+        run: |
+          digest=$(jq -er '[.[] | select(.type == "Docker Image" and .name == "ghcr.io/curatebrr/curatebrr:0.0.0-ci-amd64")] | if length == 1 then .[0].extra.Digest else error("Expected one snapshot image") end' dist/artifacts.json)
+          bash .github/scripts/release-image.sh 0.0.0-ci-amd64 "$digest" dist/artifacts.json
+      - name: Check release digest cross-check and fallback behavior
+        run: bash .github/scripts/test-release-image.sh
+      - name: Run the snapshot image and assert the injected version
+        run: |
+          unshare --user --map-users=0,0,65536 --map-groups=0,0,65536 \
+            --mount --propagation private \
+            bash .github/scripts/check-snapshot.sh oci-archive:/tmp/curatebrr-snapshot.tar 0.0.0-ci
+      - name: Collect builder diagnostics
+        if: always()
+        run: |
+          if [ -f /tmp/buildkit.log ]; then cat /tmp/buildkit.log; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          retention-days: 7
+          name: release-snapshot-${{ github.sha }}
+          path: |
+            .evidence/release
+            dist/metadata.json
+            dist/artifacts.json
+          if-no-files-found: ignore

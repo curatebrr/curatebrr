@@ -1,0 +1,21 @@
+CREATE TABLE series_requests (
+    id VARCHAR(64) PRIMARY KEY NOT NULL,
+    owner_id VARCHAR(64) NOT NULL REFERENCES users(id),
+    connection_id VARCHAR(64) NOT NULL,
+    arr_generation BIGINT NOT NULL,
+    tvdb_id BIGINT NOT NULL,
+    quality_profile_id INTEGER NOT NULL,
+    root_folder_path TEXT NOT NULL,
+    series TEXT NOT NULL,
+    seasons TEXT NOT NULL,
+    all_seasons BOOLEAN NOT NULL,
+    progress TEXT NOT NULL,
+    accepted BOOLEAN NOT NULL,
+    action_seasons TEXT NOT NULL,
+    state VARCHAR(32) NOT NULL,
+    action TEXT NOT NULL,
+    problem TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL,
+    updated_at TIMESTAMP NOT NULL,
+    UNIQUE (owner_id, connection_id, arr_generation, tvdb_id)
+);

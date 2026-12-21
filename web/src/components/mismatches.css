@@ -1,0 +1,40 @@
+.file-comparison {container-type:inline-size;}
+.difference-index {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px;padding:6px 12px;border-top:1px solid var(--line);}
+.difference-index select {min-width:0;max-width:min(100%,170px);font-size:16px;}
+.file-comparison .difference {scroll-margin-block:12px;}
+.file-comparison .difference summary {
+  display:grid;align-items:center;grid-template-columns:14px minmax(74px,.65fr) minmax(108px,1fr) minmax(0,2fr) minmax(0,1.8fr);
+  padding:8px 0;gap:4px 10px;line-height:1.35;font-size:15px;min-height:54px;
+}
+.file-comparison .difference summary::before {content:"›";font-size:22px;line-height:1;justify-self:center;}
+.file-comparison .difference[open] summary::before {transform:rotate(90deg);}
+.file-comparison .difference summary>span:first-child {margin:0;font-size:15px;}
+.file-comparison .file-delta {color:var(--ink);font-variant-numeric:tabular-nums;margin:0;}
+.file-comparison .file-sizes {display:grid;gap:2px;grid-template-columns:repeat(2,minmax(0,1fr));margin:0;color:var(--ink-muted);font-size:14px;}
+.file-sizes b {display:block;font-weight:500;}
+.path-changes {padding:10px 12px;margin-bottom:10px;background:var(--void);border-radius:8px;}
+.path-changes h4 {margin:0 0 6px;font-weight:600;}
+.path-changes>div {display:grid;grid-template-columns:minmax(60px,15%) minmax(0,1fr);gap:8px;overflow-wrap:anywhere;}
+.path-changes>div+div {margin-top:6px;}
+.path-changes code {color:var(--link);font-size:13px;}
+.file-comparison .compare p {font-size:14px;}
+@container(max-width:880px) {
+  .file-comparison .difference summary {grid-template-columns:12px minmax(80px,.65fr) minmax(0,1.25fr) minmax(0,2fr);}
+  .file-comparison .file-delta {grid-column:2/4;}
+  .file-comparison .file-sizes {grid-column:4;grid-row:1/3;}
+}
+@container(max-width:545px) {
+  .file-comparison .difference summary {grid-template-columns:12px minmax(65px,auto) minmax(0,1fr);gap:3px 6px;font-size:14px;}
+  .file-comparison .file-sizes,.file-comparison .file-delta {grid-column:2/-1;grid-row:auto;}
+  .file-comparison .file-sizes {font-size:13px;gap:2px 8px;}
+  .file-sizes b {display:inline;}
+  .file-comparison .compare {grid-template-columns:minmax(0,1fr);}
+}
+.difference-index p {color:var(--ink-muted);margin-top:3px;overflow-wrap:anywhere;}
+.difference-index>div {flex:1 1 240px;min-width:0;}
+@container(max-width:545px) {
+  .difference-index {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);padding:8px;}
+  .difference-index>div {display:contents;}
+  .difference-index p {grid-area:2/1/3/3;margin:0;}
+  .difference-index select {max-width:100%;padding-inline:4px;}
+}

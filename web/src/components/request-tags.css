@@ -1,0 +1,32 @@
+.request-tags {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+.rule-row .request-tags {
+  margin-top: 15px;
+}
+.request-tags legend {
+  padding: 0;
+  margin-bottom: 6px;
+  color: var(--ink-muted);
+}
+.request-settings .notice {
+  overflow-wrap: anywhere;
+}
+.request-tags .actions:empty {
+  display: none;
+}
+.request-tags .btn {
+  max-width: 100%;
+}
+.request-tags .tag-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}

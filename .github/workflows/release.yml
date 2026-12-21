@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - v*
+
+permissions:
+  contents: read
+
+concurrency:
+  group: curatebrr-release
+  cancel-in-progress: false
+
+jobs:
+  frontend:
+    name: Build release frontend without publication credentials
+    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    container:
+      image: node:24.15.0-bookworm@sha256:f22d6a1f082c02f292e86929b5b0442ac2e5eaf438a5dea9b1566601c3e05940
+      options: --init --label ci=true --label ci.repository=curatebrr
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
+          dest: /tmp/setup-pnpm
+      - run: make frontend
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web-dist
+          path: web/dist
+          include-hidden-files: true
+          if-no-files-found: error
+
+  release:
+    name: Publish tagged binary and image
+    needs: frontend
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: write
+    container:
+      image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+      # Same namespace isolation as the snapshot image proof in CI.
+      options: >-
+        --init --user 0:0 --label ci=true --label ci.repository=curatebrr
+        --cap-add SYS_ADMIN
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+        --security-opt systempaths=unconfined
+        --tmpfs /var/lib/buildkit:rw,exec
+    env:
+      CGO_ENABLED: "0"
+      DOCKER_CONFIG: /tmp/docker-config
+      RUNNER_TOOL_CACHE: /tmp/release-toolcache
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-web-dist
+          path: web/dist
+      - run: goreleaser check --config /tmp/goreleaser.yaml
+      - name: Log in to GHCR with the job token
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GITHUB_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Publish release
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CURATEBRR_TMDB_PROJECT_KEY: ${{ secrets.CURATEBRR_TMDB_PROJECT_KEY }}
+          CURATEBRR_FANART_PROJECT_KEY: ${{ secrets.CURATEBRR_FANART_PROJECT_KEY }}
+        run: bash .github/scripts/with-project-keys.sh goreleaser release --config /tmp/goreleaser.yaml --clean --skip=before
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-proof-input
+          path: |
+            dist/artifacts.json
+            dist/curatebrr_linux_amd64_v1/curatebrr
+          if-no-files-found: error
+      - name: Collect builder diagnostics
+        if: always()
+        run: |
+          if [ -f /tmp/buildkit.log ]; then cat /tmp/buildkit.log; fi
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f "$DOCKER_CONFIG/config.json"
+
+  verify:
+    name: Pull published image by digest and prove health
+    needs: release
+    timeout-minutes: 20
+    runs-on: ubuntu-24.04
+    # A separate job ensures the pull credential cannot publish releases or images.
+    permissions:
+      contents: read
+      packages: read
+    container:
+      image: golang:1.27.3-bookworm@sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9
+      options: >-
+        --init --user 0:0 --label ci=true --label ci.repository=curatebrr
+        --cap-add SYS_ADMIN
+        --security-opt seccomp=unconfined --security-opt apparmor=unconfined
+        --security-opt systempaths=unconfined
+        --tmpfs /var/lib/buildkit:rw,exec
+    env:
+      DOCKER_CONFIG: /tmp/docker-config
+      RUNNER_TOOL_CACHE: /tmp/release-toolcache
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-release
+      - uses: actions/setup-node@v6
+        env:
+          RUNNER_TOOL_CACHE: /tmp/node-toolcache
+        with:
+          node-version: "24.15.0"
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-proof-input
+          path: dist
+      - name: Restore executable permission on the distributed binary
+        run: chmod +x dist/curatebrr_linux_amd64_v1/curatebrr
+      - name: Log in to GHCR with the read-only job token
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$GITHUB_TOKEN" | crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+      - name: Pull and run the published image and assert the tag version
+        run: |
+          digest=$(crane digest "ghcr.io/curatebrr/curatebrr:$GITHUB_REF_NAME")
+          image=$(bash .github/scripts/release-image.sh "$GITHUB_REF_NAME" "$digest" dist/artifacts.json)
+          unshare --user --map-users=0,0,65536 --map-groups=0,0,65536 \
+            --mount --propagation private \
+            bash .github/scripts/check-snapshot.sh "$image" "$GITHUB_REF_NAME"
+      - name: Collect builder diagnostics
+        if: always()
+        run: |
+          if [ -f /tmp/buildkit.log ]; then cat /tmp/buildkit.log; fi
+      - name: Remove registry credentials
+        if: always()
+        run: rm -f "$DOCKER_CONFIG/config.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-health-${{ github.ref_name }}
+          path: .evidence/release
+          if-no-files-found: ignore

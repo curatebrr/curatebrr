@@ -1,0 +1,414 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package api_test
+
+import (
+	"encoding/json"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/store"
+)
+
+func confirmationAPI(t *testing.T) *movieAPI {
+	t.Helper()
+	return newMovieAPI(t, requestTransport(func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected upstream read %s", r.URL.Path)
+		return nil, nil
+	}))
+}
+
+func addVideoServer(t *testing.T, f *movieAPI, kind, name, root string) store.Connection {
+	t.Helper()
+	server, err := f.db.CreateConnection(t.Context(), store.Connection{
+		Name: name, Kind: kind, URL: "http://" + strings.ToLower(name) + ".invalid",
+		Mapping:   store.PathMapping{From: "/arr", To: "/mounted"},
+		Libraries: []store.Library{{ID: "video", Paths: []string{root}}}, SelectedLibraries: []string{"video"},
+	}, "secret")
+	require.NoError(t, err)
+	return server
+}
+
+func compareRequestFiles(t *testing.T, f *movieAPI, server store.Connection, at time.Time, files ...store.LibraryFile) {
+	t.Helper()
+	titles, err := f.db.ArrTitles(t.Context(), f.connection.ID)
+	require.NoError(t, err)
+	source := store.CompareSource{Connection: f.connection, Before: titles, Titles: titles}
+	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, files, nil, true, at, "", nil, ""))
+}
+
+func readConfirmation(t *testing.T, f *movieAPI, id, status, server string) map[string]any {
+	t.Helper()
+	detail := f.call("GET", "/api/requests/"+id, nil, true)
+	require.Equal(t, http.StatusOK, detail.Code, detail.Body.String())
+	var record map[string]any
+	require.NoError(t, json.Unmarshal(detail.Body.Bytes(), &record))
+	list := f.call("GET", "/api/requests", nil, true)
+	require.Equal(t, http.StatusOK, list.Code, list.Body.String())
+	var records []map[string]any
+	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &records))
+	require.Len(t, records, 1)
+	require.Equal(t, record, records[0])
+	require.Equal(t, status, record["progressStatus"], record["progressProblems"])
+	if server == "" {
+		require.NotContains(t, record, "confirmedBy")
+		require.NotEmpty(t, record["progressProblems"])
+	} else {
+		require.Equal(t, server, record["confirmedBy"])
+		require.NotContains(t, record, "progressProblems")
+	}
+	return record
+}
+
+func saveMovieImport(t *testing.T, f *movieAPI, size int64) (string, store.ArrTitle) {
+	t.Helper()
+	owner, err := f.db.OwnerID(t.Context())
+	require.NoError(t, err)
+	rec, _, err := f.db.BeginMovieRequest(t.Context(), store.MovieRequest{OwnerID: owner, ConnectionID: f.connection.ID, ArrGeneration: f.connection.ArrGeneration, TMDBID: 329865})
+	require.NoError(t, err)
+	rec.State = "accepted"
+	_, err = f.db.SaveMovieRequest(t.Context(), rec)
+	require.NoError(t, err)
+	title := store.ArrTitle{ID: 31, Key: "/arr/Arrival", Path: "/arr/Arrival", ExternalID: "tmdb:329865", Files: []store.ArrFile{{Path: "/arr/Arrival/movie.mkv", Size: size}}}
+	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, time.Now(), nil, []store.ArrTitle{title}, true))
+	return rec.ID, title
+}
+
+func TestMovieRequestCatalogConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		wanted, actual int64
+		change, by     string
+	}{
+		{"current mapped Plex file", 42, 42, "", "Cinema"},
+		{"Plex size differs", 42, 41, "", ""},
+		{"missing Plex size", 42, 0, "", ""},
+		{"both sizes unknown", 0, 0, "", ""},
+		{"both sizes negative", -1, -1, "", ""},
+		{"identity alone", 42, 42, "path", ""},
+		{"previous local day", 42, 42, "old", ""},
+		{"offline Plex", 42, 42, "offline", ""},
+		{"new Plex revision", 42, 42, "revised", ""},
+		{"Silo covers another folder", 42, 42, "other", "Cinema"},
+		{"covering Silo has no evidence", 42, 42, "silo", ""},
+		{"offline covering Silo", 42, 42, "offline silo", ""},
+		{"Silo path wins despite size", 42, 42, "silo match", "Primary"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := confirmationAPI(t)
+			id, _ := saveMovieImport(t, f, tc.wanted)
+			plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+			file := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: tc.actual, Identities: []string{"tmdb:329865"}}
+			now := time.Now()
+			if tc.change == "old" {
+				now = now.AddDate(0, 0, -1)
+			}
+			if tc.change == "path" {
+				file.Path = "/arr/Arrival/movie.mkv"
+			}
+			compareRequestFiles(t, f, plex, now, file)
+			switch tc.change {
+			case "offline":
+				require.NoError(t, f.db.SaveServerHealth(t.Context(), plex, store.ServerHealth{Failures: 1}))
+			case "revised":
+				plex.URL = "http://new.invalid"
+				_, err := f.db.UpdateConnection(t.Context(), plex, nil)
+				require.NoError(t, err)
+			case "other":
+				addVideoServer(t, f, "silo", "Primary", "/other")
+			case "silo", "offline silo", "silo match":
+				silo := addVideoServer(t, f, "silo", "Primary", "/mounted")
+				if tc.change == "offline silo" {
+					require.NoError(t, f.db.SaveServerHealth(t.Context(), silo, store.ServerHealth{Unhealthy: true}))
+				}
+				if tc.change == "silo match" {
+					file.Size = 0
+					compareRequestFiles(t, f, silo, now, file)
+				}
+			}
+			status := "imported"
+			if tc.by != "" {
+				status = "confirmed"
+			}
+			record := readConfirmation(t, f, id, status, tc.by)
+			if tc.change == "offline silo" || tc.change == "silo" {
+				problem := record["progressProblems"].([]any)[0]
+				require.Contains(t, problem, "Primary")
+				require.Contains(t, problem, "Silo")
+				require.Contains(t, problem, "Plex")
+			}
+		})
+	}
+}
+
+func TestMovieRequestNestedLibraryCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		offline     bool
+		library, by string
+	}{
+		{"offline parent blocks Plex", true, "video", ""},
+		{"selected parent confirms", false, "video", "Primary"},
+		{"unselected child cannot confirm", false, "nested", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := confirmationAPI(t)
+			id, _ := saveMovieImport(t, f, 42)
+			plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+			silo := addVideoServer(t, f, "silo", "Primary", "/mounted")
+			silo.Libraries = append(silo.Libraries, store.Library{ID: "nested", Paths: []string{"/mounted/Arrival"}})
+			silo, err := f.db.UpdateConnection(t.Context(), silo, nil)
+			require.NoError(t, err)
+			file := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 42}
+			compareRequestFiles(t, f, plex, time.Now(), file)
+			file.LibraryID = tc.library
+			compareRequestFiles(t, f, silo, time.Now(), file)
+			if tc.offline {
+				require.NoError(t, f.db.SaveServerHealth(t.Context(), silo, store.ServerHealth{Unhealthy: true}))
+			}
+			if tc.by != "" {
+				readConfirmation(t, f, id, "confirmed", tc.by)
+				return
+			}
+			record := readConfirmation(t, f, id, "imported", "")
+			require.Contains(t, record["progressProblems"].([]any)[0], "Primary")
+		})
+	}
+}
+
+func TestMovieRequestRefreshConfirmation(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		seen       store.ArrFile
+		change, by string
+	}{
+		{"refresh beats older missing catalog", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 42}, "older", "Cinema"},
+		{"pending refresh blocks matching catalog", store.ArrFile{}, "pending", ""},
+		{"mismatch blocks matching catalog", store.ArrFile{}, "mismatch", ""},
+		{"missing observed size", store.ArrFile{Path: "/mounted/Arrival/movie.mkv"}, "", ""},
+		{"different observed size", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 40}, "", ""},
+		{"unmapped observed path", store.ArrFile{Path: "/arr/Arrival/movie.mkv", Size: 42}, "", ""},
+		{"upgrade invalidates receipt", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 42}, "upgrade", ""},
+		{"new revision invalidates receipt", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 42}, "server", ""},
+		{"new generation invalidates receipt", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 42}, "source", ""},
+		{"movie removed", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 42}, "removed", ""},
+		{"completed play after refresh", store.ArrFile{Path: "/mounted/Arrival/movie.mkv", Size: 42}, "watched", "Cinema"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := confirmationAPI(t)
+			id, title := saveMovieImport(t, f, 42)
+			server := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+			now := time.Now()
+			switch tc.change {
+			case "older":
+				compareRequestFiles(t, f, server, now.Add(-time.Minute))
+			case "pending", "mismatch":
+				compareRequestFiles(t, f, server, now, store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 42})
+			}
+			event := store.ArrEvent{HistoryID: 1, TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: now, Payload: json.RawMessage(`{"data":{"importedPath":"/arr/Arrival/movie.mkv"}}`)}
+			require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, now, []store.ArrEvent{event}, []store.ArrTitle{title}, false))
+			pending, err := f.db.PendingRefreshFolder(t.Context(), title.Path)
+			require.NoError(t, err)
+			rows, err := f.db.RefreshTargets(t.Context(), server, title.Path, pending)
+			require.NoError(t, err)
+			require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{server}))
+			require.NoError(t, f.db.RecordRefreshSent(t.Context(), server, rows, now, false))
+			owed, err := f.db.PendingConfirmations(t.Context())
+			require.NoError(t, err)
+			require.Len(t, owed, 1)
+			if tc.change != "pending" {
+				next := owed[0]
+				next.Seen = []store.ArrFile{tc.seen}
+				next.MarkConfirmed(now)
+				if tc.change == "mismatch" {
+					next.State = store.ConfirmationMismatch
+				}
+				ok, err := f.db.AdvanceConfirmation(t.Context(), owed[0], next)
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			status := "imported"
+			switch tc.change {
+			case "upgrade", "removed":
+				title.Files[0].Size = 84
+				if tc.change == "removed" {
+					title.Files = nil
+					title.Removed = true
+					status = "searching"
+				}
+				require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, now, nil, []store.ArrTitle{title}, false))
+			case "source", "server":
+				c := server
+				if tc.change == "source" {
+					c = f.connection
+					status = "requested"
+				}
+				c.URL = "http://replacement.invalid"
+				_, err = f.db.UpdateConnection(t.Context(), c, nil)
+				require.NoError(t, err)
+			case "watched":
+				play := store.Play{NativeID: "movie", ServerKind: "plex", ServerID: "installation", Source: "recorder", StartedAt: "2026-12-01T12:00:00.000000000Z", EndedAt: "2026-12-01T13:00:00.000000000Z", Completed: new(true), TMDBID: new(int64(329865))}
+				require.NoError(t, f.db.SaveWatchPage(t.Context(), server, "installation", []store.ViewerPlay{{Viewer: store.Viewer{NativeID: "soren", Name: "Soren"}, Play: play}}, nil, true))
+			}
+			if tc.by != "" {
+				status = "confirmed"
+			}
+			record := readConfirmation(t, f, id, status, tc.by)
+			if tc.change == "watched" {
+				require.EqualValues(t, 1, record["watch"].(map[string]any)["watched"])
+			}
+		})
+	}
+}
+
+func TestSeriesRequestServerCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name, scenario, by string
+		confirmed          int
+	}{
+		{"requested special and regular episode", "all", "Cinema", 2},
+		{"partial season on Plex", "partial", "", 1},
+		{"two partial Plex servers", "split", "", 2},
+		{"two partial Silo servers", "split Silo", "", 2},
+		{"Plex has both but Silo owns one", "mixed", "", 2},
+		{"unreadable Silo covers only the special", "offline", "", 1},
+		{"one complete Plex despite partial server", "complete", "Second", 2},
+		{"future special does not block aired episode", "future", "Cinema", 1},
+		{"unknown air date", "unknown", "", 2},
+		{"missing Sonarr episode", "missing", "", 1},
+		{"special removed from inventory", "removed", "", 1},
+		{"one file serves two episodes", "shared", "Cinema", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := confirmationAPI(t)
+			owner, err := f.db.OwnerID(t.Context())
+			require.NoError(t, err)
+			f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "Series", URL: "http://sonarr.invalid"}, "secret")
+			require.NoError(t, err)
+			record, err := f.db.BeginSeriesRequest(t.Context(), store.SeriesRequest{OwnerID: owner, ConnectionID: f.connection.ID, ArrGeneration: f.connection.ArrGeneration, TVDBID: 1234})
+			require.NoError(t, err)
+			record.State = "accepted"
+			record.Seasons = []int{0, 1}
+			first := store.ArrFile{Path: "/arr/Series/Season 1/one.mkv", Size: 42}
+			special := store.ArrFile{Path: "/arr/Series/Specials/two.mkv", Size: 43}
+			aired := "2000-01-01T00:00:00Z"
+			record.Progress = store.SeriesProgress{Total: 2, Current: 2, Episodes: []store.RequestEpisode{
+				{ID: 1, Season: 1, AirDateUTC: aired, File: &first},
+				{ID: 2, Season: 0, AirDateUTC: aired, File: &special},
+			}}
+			title := store.ArrTitle{ID: 31, Key: "/arr/Series", Path: "/arr/Series", ExternalID: "tvdb:1234", Files: []store.ArrFile{first, special}}
+			switch tc.scenario {
+			case "future":
+				record.Progress.Episodes[1].AirDateUTC = "2099-01-01T00:00:00Z"
+			case "unknown":
+				record.Progress.Episodes[1].AirDateUTC = ""
+			case "missing":
+				record.Progress.Episodes = record.Progress.Episodes[:1]
+			case "removed":
+				title.Files = title.Files[:1]
+			case "shared":
+				title.Files = title.Files[:1]
+				record.Progress.Episodes[1].File = &first
+				record.Progress.Episodes[1].Season = 1
+			}
+			_, err = f.db.SaveSeriesRequest(t.Context(), record)
+			require.NoError(t, err)
+			now := time.Now()
+			require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, now, nil, []store.ArrTitle{title}, true))
+			kind := "plex"
+			if tc.scenario == "split Silo" {
+				kind = "silo"
+			}
+			main := addVideoServer(t, f, kind, "Cinema", "/mounted")
+			one := store.LibraryFile{LibraryID: "video", Path: "/mounted/Series/Season 1/one.mkv", Size: 42, Series: true}
+			two := store.LibraryFile{LibraryID: "video", Path: "/mounted/Series/Specials/two.mkv", Size: 43, Series: true}
+			switch tc.scenario {
+			case "split", "split Silo", "complete":
+				compareRequestFiles(t, f, main, now, one)
+				other := addVideoServer(t, f, kind, "Second", "/mounted")
+				if tc.scenario == "complete" {
+					compareRequestFiles(t, f, other, now, one, two)
+				} else {
+					compareRequestFiles(t, f, other, now, two)
+				}
+			case "mixed", "offline":
+				compareRequestFiles(t, f, main, now, one, two)
+				silo := addVideoServer(t, f, "silo", "Primary", "/mounted/Series/Specials")
+				compareRequestFiles(t, f, silo, now, two)
+				if tc.scenario == "offline" {
+					require.NoError(t, f.db.SaveServerHealth(t.Context(), silo, store.ServerHealth{Failures: 1}))
+				}
+			case "partial", "future", "shared":
+				compareRequestFiles(t, f, main, now, one)
+			default:
+				compareRequestFiles(t, f, main, now, one, two)
+			}
+			status := "imported"
+			if tc.by != "" {
+				status = "confirmed"
+			}
+			result := readConfirmation(t, f, record.ID, status, tc.by)
+			counts := result["progressCounts"].(map[string]any)
+			require.EqualValues(t, tc.confirmed, counts["confirmed"])
+			switch tc.scenario {
+			case "mixed", "split", "split Silo":
+				require.Contains(t, result["progressProblems"].([]any)[0], "split")
+			case "future":
+				require.EqualValues(t, 1, counts["unaired"])
+				require.Equal(t, true, result["ongoing"])
+			case "unknown", "missing":
+				require.NotZero(t, counts["unknown"])
+			}
+		})
+	}
+}
+
+func TestMovieRequestNeedsOneServerForAllFiles(t *testing.T) {
+	f := confirmationAPI(t)
+	id, title := saveMovieImport(t, f, 42)
+	title.Files = append(title.Files, store.ArrFile{Path: "/arr/Arrival/extra.mkv", Size: 43})
+	now := time.Now()
+	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, now, nil, []store.ArrTitle{title}, false))
+	first := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+	second := addVideoServer(t, f, "plex", "Second", "/mounted")
+	movie := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 42}
+	extra := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/extra.mkv", Size: 43}
+	compareRequestFiles(t, f, first, now, movie)
+	compareRequestFiles(t, f, second, now, extra)
+	result := readConfirmation(t, f, id, "imported", "")
+	require.Contains(t, result["progressProblems"].([]any)[0], "split")
+	compareRequestFiles(t, f, first, now, movie, extra)
+	readConfirmation(t, f, id, "confirmed", "Cinema")
+}
+
+func TestSiloRequestRetainsLastMatchingCatalog(t *testing.T) {
+	f := confirmationAPI(t)
+	id, _ := saveMovieImport(t, f, 42)
+	server := addVideoServer(t, f, "silo", "Primary", "/mounted")
+	compareRequestFiles(t, f, server, time.Now().AddDate(0, 0, -1), store.LibraryFile{
+		LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 42,
+	})
+	readConfirmation(t, f, id, "confirmed", "Primary")
+}
+
+func TestSiloRequestRejectsRecordedCatalogMismatch(t *testing.T) {
+	f := confirmationAPI(t)
+	id, title := saveMovieImport(t, f, 42)
+	server := addVideoServer(t, f, "silo", "Primary", "/mounted")
+	now := time.Now()
+	seen := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 41}
+	row := store.RefreshConfirmation{
+		Origin: "compare", TargetRevision: "compare", State: store.ConfirmationMismatch, Difference: "size differs",
+		ServerID: server.ID, ServerRevision: server.Revision, LibraryID: seen.LibraryID,
+		ConnectionID: f.connection.ID, SourceKind: f.connection.Kind, TitleID: title.ID, Title: title,
+		Folder: title.Path, Expected: title.Files, Seen: []store.ArrFile{{Path: seen.Path, Size: seen.Size}}, FinishedAt: now,
+	}
+	source := store.CompareSource{Connection: f.connection, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{title}}
+	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, []store.LibraryFile{seen}, []store.RefreshConfirmation{row}, true, now, "", nil, ""))
+	record := readConfirmation(t, f, id, "imported", "")
+	require.Contains(t, record["progressProblems"].([]any)[0], "mismatch")
+}

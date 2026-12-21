@@ -1,0 +1,5 @@
+{
+  "check": ["make", "lint"],
+  "command": ["node", ".github/scripts/lint-files.mjs"],
+  "changed": ["bash", ".github/scripts/lint-changed.sh"]
+}

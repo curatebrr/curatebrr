@@ -1,0 +1,50 @@
+.signin-accounts .btn:has(img) {
+  display: grid;
+  grid-template-columns: 20px 1fr 20px;
+  gap: 10px;
+  font-size: 13px;
+}
+.profile-proof {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 14px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.profile-proof .notice { margin: 0; }
+.profile-proof .approval-code { text-align: center; }
+.profile-panel .cardhead, .profile-panel .linkrow, .profile-panel .cardbody {
+  padding-inline: 0;
+  overflow-wrap: anywhere;
+}
+
+.profile-proof .btn,
+.profile-panel .linkdetails,
+.linked-accounts .linkdetails,
+.viewer-account {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+label.field:has(.profile-label) {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.profile-label:focus-visible {
+  outline: 2px solid #ddd;
+  outline-offset: 3px;
+}
+.profile-label {
+  field-sizing: content;
+  width: 100%;
+  min-width: 0;
+  min-height: 44px;
+  max-height: 10lh;
+  padding: 7px 10px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--ink);
+  background: var(--void);
+}

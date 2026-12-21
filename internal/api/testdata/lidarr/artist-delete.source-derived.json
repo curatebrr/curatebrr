@@ -1,0 +1,12 @@
+{
+  "eventType": "ArtistDelete",
+  "artist": {
+    "id": 7,
+    "name": "Artist",
+    "path": "/Music/Artist",
+    "mbId": "11111111-1111-1111-1111-111111111111"
+  },
+  "deletedFiles": true,
+  "instanceName": "Lidarr",
+  "applicationUrl": ""
+}

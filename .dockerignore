@@ -1,0 +1,6 @@
+.git
+.evidence
+bin
+web/node_modules
+web/dist
+**/*.tsbuildinfo

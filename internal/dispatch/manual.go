@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package dispatch
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"time"
+
+	"github.com/curatebrr/curatebrr/internal/store"
+)
+
+type manualStore interface {
+	ManualRefreshTarget(context.Context, string, string) (store.RefreshConfirmation, error)
+	ResetMismatch(context.Context, store.RefreshConfirmation) (*store.HeldRefresh, error)
+}
+
+// RefreshNow starts a new confirmation cycle for one terminal mismatch. The
+// opaque title ID identifies its source, containing folder and source title ID.
+// The existing held-delivery path still checks activity, selection and anchors.
+func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) error {
+	db, ok := s.db.(manualStore)
+	if !ok {
+		return errors.New("manual refresh storage is unavailable")
+	}
+	s.mu.Lock()
+	row, err := db.ManualRefreshTarget(ctx, serverID, titleID)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	key := serverID + ":" + row.Folder
+	if s.heldFlight[key] {
+		s.mu.Unlock()
+		return nil
+	}
+	h, err := db.ResetMismatch(ctx, row)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.heldFlight[key] = true
+	s.mu.Unlock()
+	defer s.finish(refreshResult{heldKey: key})
+	if s.now().Before(h.ActivityAt.Add(s.quietPeriod)) {
+		return nil
+	}
+	requestErr, storageErr := s.refreshHeld(ctx, *h, s.now())
+	return errors.Join(requestErr, storageErr)
+}
+
+// SendHeldNow checks one media server's held folders through the same quiet
+// deadlines, in-flight reservations and availability checks as dispatch.
+func (s *Service) SendHeldNow(ctx context.Context, serverID string) error {
+	now := s.now()
+	s.mu.Lock()
+	held, err := s.db.HeldRefreshes(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	var ready []store.HeldRefresh
+	for _, h := range held {
+		key := h.ServerID + ":" + h.Folder
+		due := h.ActivityAt.Add(s.quietPeriod)
+		if h.Retry {
+			due = h.ActivityAt
+		}
+		if h.ServerID != serverID || s.heldFlight[key] || due.After(now) {
+			continue
+		}
+		s.heldFlight[key] = true
+		ready = append(ready, h)
+	}
+	s.mu.Unlock()
+	var workers sync.WaitGroup
+	var resultMu sync.Mutex
+	var result error
+	for _, h := range ready {
+		workers.Go(func() {
+			defer s.finish(refreshResult{heldKey: h.ServerID + ":" + h.Folder})
+			requestErr, storageErr := s.refreshHeld(ctx, h, now)
+			resultMu.Lock()
+			result = errors.Join(result, requestErr, storageErr)
+			resultMu.Unlock()
+		})
+	}
+	workers.Wait()
+	return result
+}
+
+func (s *Service) recordUISent(ctx context.Context, c store.Connection, folder string, at time.Time, gone bool) error {
+	if db, ok := s.db.(interface {
+		RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool) error
+	}); ok {
+		return db.RecordUIRefreshSent(ctx, c, folder, at, gone)
+	}
+	return nil
+}
+
+func (s *Service) restoreUIMismatch(ctx context.Context, c store.Connection, held store.HeldRefresh) (bool, error) {
+	if db, ok := s.db.(interface {
+		RestoreManualMismatch(context.Context, store.Connection, store.HeldRefresh) (bool, error)
+	}); ok {
+		return db.RestoreManualMismatch(ctx, c, held)
+	}
+	return false, nil
+}
+
+// A completed hold without a request must retain any original manual mismatch.
+func (s *Service) retireUnsentHeld(ctx context.Context, c store.Connection, held store.HeldRefresh) error {
+	restored, err := s.restoreUIMismatch(ctx, c, held)
+	if err != nil || restored {
+		return err
+	}
+	return s.db.CompleteHeldRefresh(ctx, c, held)
+}

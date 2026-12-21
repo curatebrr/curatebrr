@@ -1,0 +1,14 @@
+# GoReleaser supplies the compiled binary in its platform-specific context.
+# Keep the runtime settings in sync with the source-building Dockerfile.
+FROM alpine:3.23
+LABEL org.opencontainers.image.source="https://github.com/curatebrr/curatebrr"
+ENV XDG_CONFIG_HOME=/config \
+    CURATEBRR__HOST=0.0.0.0
+WORKDIR /config
+ARG TARGETPLATFORM
+COPY $TARGETPLATFORM/curatebrr /usr/local/bin/curatebrr
+VOLUME /config
+EXPOSE 7477
+HEALTHCHECK CMD ["/usr/local/bin/curatebrr", "healthcheck"]
+ENTRYPOINT ["/usr/local/bin/curatebrr"]
+CMD ["serve"]

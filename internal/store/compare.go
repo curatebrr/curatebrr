@@ -1,0 +1,559 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"slices"
+	"time"
+)
+
+// LibraryFile is a persisted catalog file observation with exact provider identities.
+type LibraryFile struct {
+	Identities    []string
+	LibraryID     string
+	ServerTitleID string // Native Silo ID for title-specific confirmation, never Plex ratingKey.
+	Series        bool
+	Path          string
+	Size          int64
+	ObservedAt    time.Time
+}
+
+// CompareSource pairs an arr inventory with the snapshot preceding its read.
+type CompareSource struct {
+	Connection Connection
+	Titles     []ArrTitle
+	// Before is the stored inventory captured before the live catalog read.
+	// A concurrent ingestion write invalidates this comparison.
+	Before []ArrTitle
+}
+
+// LibraryCompare identifies the completed snapshot and source revisions.
+type LibraryCompare struct {
+	ServerRevision string
+	CompletedAt    time.Time
+	LocalDate      string
+	Sources        map[string]int64
+}
+
+// LibraryCompareAttempt returns the unfinished attempt and whether a connection
+// edit interrupted it. An unfinished attempt stays eligible until success; only
+// an interruption bypasses the ordinary failure backoff.
+func (s *Store) LibraryCompareAttempt(ctx context.Context, server Connection) (time.Time, bool, error) {
+	var at, credentialRevision string
+	err := s.db.QueryRowContext(ctx, `SELECT attempted_at, credential_revision FROM library_compare_attempts WHERE server_id = ?`, server.ID).Scan(&at, &credentialRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		return time.Time{}, false, nil
+	}
+	if err != nil {
+		return time.Time{}, false, err
+	}
+	interrupted := credentialRevision != server.CredentialRevision
+	when, err := time.Parse(time.RFC3339Nano, at)
+	return when, interrupted, err
+}
+
+// RecordLibraryCompareAttempt precedes catalog HTTP so failures and interrupted
+// attempts retain their retry cadence across restarts.
+func (s *Store) RecordLibraryCompareAttempt(ctx context.Context, server Connection, at time.Time) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_compare_attempts (server_id,credential_revision,attempted_at) VALUES (?,?,?)
+	 ON CONFLICT(server_id) DO UPDATE SET credential_revision=excluded.credential_revision,attempted_at=excluded.attempted_at`, server.ID, server.CredentialRevision, at.UTC().Format(time.RFC3339Nano)); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CompleteLibraryCompareAttempt clears only the matching completed attempt.
+func (s *Store) CompleteLibraryCompareAttempt(ctx context.Context, server Connection, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM library_compare_attempts WHERE server_id = ? AND credential_revision = ? AND attempted_at = ?
+ AND EXISTS (SELECT 1 FROM connections c WHERE c.id = server_id AND c.revision = ? AND c.credential_revision = library_compare_attempts.credential_revision)`, server.ID, server.CredentialRevision, at.UTC().Format(time.RFC3339Nano), server.Revision)
+	return err
+}
+
+// LibraryCompare returns the last completed server snapshot, or nil when absent.
+func (s *Store) LibraryCompare(ctx context.Context, serverID string) (*LibraryCompare, error) {
+	var p LibraryCompare
+	var at, sources string
+	err := s.db.QueryRowContext(ctx, `SELECT server_revision, completed_at, local_date, sources FROM library_compares WHERE server_id = ?`, serverID).Scan(&p.ServerRevision, &at, &p.LocalDate, &sources)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	p.CompletedAt, err = time.Parse(time.RFC3339Nano, at)
+	if err != nil {
+		return nil, err
+	}
+	err = json.Unmarshal([]byte(sources), &p.Sources)
+	return &p, err
+}
+
+// LibraryFiles returns stored file observations without reading media servers.
+func (s *Store) LibraryFiles(ctx context.Context, serverID string) ([]LibraryFile, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT library_id,path,size,observed_at,identities,series FROM library_files WHERE server_id = ? ORDER BY library_id,path`, serverID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []LibraryFile{}
+	for rows.Next() {
+		var f LibraryFile
+		var at string
+		var identities string
+		if err := rows.Scan(&f.LibraryID, &f.Path, &f.Size, &at, &identities, &f.Series); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(identities), &f.Identities); err != nil {
+			return nil, err
+		}
+		f.ObservedAt, err = time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, f)
+	}
+	return all, rows.Err()
+}
+
+// SaveLibraryCompare commits a complete catalog snapshot, terminal observations,
+// normal-flow targets and summary together. Partial or obsolete reads do nothing.
+func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sources []CompareSource, files []LibraryFile, observations []RefreshConfirmation, first bool, at time.Time, localDate string, summary json.RawMessage, eventID string) (err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return err
+	}
+	generations := map[string]int64{}
+	var unavailableSources []CompareSource
+	for _, source := range sources {
+		unavailable := CompareSource{Connection: source.Connection}
+		for _, title := range source.Titles {
+			if title.FilesUnavailable {
+				unavailable.Titles = append(unavailable.Titles, title)
+				for _, before := range source.Before {
+					if before.ID == title.ID && before.Path != title.Path {
+						before.FilesUnavailable = true
+						unavailable.Titles = append(unavailable.Titles, before)
+					}
+				}
+			}
+		}
+		if len(unavailable.Titles) > 0 {
+			unavailableSources = append(unavailableSources, unavailable)
+		}
+		c := source.Connection
+		if err := currentConnection(ctx, tx, c); err != nil {
+			return err
+		}
+		var revision int64
+		if err := tx.QueryRowContext(ctx, `SELECT arr_removal_revision FROM connections WHERE id = ?`, c.ID).Scan(&revision); err != nil {
+			return err
+		}
+		if revision != c.ArrRemovalRevision {
+			return ErrArrPollStale
+		}
+		// Compare the stored per-title representation, including its order, rather
+		// than taking a lock while remote catalog calls are in flight.
+		rows, err := tx.QueryContext(ctx, `SELECT arr_id,title_key,name,path,external_id,files,removed FROM arr_titles WHERE connection_id = ? ORDER BY arr_id`, c.ID)
+		if err != nil {
+			return err
+		}
+		before := []ArrTitle{}
+		for rows.Next() {
+			var t ArrTitle
+			var data string
+			if err := rows.Scan(&t.ID, &t.Key, &t.Name, &t.Path, &t.ExternalID, &data, &t.Removed); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			if err := json.Unmarshal([]byte(data), &t.Files); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			before = append(before, t)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+		a, _ := json.Marshal(before)
+		b, _ := json.Marshal(source.Before)
+		if string(a) != string(b) {
+			return ErrArrPollStale
+		}
+		snapshot, err := arrTitlesForSnapshot(ctx, tx, c.ID, source.Titles)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE arr_titles SET removed = 1, files = '[]' WHERE connection_id = ?`, c.ID); err != nil {
+			return err
+		}
+		for _, t := range snapshot {
+			if err := saveArrTitle(ctx, tx, c.ID, t); err != nil {
+				return err
+			}
+		}
+		generations[c.ID] = c.ArrGeneration
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM library_files WHERE server_id = ?`, server.ID); err != nil {
+		return err
+	}
+	for _, f := range files {
+		identities, err := json.Marshal(f.Identities)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`, server.ID, f.LibraryID, f.Path, f.Size, at.UTC().Format(time.RFC3339Nano), string(identities), f.Series); err != nil {
+			return err
+		}
+	}
+	// Retain open mismatches until they disappear from a fresh catalog. Replacing
+	// them here would turn the owner's backlog into new automatic refresh work.
+	previous, err := compareConfirmations(ctx, tx, server, unavailableSources, observations)
+	if err != nil {
+		return err
+	}
+	// A complete fresh catalog supersedes absence assertions for files that
+	// disappeared or were adopted by an arr. Keep still-unknown targets and
+	// their in-flight passes; retire only assertions this compare disproves.
+	rows, err := tx.QueryContext(ctx, `SELECT folder,title_id FROM refresh_targets WHERE connection_id = ? AND compare_record <> ''`, server.ID)
+	if err != nil {
+		return err
+	}
+	type obsoleteTarget struct {
+		folder  string
+		titleID int64
+	}
+	var obsolete []obsoleteTarget
+	currentUnknown := make(map[obsoleteTarget]bool)
+	currentKnownFolder := make(map[string]bool)
+	for _, r := range observations {
+		if r.ConnectionID == server.ID {
+			currentUnknown[obsoleteTarget{r.Folder, r.TitleID}] = true
+		} else {
+			currentKnownFolder[r.Folder] = true
+		}
+	}
+	for rows.Next() {
+		var target obsoleteTarget
+		if err := rows.Scan(&target.folder, &target.titleID); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		if !currentUnknown[target] && !unavailableCompareTitle(unavailableSources, server.ID, target.titleID, target.folder) {
+			obsolete = append(obsolete, target)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, target := range obsolete {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`, server.ID, target.folder, target.titleID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, server.ID, target.folder, target.titleID); err != nil {
+			return err
+		}
+		// A mixed hold still belongs to its ordinary dispatch/retry owner.
+		if !currentKnownFolder[target.folder] {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = TRUE
+			 AND NOT EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_held.server_id AND t.folder = refresh_held.folder AND t.compare_record <> '')`, server.ID, target.folder); err != nil {
+				return err
+			}
+		}
+	}
+	for _, r := range observations {
+		old, exists := previous[compareKey{r.ConnectionID, r.Folder, r.TitleID}]
+		if exists && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
+			old.Seen = r.Seen
+			data, err := json.Marshal(old)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, string(data), server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+				return err
+			}
+			continue
+		}
+		if !first {
+			// This catalog disproves a completed observation. Retire only this
+			// server's receipt so shared targets can start a fresh pass cycle
+			// without invalidating another server's active target revision.
+			if exists && (old.State == ConfirmationConfirmed || old.State == ConfirmationDeleted) {
+				if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+					return err
+				}
+			}
+			active, err := compareTargetActive(ctx, tx, server, sources, r, old)
+			if err != nil {
+				return err
+			}
+			if active {
+				continue
+			}
+		}
+		if !first && r.ConnectionID == server.ID {
+			r.TargetRevision = rand.Text()
+			data, err := json.Marshal(r)
+			if err != nil {
+				return err
+			}
+			absent, err := json.Marshal(r.Absent)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_targets (connection_id,folder,title_id,revision,absent,removal,fallback_folder,compare_record) VALUES (?,?,?,?,?,?,?,?)
+			 ON CONFLICT(connection_id,folder,title_id) DO UPDATE SET revision=excluded.revision,absent=excluded.absent,removal=excluded.removal,fallback_folder=excluded.fallback_folder,compare_record=excluded.compare_record`, server.ID, r.Folder, r.TitleID, r.TargetRevision, string(absent), r.Removal, r.RetryFolder, string(data)); err != nil {
+				return err
+			}
+			var sharedHold int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = FALSE`, server.ID, r.Folder).Scan(&sharedHold); err != nil {
+				return err
+			}
+			if err := mergeHeldRefresh(ctx, tx, server.ID, r.Folder, s.now()); err != nil {
+				return err
+			}
+			if sharedHold == 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE refresh_held SET compare_only = TRUE WHERE server_id = ? AND folder = ?`, server.ID, r.Folder); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		if !first && r.ConnectionID != server.ID {
+			var source Connection
+			var before []ArrFile
+			for _, s := range sources {
+				if s.Connection.ID == r.ConnectionID {
+					source = s.Connection
+					for _, title := range s.Before {
+						if title.ID == r.TitleID {
+							before = title.Files
+							break
+						}
+					}
+					break
+				}
+			}
+			var targets int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`, r.ConnectionID, r.Folder, r.TitleID).Scan(&targets); err != nil {
+				return err
+			}
+			// The desired arr inventory is shared by servers. Reuse its current
+			// target so another server's compare cannot invalidate an active pass.
+			if targets == 0 || !compareDifferenceCovered(before, r.Absent, r) {
+				event := ArrEvent{TitleID: r.TitleID}
+				if err := queueConfirmationTarget(ctx, tx, source, event, r.Folder, r.Absent, r.RetryFolder, r.Removal); err != nil {
+					return err
+				}
+			}
+			var ordinary int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_pending WHERE connection_id = ? AND folder = ? AND compare_only = FALSE`, r.ConnectionID, r.Folder).Scan(&ordinary); err != nil {
+				return err
+			}
+			if err := s.queueFolder(ctx, tx, r.ConnectionID, r.Folder); err != nil {
+				return err
+			}
+			if ordinary == 0 {
+				if _, err := tx.ExecContext(ctx, `UPDATE refresh_pending SET compare_only = TRUE WHERE connection_id = ? AND folder = ?`, r.ConnectionID, r.Folder); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id,connection_id,folder,title_id,target_revision,server_revision,record,state,origin) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(server_id,connection_id,folder,title_id) DO NOTHING`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare"); err != nil {
+			return err
+		}
+	}
+	data, err := json.Marshal(generations)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO library_compares (server_id,server_revision,completed_at,local_date,sources) VALUES (?,?,?,?,?) ON CONFLICT(server_id) DO UPDATE SET server_revision=excluded.server_revision,completed_at=excluded.completed_at,local_date=excluded.local_date,sources=excluded.sources`, server.ID, server.Revision, at.UTC().Format(time.RFC3339Nano), localDate, string(data)); err != nil {
+		return err
+	}
+	if len(summary) > 0 {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO compare_summaries (server_id,event_id,summary) VALUES (?,?,?) ON CONFLICT DO NOTHING`, server.ID, eventID, string(summary)); err != nil {
+			return err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.signalRefresh()
+	return nil
+}
+
+type compareKey struct {
+	connectionID, folder string
+	titleID              int64
+}
+
+func compareDifferenceCovered(expected []ArrFile, absent []string, r RefreshConfirmation) bool {
+	for _, f := range r.Expected {
+		if !slices.Contains(expected, f) {
+			return false
+		}
+	}
+	for _, name := range r.Absent {
+		if !slices.Contains(absent, name) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only catalog-owned observations can be retired here. Dispatched observations
+// retain their transition rules, including terminal notification identity.
+func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, observations []RefreshConfirmation) (map[compareKey]RefreshConfirmation, error) {
+	current := make(map[compareKey]bool, len(observations))
+	for _, r := range observations {
+		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT record FROM refresh_confirmations WHERE server_id = ?`, server.ID)
+	if err != nil {
+		return nil, err
+	}
+	previous := map[compareKey]RefreshConfirmation{}
+	var obsolete []compareKey
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		var r RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &r); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
+		if r.Origin == "compare" && ((!current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder)) || r.ServerRevision != server.Revision) {
+			obsolete = append(obsolete, key)
+		} else if r.ServerRevision == server.Revision {
+			previous[key] = r
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	for _, key := range obsolete {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
+			return nil, err
+		}
+	}
+	return previous, nil
+}
+
+// An unreadable title cannot disprove either its own differences or unknown
+// files in its folder. Unknown targets use the server as their connection ID.
+func unavailableCompareTitle(sources []CompareSource, connectionID string, titleID int64, folder string) bool {
+	for _, source := range sources {
+		for _, title := range source.Titles {
+			if title.FilesUnavailable && ((source.Connection.ID == connectionID && title.ID == titleID) || withinFolder(folder, title.Path)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, r, previous RefreshConfirmation) (bool, error) {
+	// A current pending/retry observation already owns these differences. A new
+	// desired file can still create new work; an unchanged compare cannot reset
+	// a pass or invalidate the HTTP result currently in flight.
+	covered := compareDifferenceCovered(previous.Expected, previous.Absent, r)
+	var revision, data string
+	err := tx.QueryRowContext(ctx, `SELECT revision,compare_record FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`, r.ConnectionID, r.Folder, r.TitleID).Scan(&revision, &data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if revision == previous.TargetRevision && (previous.State == ConfirmationPending || previous.State == ConfirmationRetry) {
+		return covered, nil
+	}
+	// A target waiting for its first dispatch uses the saved arr inventory.
+	// Preserve it only when that inventory already covers the desired files.
+	var expected []ArrFile
+	if data != "" {
+		var queued RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &queued); err != nil {
+			return false, err
+		}
+		if queued.ServerRevision != server.Revision {
+			return false, nil
+		}
+		expected = queued.Expected
+	} else {
+		for _, source := range sources {
+			if source.Connection.ID == r.ConnectionID {
+				for _, title := range source.Before {
+					if title.ID == r.TitleID {
+						expected = title.Files
+						break
+					}
+				}
+				break
+			}
+		}
+	}
+	for _, f := range r.Expected {
+		if !slices.Contains(expected, f) {
+			return false, nil
+		}
+	}
+	var active int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_targets t
+	 WHERE t.connection_id = ? AND t.folder = ? AND t.title_id = ? AND (
+	 EXISTS (SELECT 1 FROM refresh_pending p WHERE p.connection_id = t.connection_id AND p.folder = t.folder)
+	 OR EXISTS (SELECT 1 FROM refresh_held h WHERE h.server_id = ? AND h.folder = t.folder AND h.retry = FALSE))`, r.ConnectionID, r.Folder, r.TitleID, server.ID).Scan(&active)
+	return active > 0, err
+}
+
+// CompareSummary contains an undelivered comparison event for a server.
+type CompareSummary struct {
+	ServerID, EventID string
+	Data              json.RawMessage
+}
+
+// PendingCompareSummaries returns summaries without a receipt for this destination.
+func (s *Store) PendingCompareSummaries(ctx context.Context, discordID string) ([]CompareSummary, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT s.server_id,s.event_id,s.summary FROM compare_summaries s WHERE NOT EXISTS (SELECT 1 FROM compare_summary_receipts r WHERE r.server_id=s.server_id AND r.event_id=s.event_id AND r.discord_id=?) ORDER BY s.server_id,s.event_id`, discordID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := []CompareSummary{}
+	for rows.Next() {
+		var s CompareSummary
+		var data string
+		if err := rows.Scan(&s.ServerID, &s.EventID, &data); err != nil {
+			return nil, err
+		}
+		s.Data = json.RawMessage(data)
+		all = append(all, s)
+	}
+	return all, rows.Err()
+}
+
+// RecordCompareSummary records idempotent delivery to a Discord destination.
+func (s *Store) RecordCompareSummary(ctx context.Context, serverID, eventID, discordID string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO compare_summary_receipts (server_id,event_id,discord_id) VALUES (?,?,?) ON CONFLICT DO NOTHING`, serverID, eventID, discordID)
+	return err
+}

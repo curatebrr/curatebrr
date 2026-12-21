@@ -1,0 +1,1 @@
+ALTER TABLE refresh_pending ADD COLUMN compare_only BOOLEAN NOT NULL DEFAULT FALSE;

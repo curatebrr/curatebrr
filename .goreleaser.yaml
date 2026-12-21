@@ -1,0 +1,86 @@
+version: 2
+
+project_name: curatebrr
+
+before:
+  hooks:
+    - make frontend
+
+builds:
+  - id: curatebrr
+    main: ./cmd/curatebrr
+    binary: curatebrr
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+    flags:
+      - -trimpath
+    ldflags:
+      - >-
+        -s -w
+        -X github.com/curatebrr/curatebrr/internal/buildinfo.Version={{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}
+        -X github.com/curatebrr/curatebrr/internal/buildinfo.Commit={{ .FullCommit }}
+        -X github.com/curatebrr/curatebrr/internal/buildinfo.Date={{ .Date }}
+
+snapshot:
+  version_template: 0.0.0-ci
+
+dockers_v2:
+  - dockerfile: Dockerfile
+    images:
+      - ghcr.io/curatebrr/curatebrr
+    tags:
+      - '{{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}'
+      - '{{ if and (not .IsSnapshot) (not .Prerelease) }}latest{{ end }}'
+    platforms:
+      - linux/amd64
+    # The existing multi-stage Dockerfile builds from source. Copy only its
+    # inputs, excluding the node_modules installed by the frontend hook.
+    extra_files:
+      - .dockerignore
+      - go.mod
+      - go.sum
+      - cmd
+      - internal
+      - web/build.go
+      - web/package.json
+      - web/pnpm-lock.yaml
+      - web/index.html
+      - web/src
+      - web/tsconfig.json
+      - web/tsconfig.app.json
+      - web/tsconfig.node.json
+      - web/vite.config.ts
+    build_args:
+      VERSION: '{{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}'
+      GIT_COMMIT: '{{ .FullCommit }}'
+      BUILD_DATE: '{{ .Date }}'
+    labels:
+      org.opencontainers.image.version: '{{ if .IsSnapshot }}{{ .Version }}{{ else }}{{ .Tag }}{{ end }}'
+      org.opencontainers.image.revision: '{{ .FullCommit }}'
+      org.opencontainers.image.created: '{{ .Date }}'
+    # Export the actual snapshot image for runtime proof without a Docker
+    # daemon. Published images also need OCI media types for umoci unpacking.
+    # Release builds retain GoReleaser's normal --push.
+    flags:
+      - '{{ if .IsSnapshot }}--output=type=oci,dest=/tmp/curatebrr-snapshot.tar{{ else }}--output=type=image,oci-mediatypes=true{{ end }}'
+      - --provenance=false
+    sbom: "false"
+
+archives:
+  - formats: [tar.gz]
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+release:
+  prerelease: auto
+
+changelog:
+  sort: asc

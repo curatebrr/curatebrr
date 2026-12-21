@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Show that each property can still fail.
+
+Each mutant applies one plausible code break to a copy of the model and runs
+TLC on it. A mutant passes when TLC reports the property it targets. Run with
+`python3 -I scripts/mutants.py` from the skill directory or anywhere else.
+"""
+import pathlib, shutil, subprocess, sys, tempfile
+
+HERE = pathlib.Path(__file__).resolve().parent.parent
+MODEL = HERE / "model"
+CHECK = HERE / "scripts" / "check.sh"
+
+# name, config, property TLC must report, code break, model text, replacement
+MUTANTS = [
+    ("complete-ignores-connection-fence", "Safety", "NoLostRefresh",
+     "CompleteRefresh consumes pending rows after an old-credential rejection",
+     "/\\ IF \\A v \\in Servers : ~wstale[w][v]",
+     "/\\ IF TRUE"),
+    ("held-complete-ignores-connection-fence", "Safety", "NoLostRefresh",
+     "CompleteHeldRefresh consumes held work after an old-credential rejection",
+     "/\\ IF ~hstale[v] /\\ held[v] = hrev[v]",
+     "/\\ IF held[v] = hrev[v]"),
+    ("retry-merge-overwrites-ordinary", "Safety", "NoLostRefresh",
+     "AdvanceConfirmation marks an existing ordinary hold as retry-only",
+     "(held[v] = None \\/ hretry[v])",
+     "TRUE"),
+    ("complete-whole-folder", "Safety", "NoLostRefresh",
+     "store.CompleteRefresh deletes the folder's rows without matching revision",
+     "IF <<s, pending[s]>> \\in wrows[w] THEN None ELSE pending[s]]",
+     "None]"),
+    ("retry-sent-ignores-revision", "Safety", "NoLostRefresh",
+     "store.RecordRetrySent deletes the held row without matching revision",
+     "/\\ IF wheld[w][v] # None /\\ held[v] = wheld[w][v]",
+     "/\\ IF wheld[w][v] # None"),
+    ("transient-failure-not-held", "Safety", "NoLostRefresh",
+     "refreshServer stops calling HoldPendingRefresh after a transient failure",
+     'wpc[w][v] = "failhold"\n    /\\ HoldIfObserved(v, wrows[w])',
+     'wpc[w][v] = "failhold"\n    /\\ UNCHANGED <<held, hgen, hretry>>'),
+    ("no-covered-check", "Safety", "NoDuplicateDispatch",
+     "schedule no longer skips groups whose revisions are all in flight",
+     "/\\ ~Covered(CurrentRows)",
+     "/\\ TRUE"),
+    ("held-skipped-when-quiet", "Liveness", "EventuallyDelivered",
+     "schedule's held loop skips folders without pending rows instead of with them",
+     '/\\ hpc[v] = "idle" /\\ held[v] # None /\\ CurrentRows = {}',
+     '/\\ hpc[v] = "idle" /\\ held[v] # None /\\ CurrentRows # {}'),
+]
+
+def main() -> int:
+    only = set(sys.argv[1:])
+    source = (MODEL / "RefreshQueue.tla").read_text()
+    failed = 0
+    for name, config, prop, code_break, old, new in MUTANTS:
+        if only and name not in only:
+            continue
+        if source.count(old) != 1:
+            print(f"MUTANT {name}: its model text is gone; update it to the current model")
+            failed += 1
+            continue
+        work = pathlib.Path(tempfile.mkdtemp(prefix=f"refresh-queue-{name}-"))
+        for cfg in MODEL.glob("*.cfg"):
+            shutil.copy(cfg, work)
+        (work / "RefreshQueue.tla").write_text(source.replace(old, new))
+        run = subprocess.run(["bash", str(CHECK), "--model", str(work), config],
+                             capture_output=True, text=True)
+        text = run.stdout + run.stderr
+        temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
+        if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal):
+            print(f"MUTANT {name}: caught by {prop} ({code_break})")
+            shutil.rmtree(work)
+        else:
+            print(f"MUTANT {name}: NOT caught, expected {prop}. Work dir {work}\n{text}")
+            failed += 1
+    return 1 if failed else 0
+
+if __name__ == "__main__":
+    sys.exit(main())

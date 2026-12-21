@@ -1,0 +1,18 @@
+name: Prepare release tools
+description: Install pinned tools and start BuildKit inside the isolated job container
+runs:
+  using: composite
+  steps:
+    - name: Select the binary-only image build for CI and publication
+      shell: bash
+      # Keep the source-building Dockerfile for local builds. Publication must
+      # only package GoReleaser's binary, never execute frontend dependencies.
+      run: |
+        sed 's|dockerfile: Dockerfile|dockerfile: .github/scripts/Dockerfile.release|' .goreleaser.yaml > /tmp/goreleaser.yaml
+        grep -Fq 'dockerfile: .github/scripts/Dockerfile.release' /tmp/goreleaser.yaml || {
+          echo "setup-release: Dockerfile.release substitution did not apply" >&2
+          exit 1
+        }
+    - name: Install checksummed release tools and start isolated BuildKit
+      shell: bash
+      run: bash .github/scripts/setup-release.sh

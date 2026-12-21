@@ -1,0 +1,813 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Package webui adapts existing agreement state and commands to the web UI.
+package webui
+
+import (
+	"cmp"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"path"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+
+	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/watch"
+)
+
+// Commands runs the operator actions the web UI can trigger.
+type Commands interface {
+	RefreshNow(context.Context, string, string) error
+	SendHeldNow(context.Context, string) error
+}
+
+// Anchor reports whether storage allows refreshes, including when no anchor is configured.
+type Anchor interface {
+	AnchorState(context.Context) (bool, error)
+}
+
+// Watch provides live stream notifications and per-server library counts.
+type Watch interface {
+	ListenStreams() func()
+	StreamChanges() <-chan struct{}
+	LibraryCounts(context.Context, string) (watch.LibraryCounts, error)
+}
+
+// Service serves the web UI's read and command endpoints.
+type Service struct {
+	watch        Watch
+	db           *store.Store
+	commands     Commands
+	anchor       Anchor
+	anchorPath   string
+	quiet        time.Duration
+	passInterval time.Duration
+}
+
+// New returns a Service backed by the store and the given command and anchor adapters.
+func New(db *store.Store, commands Commands, anchor Anchor, anchorPath string, quiet, passInterval time.Duration) *Service {
+	return &Service{db: db, commands: commands, anchor: anchor, anchorPath: anchorPath, quiet: quiet, passInterval: passInterval}
+}
+
+// WithWatch connects live stream events and selected library counts.
+func (s *Service) WithWatch(source Watch) *Service {
+	s.watch = source
+	return s
+}
+
+// Routes must be mounted inside the API's existing authentication middleware.
+func (s *Service) Routes() chi.Router {
+	r := chi.NewRouter()
+	r.Use(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			next.ServeHTTP(w, r)
+		})
+	})
+	r.Get("/ui/activity", s.activity)
+	r.Get("/activity/{id}/events", s.events)
+	r.Get("/titles/{kind}/{id}/refresh", s.title)
+	r.Get("/mismatches", s.mismatches)
+	r.Post("/mismatches/{id}/refresh", s.refresh)
+	r.Get("/servers", s.servers)
+	if s.watch != nil {
+		r.Get("/servers/{id}/libraries", s.libraries)
+	}
+	r.Post("/servers/{id}/send-held", s.sendHeld)
+	r.Get("/events", s.stream)
+	return r
+}
+
+func respond(w http.ResponseWriter, status int, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(data)
+}
+func failed(w http.ResponseWriter, status int, message string) {
+	respond(w, status, struct {
+		Error string `json:"error"`
+	}{message})
+}
+func unavailable(w http.ResponseWriter) {
+	failed(w, http.StatusInternalServerError, "Unable to read current state")
+}
+
+func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("X-Accel-Buffering", "no")
+	controller := http.NewResponseController(w)
+	changes := feed{ui: s.db.UIChanges}
+	if s.watch != nil {
+		defer s.watch.ListenStreams()()
+		changes.streams = s.watch.StreamChanges
+	}
+	changes.subscribe()
+	event := "data: {}\n\n"
+	for auth.OwnerStreamCurrent(r.Context()) {
+		if _, err := fmt.Fprint(w, event); err != nil {
+			return
+		}
+		if err := controller.Flush(); err != nil {
+			return
+		}
+		select {
+		case <-r.Context().Done():
+			return
+		case <-changes.changed:
+		case <-changes.streamChanged:
+		}
+		event = changes.ready()
+	}
+}
+
+type feed struct {
+	ui, streams            func() <-chan struct{}
+	changed, streamChanged <-chan struct{}
+}
+
+func (f *feed) subscribe() {
+	f.changed = f.ui()
+	if f.streams != nil {
+		f.streamChanged = f.streams()
+	}
+}
+
+func (f *feed) ready() string {
+	var event string
+	if closed(f.changed) {
+		event += "data: {}\n\n"
+		f.changed = f.ui()
+	}
+	if f.streams != nil && closed(f.streamChanged) {
+		event += "event: streams\ndata: {}\n\n"
+		f.streamChanged = f.streams()
+	}
+	return event
+}
+
+func closed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
+}
+
+type snapshot struct {
+	connections   []store.Connection
+	confirmations []store.RefreshConfirmation
+	pending       []store.PendingRefresh
+	held          []store.HeldRefresh
+	receipts      []store.LidarrSentReceipt
+	fallback      map[string]bool
+}
+
+func (s *Service) snapshot(ctx context.Context) (snapshot, error) {
+	var data snapshot
+	var err error
+	if data.connections, err = s.db.Connections(ctx); err != nil {
+		return data, err
+	}
+	if data.confirmations, err = s.db.RefreshConfirmations(ctx); err != nil {
+		return data, err
+	}
+	if data.pending, err = s.db.PendingRefreshes(ctx); err != nil {
+		return data, err
+	}
+	if data.held, err = s.db.HeldRefreshes(ctx); err != nil {
+		return data, err
+	}
+	data.receipts, err = s.db.LidarrSent(ctx)
+	if err != nil {
+		return data, err
+	}
+	data.fallback = make(map[string]bool)
+	for _, row := range data.confirmations {
+		if row.RetryFolder == "" || row.FirstSentAt.IsZero() {
+			continue
+		}
+		for _, server := range data.connections {
+			if server.ID != row.ServerID {
+				continue
+			}
+			mapped, eligible := connections.EligiblePath(server, row.RetryFolder)
+			if !eligible {
+				continue
+			}
+			at, readErr := s.db.RetryReceipt(ctx, server, mapped)
+			if readErr != nil {
+				return data, readErr
+			}
+			data.fallback[server.ID+"\x00"+row.Folder] = !at.IsZero() && !at.Before(row.FirstSentAt)
+		}
+	}
+	return data, err
+}
+
+type activityID struct{ Source, Key, TitleKey, Server string }
+
+func encodeID(value any) string {
+	data, _ := json.Marshal(value)
+	return base64.RawURLEncoding.EncodeToString(data)
+}
+func decodeID(value string, target any) bool {
+	data, err := base64.RawURLEncoding.DecodeString(value)
+	return err == nil && json.Unmarshal(data, target) == nil
+}
+
+type activityRow struct {
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Detail     string    `json:"detail"`
+	Arr        string    `json:"arr"`
+	SourceKind string    `json:"sourceKind"`
+	ServerID   string    `json:"serverId"`
+	Server     string    `json:"server"`
+	State      string    `json:"state"`
+	OccurredAt time.Time `json:"occurredAt"`
+	Note       string    `json:"note"`
+	TitleRef   *titleRef `json:"titleRef"`
+}
+type namedID struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+type activitySummary struct {
+	ConfirmedToday int `json:"confirmedToday"`
+	Awaiting       int `json:"awaitingConfirmation"`
+	Held           int `json:"held"`
+	Mismatches     int `json:"mismatches"`
+}
+type activityResult struct {
+	Items   []activityRow   `json:"items"`
+	Summary activitySummary `json:"summary"`
+	Arrs    []string        `json:"arrs"`
+	Servers []namedID       `json:"servers"`
+}
+
+// receiptPath maps paths already scoped at delivery, without inventing library roots.
+func receiptPath(server store.Connection, name string) (string, bool) {
+	if server.FileRefreshServer() {
+		mapped := connections.MappedPath(server.Mapping, name)
+		return mapped, path.IsAbs(mapped)
+	}
+	return connections.EligiblePath(server, name)
+}
+
+func sourceName(c store.Connection) string {
+	if c.Name != "" {
+		return c.Name
+	}
+	switch c.Kind {
+	case "radarr":
+		return "Radarr"
+	case "sonarr":
+		return "Sonarr"
+	case "lidarr":
+		return "Lidarr"
+	}
+	return "Removed source"
+}
+func eventLabel(event store.ArrEvent) string {
+	label := ""
+	switch event.Type {
+	case "downloadFolderImported", "movieFolderImported", "seriesFolderImported", "Download":
+		label = "Import"
+	case "movieFileRenamed", "episodeFileRenamed", "Rename":
+		label = "Rename"
+	case "movieFileDeleted", "episodeFileDeleted", "TrackDelete", "AlbumDelete":
+		label = "File removal"
+	case "MovieDelete", "SeriesDelete", "ArtistDelete":
+		label = "Title removal"
+	default:
+		return ""
+	}
+	var payload struct {
+		IsUpgrade bool `json:"isUpgrade"`
+		Data      struct {
+			Reason string `json:"reason"`
+		} `json:"data"`
+	}
+	if json.Unmarshal(event.Payload, &payload) == nil && (payload.IsUpgrade || strings.EqualFold(payload.Data.Reason, "Upgrade")) {
+		return "Upgrade"
+	}
+	return label
+}
+func latestConfirmation(data snapshot, source string, title int64, server store.Connection, folder string) *store.RefreshConfirmation {
+	var latest *store.RefreshConfirmation
+	for i := range data.confirmations {
+		row := &data.confirmations[i]
+		if row.ConnectionID == source && row.TitleID == title && row.ServerID == server.ID && row.ServerRevision == server.Revision && (row.Folder == folder || strings.HasPrefix(row.Folder, strings.TrimRight(folder, "/")+"/")) {
+			if latest == nil || row.FirstSentAt.After(latest.FirstSentAt) {
+				latest = row
+			}
+		}
+	}
+	return latest
+}
+func rowState(data snapshot, source store.Connection, event store.ArrEvent, server store.Connection, folder string) (string, string) {
+	for _, h := range data.held {
+		if h.ServerID == server.ID && h.Folder == folder {
+			return "Held", "Waiting for this server and the folder's quiet period."
+		}
+	}
+	for _, p := range data.pending {
+		if p.ConnectionID == source.ID && p.Folder == folder {
+			return "Waiting", "Folder quiet period is running."
+		}
+	}
+	if source.Kind == "lidarr" {
+		for _, receipt := range data.receipts {
+			if receipt.ServerID == server.ID && receipt.Folder == folder && !receipt.SentAt.Before(event.Date) {
+				return "Sent", "Refresh only. Music confirmation is deferred."
+			}
+		}
+		return "", ""
+	}
+	row := latestConfirmation(data, source.ID, event.TitleID, server, folder)
+	if row == nil {
+		return "", ""
+	}
+	if data.fallback[server.ID+"\x00"+row.Folder] && (row.State == store.ConfirmationPending || row.State == store.ConfirmationRetry) {
+		return "Sent to new location", "Old folder missing. New folder refreshed."
+	}
+	return confirmationState(*row)
+}
+func confirmationState(row store.RefreshConfirmation) (string, string) {
+	switch row.State {
+	case store.ConfirmationConfirmed, store.ConfirmationDeleted:
+		return "Confirmed", "Confirmed through the media server API."
+	case store.ConfirmationMismatch:
+		return "Mismatch", "Still different after retry and the next pass."
+	case store.ConfirmationRetry:
+		return "Retried", "One retry sent. Next eligible pass checks again."
+	}
+	if !row.DailyScanAfter.IsZero() {
+		return "Left to Silo's daily scan", "Deleted folder returned path not found."
+	}
+	return "Sent", "Awaiting a later hourly pass."
+}
+
+var statePriority = []string{"Held", "Waiting", "Mismatch", "Retried", "Sent", "Sent to new location", "Left to Silo's daily scan", "Confirmed"}
+
+func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
+	data, err := s.snapshot(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	result := activityResult{Items: []activityRow{}, Arrs: []string{}, Servers: []namedID{}}
+	result.Summary.Held = len(data.held)
+	today := time.Now().UTC().Format(time.DateOnly)
+	for _, row := range data.confirmations {
+		if !slices.ContainsFunc(data.connections, func(server store.Connection) bool {
+			return server.ID == row.ServerID && server.Revision == row.ServerRevision
+		}) {
+			continue
+		}
+		switch row.State {
+		case store.ConfirmationConfirmed, store.ConfirmationDeleted:
+			if row.FinishedAt.UTC().Format(time.DateOnly) == today {
+				result.Summary.ConfirmedToday++
+			}
+		case store.ConfirmationMismatch:
+			result.Summary.Mismatches++
+		default:
+			result.Summary.Awaiting++
+		}
+	}
+	for _, server := range data.connections {
+		if server.MediaServer() {
+			result.Servers = append(result.Servers, namedID{server.ID, server.Name})
+		}
+	}
+	for _, source := range data.connections {
+		if !slices.Contains([]string{"radarr", "sonarr", "lidarr"}, source.Kind) {
+			continue
+		}
+		arr := sourceName(source)
+		result.Arrs = append(result.Arrs, arr)
+		events, err := s.db.ArrEvents(r.Context(), source.ID)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		titles, err := s.db.ArrTitles(r.Context(), source.ID)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		for _, event := range events {
+			if eventLabel(event) == "" {
+				continue
+			}
+			folders := []string{event.TitleKey}
+			if source.Kind != "lidarr" {
+				folders, err = store.ArrEventFolders(source, event)
+				if err != nil {
+					unavailable(w)
+					return
+				}
+			}
+			title, external := path.Base(event.TitleKey), ""
+			for _, candidate := range titles {
+				if candidate.ID == event.TitleID && candidate.Name != "" {
+					title, external = candidate.Name, candidate.ExternalID
+					break
+				}
+			}
+			ref := eventTitle(source, external, event)
+			for _, server := range data.connections {
+				state, note := "", ""
+				for _, folder := range folders {
+					if server.FileRefreshServer() {
+						if source.Kind == "lidarr" || latestConfirmation(data, source.ID, event.TitleID, server, folder) == nil {
+							continue
+						}
+					} else if _, eligible := connections.EligiblePath(server, folder); !eligible {
+						continue
+					}
+					folderState, folderNote := rowState(data, source, event, server, folder)
+					if folderState != "" && (state == "" || slices.Index(statePriority, folderState) < slices.Index(statePriority, state)) {
+						state, note = folderState, folderNote
+					}
+					if state == "Held" {
+						break
+					}
+				}
+				if state == "" || (source.Kind == "lidarr" && state != "Sent") {
+					continue
+				}
+				if filter := r.URL.Query().Get("arr"); filter != "" && filter != arr {
+					continue
+				}
+				if filter := r.URL.Query().Get("server"); filter != "" && filter != server.ID {
+					continue
+				}
+				if filter := r.URL.Query().Get("state"); filter != "" && filter != state {
+					continue
+				}
+				result.Items = append(result.Items, activityRow{encodeID(activityID{source.ID, event.Key, event.TitleKey, server.ID}), title, eventLabel(event), arr, source.Kind, server.ID, server.Name, state, event.Date, note, ref})
+			}
+		}
+	}
+	sort.Slice(result.Items, func(i, j int) bool {
+		if result.Items[i].OccurredAt.Equal(result.Items[j].OccurredAt) {
+			return result.Items[i].ID < result.Items[j].ID
+		}
+		return result.Items[i].OccurredAt.After(result.Items[j].OccurredAt)
+	})
+	respond(w, http.StatusOK, result)
+}
+
+type timelineEvent struct {
+	ID         string    `json:"id"`
+	OccurredAt time.Time `json:"occurredAt"`
+	Server     string    `json:"server"`
+	State      string    `json:"state"`
+	Detail     string    `json:"detail"`
+}
+
+func (s *Service) events(w http.ResponseWriter, r *http.Request) {
+	var id activityID
+	if !decodeID(chi.URLParam(r, "id"), &id) || id.Source == "" || id.TitleKey == "" {
+		http.NotFound(w, r)
+		return
+	}
+	events, err := s.db.ArrEvents(r.Context(), id.Source)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	data, err := s.snapshot(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	server := "Removed media server"
+	for _, c := range data.connections {
+		if c.ID == id.Server {
+			server = c.Name
+		}
+	}
+	result := struct {
+		Title  string          `json:"title"`
+		Detail string          `json:"detail"`
+		Events []timelineEvent `json:"events"`
+	}{path.Base(id.TitleKey), server, []timelineEvent{}}
+	titles, err := s.db.ArrTitles(r.Context(), id.Source)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	for _, title := range titles {
+		if title.Key == id.TitleKey && title.Name != "" {
+			result.Title = title.Name
+			break
+		}
+	}
+	found := false
+	for _, event := range events {
+		if event.TitleKey != id.TitleKey || eventLabel(event) == "" {
+			continue
+		}
+		if id.Key == "" || event.Key == id.Key {
+			found = true
+		}
+		result.Events = append(result.Events, timelineEvent{event.Key, event.Date, server, eventLabel(event), "Arr event recorded."})
+	}
+	for _, source := range data.connections {
+		if source.ID != id.Source || source.Kind != "lidarr" || !found {
+			continue
+		}
+		for _, receipt := range data.receipts {
+			if receipt.ServerID == id.Server && receipt.Folder == id.TitleKey {
+				result.Events = append(result.Events, timelineEvent{"sent:" + receipt.Folder, receipt.SentAt, server, "Refresh sent", "Targeted folder refresh recorded."})
+			}
+		}
+	}
+	for _, row := range data.confirmations {
+		if row.ConnectionID != id.Source || row.ServerID != id.Server || row.Title.Key != id.TitleKey {
+			continue
+		}
+		found = true
+		if row.Title.Name != "" {
+			result.Title = row.Title.Name
+		}
+		if !row.FirstSentAt.IsZero() {
+			result.Events = append(result.Events, timelineEvent{"sent:" + row.Folder, row.FirstSentAt, server, "Refresh sent", "Targeted folder refresh recorded."})
+		}
+		if !row.RetryAt.IsZero() {
+			result.Events = append(result.Events, timelineEvent{"retry:" + row.Folder, row.RetryAt, server, "Retry sent", "One targeted retry recorded."})
+		}
+		if !row.FinishedAt.IsZero() {
+			state, note := confirmationState(row)
+			result.Events = append(result.Events, timelineEvent{"finished:" + row.Folder, row.FinishedAt, server, state, note})
+		}
+	}
+	if !found {
+		http.NotFound(w, r)
+		return
+	}
+	sort.Slice(result.Events, func(i, j int) bool { return result.Events[i].OccurredAt.After(result.Events[j].OccurredAt) })
+	respond(w, http.StatusOK, result)
+}
+
+type mismatchID struct{ Server, Title string }
+type mismatch struct {
+	ID         string          `json:"id"`
+	ActivityID string          `json:"activityId"`
+	Title      string          `json:"title"`
+	Detail     string          `json:"detail"`
+	Arr        string          `json:"arr"`
+	SourceKind string          `json:"sourceKind,omitempty"`
+	Server     string          `json:"server"`
+	ServerKind string          `json:"serverKind"`
+	Expected   []store.ArrFile `json:"expected"`
+	Actual     []store.ArrFile `json:"actual"`
+	Since      time.Time       `json:"since"`
+	Notified   *bool           `json:"notified"`
+}
+
+func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
+	data, err := s.snapshot(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	result := struct {
+		Items       []mismatch `json:"items"`
+		LastCompare *time.Time `json:"lastCompare"`
+	}{Items: []mismatch{}}
+	for _, server := range data.connections {
+		if !server.MediaServer() || server.FileRefreshServer() {
+			continue
+		}
+		last, err := s.db.LibraryCompare(r.Context(), server.ID)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		if last != nil && (result.LastCompare == nil || last.CompletedAt.After(*result.LastCompare)) {
+			at := last.CompletedAt
+			result.LastCompare = &at
+		}
+	}
+	for _, row := range data.confirmations {
+		if row.State != store.ConfirmationMismatch {
+			continue
+		}
+		server, source := store.Connection{}, store.Connection{}
+		for _, c := range data.connections {
+			if c.ID == row.ServerID {
+				server = c
+			}
+			if c.ID == row.ConnectionID {
+				source = c
+			}
+		}
+		if !server.MediaServer() || row.ServerRevision != server.Revision {
+			continue
+		}
+		result.Items = append(result.Items, mismatchFor(row, server, source))
+	}
+	sort.Slice(result.Items, func(i, j int) bool { return result.Items[i].Since.After(result.Items[j].Since) })
+	respond(w, http.StatusOK, result)
+}
+
+func mismatchFor(row store.RefreshConfirmation, server, source store.Connection) mismatch {
+	expected := make([]store.ArrFile, 0, len(row.Expected))
+	for _, f := range row.Expected {
+		mapped, eligible := receiptPath(server, f.Path)
+		if eligible {
+			f.Path = mapped
+			expected = append(expected, f)
+		}
+	}
+	actual := append([]store.ArrFile{}, row.Seen...)
+	sourceKind := ""
+	if !source.MediaServer() {
+		sourceKind = cmp.Or(row.SourceKind, source.Kind)
+	}
+	return mismatch{encodeID(mismatchID{row.ServerID, store.UIRefreshTitleID(row)}), encodeID(activityID{Source: row.ConnectionID, TitleKey: row.Title.Key, Server: row.ServerID}), row.Title.Name, row.Difference, sourceName(source), sourceKind, server.Name, server.Kind, expected, actual, row.FinishedAt, nil}
+}
+
+func (s *Service) refresh(w http.ResponseWriter, r *http.Request) {
+	var id mismatchID
+	if !decodeID(chi.URLParam(r, "id"), &id) || id.Server == "" || id.Title == "" {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.commands.RefreshNow(r.Context(), id.Server, id.Title); err != nil {
+		if errors.Is(err, store.ErrNotMismatch) {
+			failed(w, http.StatusConflict, "Mismatch changed. Reload before refreshing.")
+			return
+		}
+		failed(w, http.StatusBadGateway, "Targeted refresh could not be sent")
+		return
+	}
+	s.db.NotifyUI()
+	w.WriteHeader(http.StatusAccepted)
+}
+
+type anchorState struct {
+	State string `json:"state"`
+	Path  string `json:"path"`
+}
+type capabilities struct {
+	FolderRefresh *bool      `json:"folderRefresh"`
+	FilePathSize  *bool      `json:"filePathSize"`
+	ObservedAt    *time.Time `json:"observedAt"`
+}
+type serverInfo struct {
+	ID             string       `json:"id"`
+	Name           string       `json:"name"`
+	Kind           string       `json:"kind"`
+	URL            string       `json:"url"`
+	Libraries      []string     `json:"libraries"`
+	Healthy        bool         `json:"healthy"`
+	Anchor         anchorState  `json:"anchor"`
+	HeldCount      int          `json:"heldCount"`
+	ReadyCount     int          `json:"readyCount"`
+	LastPass       *time.Time   `json:"lastPass"`
+	NextPass       *time.Time   `json:"nextPass"`
+	ConfirmedCount *int         `json:"confirmedCount"`
+	Build          string       `json:"build"`
+	Capabilities   capabilities `json:"capabilities"`
+	Failures       int          `json:"consecutiveFailures"`
+}
+
+func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
+	data, err := s.snapshot(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	present, err := s.anchor.AnchorState(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	result := struct {
+		Items []serverInfo `json:"items"`
+	}{[]serverInfo{}}
+	for _, server := range data.connections {
+		if !server.MediaServer() {
+			continue
+		}
+		public, err := json.Marshal(server)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		var sanitized struct {
+			URL string `json:"url"`
+		}
+		if err := json.Unmarshal(public, &sanitized); err != nil {
+			unavailable(w)
+			return
+		}
+		info := serverInfo{ID: server.ID, Name: server.Name, Kind: server.Kind, URL: sanitized.URL, Libraries: []string{}, Healthy: present, Anchor: anchorState{"Missing", s.anchorPath}}
+		if s.anchorPath == "" {
+			info.Anchor.State = "Not configured"
+		} else if present {
+			info.Anchor.State = "Present"
+		}
+		for _, library := range server.Libraries {
+			if slices.Contains(server.SelectedLibraries, library.ID) {
+				info.Libraries = append(info.Libraries, library.Name)
+			}
+		}
+		if h := server.Health; h != nil {
+			info.Healthy = present && !h.Unhealthy
+			info.Failures = h.Failures
+			info.Build = h.Build
+			if !server.FileRefreshServer() && h.RefreshStatus != "unproven" {
+				value := h.RefreshCapable
+				info.Capabilities.FolderRefresh = &value
+			}
+			if h.ItemFilesStatus != "unproven" {
+				value := h.ItemFiles
+				info.Capabilities.FilePathSize = &value
+			}
+		}
+		for _, held := range data.held {
+			if held.ServerID != server.ID {
+				continue
+			}
+			info.HeldCount++
+			ready := held.Retry || !held.ActivityAt.Add(s.quiet).After(time.Now())
+			for _, p := range data.pending {
+				if p.Folder == held.Folder {
+					ready = false
+				}
+			}
+			if ready && info.Healthy {
+				info.ReadyCount++
+			}
+		}
+		last, err := s.db.LastPass(r.Context(), server.ID)
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		if !last.IsZero() {
+			info.LastPass = &last
+			next := last.Add(s.passInterval)
+			info.NextPass = &next
+		}
+		result.Items = append(result.Items, info)
+	}
+	respond(w, http.StatusOK, result)
+}
+
+func (s *Service) libraries(w http.ResponseWriter, r *http.Request) {
+	result, err := s.watch.LibraryCounts(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrConnectionNotFound) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		failed(w, http.StatusBadGateway, "Unable to read library counts")
+		return
+	}
+	respond(w, http.StatusOK, result)
+}
+
+func (s *Service) sendHeld(w http.ResponseWriter, r *http.Request) {
+	server, err := s.db.Connection(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, store.ErrConnectionNotFound) || err == nil && !server.MediaServer() {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	present, err := s.anchor.AnchorState(r.Context())
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	if !present || server.Health != nil && server.Health.Unhealthy {
+		failed(w, http.StatusConflict, "The server or its configured storage is unavailable")
+		return
+	}
+	if err := s.commands.SendHeldNow(r.Context(), server.ID); err != nil {
+		failed(w, http.StatusBadGateway, "Held refreshes could not be sent")
+		return
+	}
+	s.db.NotifyUI()
+	w.WriteHeader(http.StatusAccepted)
+}

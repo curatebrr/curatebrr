@@ -1,0 +1,46 @@
+#events .event-days,.date-step {display:flex;align-items:center;gap:8px;}
+#events .event-days {padding:8px 16px 0;flex-wrap:wrap;}
+#events .date-step {background:var(--void);border-radius:9px;gap:0;max-width:100%;}
+#events .date-step button {width:44px;padding:0;justify-content:center;font-size:24px;line-height:1;}
+#events .date-step select {min-width:0;width:auto;max-width:100%;background:transparent;color:var(--ink);border:none;}
+#events .date-step option {background:var(--shell);}
+#events .mismatch-filter[aria-pressed=true] {border-color:var(--mismatch-ink);background:var(--mismatch-fill);color:var(--mismatch-ink);}
+#events .event-pages select {width:64px;}
+#events .event-days .mismatch-filter {font-size:14px;}
+#events .activityrow {border-color:#444;}
+#events .activitytitle .titletext {font-size:16px;}
+#events .event-date {box-shadow:inset 3px 0 var(--accent);background:#303030;}
+#events .event-toolbar {font-variant-numeric:tabular-nums;}
+@media(min-width:1100px) {
+  #events .event-days {float:left;padding-bottom:8px;}
+  #events .event-toolbar {justify-content:flex-end;min-height:60px;}
+  #events .tablehead {clear:both;}
+}
+@media(max-width:800px) {
+  #events .event-days {padding:8px 10px 0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px;}
+  #events .date-step select {flex:1;font-size:16px;padding-inline:2px;}
+  #events .date-step button {flex:none;}
+  #events .event-days .mismatch-filter {padding:3px 8px;max-width:100px;white-space:normal;line-height:1.2;}
+  #events .event-pages {justify-content:space-between;}
+  #events .event-toolbar {gap:4px;}
+  #events .activityrow {padding:2px 12px 8px;gap:0 8px;}
+  #events .activityrow .state {display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;}
+  #events .activityrow .state p {margin:0;font-size:14px;}
+  #events .activityrow .age {line-height:44px;}
+}
+@media(max-width:430px) {
+  #events .event-days {grid-template-columns:minmax(0,1fr) 92px;}
+  #events .event-pages label {gap:3px;}
+  #events .event-pages .btn {padding-inline:6px;}
+}
+@media(max-width:800px) {
+  .workspace[data-screen=activity] .stats {gap:6px;margin-bottom:10px;}
+  .workspace[data-screen=activity] .stat {min-height:56px;padding:6px 9px;gap:0;}
+  .workspace[data-screen=activity] .stat .value {font-size:21px;line-height:1.2;}
+  .workspace[data-screen=activity] .stat .label {font-size:13px;}
+  .workspace[data-screen=activity] .heading {margin-bottom:8px;}
+}
+@media(max-width:370px) {
+  #events .event-days {grid-template-columns:minmax(0,1fr);}
+  #events .event-days .mismatch-filter {max-width:none;}
+}

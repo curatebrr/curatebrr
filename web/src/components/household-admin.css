@@ -1,0 +1,105 @@
+.household-admin {
+  grid-column: 1 / -1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.household-admin .cardhead,
+.household-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.household-admin .cardhead > div,
+.household-line > div {
+  flex: 1 1 180px;
+}
+.household-stack,
+.household-pair,
+.household-editor,
+.household-editor .settings-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+  gap: 14px;
+  margin: 0;
+  min-width: 0;
+}
+.household-row:not(:first-child),
+.household-queue {
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.household-admin h3 {
+  font-size: 14px;
+  font-weight: 550;
+}
+.household-admin h3 + p,
+.household-queue > p {
+  margin-top: 4px;
+}
+.household-admin .watch-switch {
+  display: flex;
+  justify-content: space-between;
+  min-height: 44px;
+  font-size: 13px;
+  border-bottom: 1px solid var(--line);
+}
+.household-admin .watch-switch input {
+  right: 0;
+}
+.household-admin .toggle {
+  order: 1;
+}
+.household-admin input:disabled + .toggle {
+  opacity: 0.5;
+}
+.household-admin .field {
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.household-admin select {
+  width: 100%;
+}
+.household-admin select[aria-label="Root folder"] {
+  font-family: ui-monospace, monospace;
+}
+.household-admin .actions {
+  justify-content: flex-end;
+}
+.household-admin .request-tags .actions {
+  justify-content: flex-start;
+}
+.household-queue {
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.household-queue .household-row {
+  margin-top: 16px;
+}
+.household-queue dl {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px 14px;
+  font-size: 13px;
+}
+.household-queue dt {
+  color: var(--ink-muted);
+}
+@media (min-width: 800px) {
+  .household-pair,
+  .household-editor .settings-fields {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 24px;
+  }
+  .household-editor {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  }
+}
+@media (max-width: 650px) {
+  .household-admin .actions .btn {
+    flex: 1 1 auto;
+  }
+}

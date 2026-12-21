@@ -1,0 +1,581 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package store
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"path"
+	"slices"
+	"strings"
+	"time"
+)
+
+// ErrRefreshChanged reports that a folder's arr activity changed after the
+// caller observed it, so the caller's view is stale.
+var ErrRefreshChanged = errors.New("refresh activity changed")
+
+// ConfirmationState is where a refresh confirmation record stands for one
+// title, folder and media server.
+type ConfirmationState string
+
+// Confirmation states, from first refresh sent to a terminal outcome.
+const (
+	ConfirmationPending   ConfirmationState = "pending"
+	ConfirmationRetry     ConfirmationState = "retry"
+	ConfirmationMismatch  ConfirmationState = "mismatch"
+	ConfirmationConfirmed ConfirmationState = "confirmed"
+	ConfirmationDeleted   ConfirmationState = "deleted"
+)
+
+// RefreshConfirmation is the persisted per-title, folder and media-server
+// observation consumed by passes and the later library state/UI. Paths remain
+// in the arr's path space; Expected lists current files in this folder, Absent
+// lists old files or a removed title's folder. Folder absence includes children.
+// FirstSentAt stays fixed within one confirmation cycle. An accepted manual
+// refresh starts a new cycle. Pending -> retry atomically queues one delivery in
+// refresh_held. RetryAt is the scheduling pass time when delivery completes;
+// a held retry recovered later uses that recovery dispatch's time instead.
+// Like initial dispatch, a crash after upstream acceptance and before the local
+// receipt can repeat a delivery; HTTP and SQLite cannot commit together.
+// Terminal states remain readable, but never enter passes again. New activity
+// replaces the observation only after its own targeted refresh is dispatched.
+type RefreshConfirmation struct {
+	Changes []FileChange `json:",omitempty"`
+	// CredentialRevision is captured for pass execution, never stored as evidence.
+	CredentialRevision string `json:"-"`
+	Origin             string // Empty for dispatched refreshes; compare for catalog observations.
+	LibraryID          string
+	Difference         string
+	ServerID           string
+	ServerTitleID      string // Native Silo identity for a file unknown to the arrs.
+	ConnectionID       string
+	SourceKind         string
+	TitleID            int64
+	Folder             string
+	TargetRevision     string
+	ServerRevision     string
+	Title              ArrTitle
+	Expected           []ArrFile
+	Absent             []string
+	Removal            bool
+	RetryFolder        string // New containing folder for a rename's Silo 400 fallback.
+	State              ConfirmationState
+	FirstSentAt        time.Time
+	RetryAt            time.Time
+	FinishedAt         time.Time
+	// DailyScanAfter is used only for removals whose Silo refresh returned
+	// path not found. It is the next 05:00 in the configured zone, stored in UTC.
+	DailyScanAfter time.Time
+	Seen           []ArrFile
+	// FileConfirmedAt keeps each current file's first confirmation time, so a
+	// later delivery into the same folder does not re-date earlier files.
+	FileConfirmedAt map[string]time.Time `json:",omitempty"`
+}
+
+// ConfirmedAt is when file first became confirmed by this record, falling back
+// to FinishedAt for records written before per-file times existed.
+func (r RefreshConfirmation) ConfirmedAt(file ArrFile) time.Time {
+	if at, ok := r.FileConfirmedAt[file.Path]; ok {
+		return at
+	}
+	return r.FinishedAt
+}
+
+// MarkConfirmed records finishedAt as the confirmation time for files not
+// already confirmed.
+func (r *RefreshConfirmation) MarkConfirmed(finishedAt time.Time) {
+	r.State, r.FinishedAt = ConfirmationConfirmed, finishedAt
+	for _, file := range r.Expected {
+		if _, ok := r.FileConfirmedAt[file.Path]; ok {
+			continue
+		}
+		if r.FileConfirmedAt == nil {
+			r.FileConfirmedAt = map[string]time.Time{}
+		}
+		r.FileConfirmedAt[file.Path] = finishedAt
+	}
+}
+
+// carryConfirmedFiles keeps first confirmation times from the record r replaces
+// for files whose path and size are unchanged.
+func (r *RefreshConfirmation) carryConfirmedFiles(previous RefreshConfirmation) {
+	r.FileConfirmedAt = nil
+	for _, file := range r.Expected {
+		if !slices.Contains(previous.Expected, file) {
+			continue
+		}
+		at, ok := previous.FileConfirmedAt[file.Path]
+		if !ok && previous.State == ConfirmationConfirmed && !previous.FinishedAt.IsZero() {
+			at, ok = previous.FinishedAt, true
+		}
+		if !ok {
+			continue
+		}
+		if r.FileConfirmedAt == nil {
+			r.FileConfirmedAt = map[string]time.Time{}
+		}
+		r.FileConfirmedAt[file.Path] = at
+	}
+}
+
+func withinFolder(name, folder string) bool {
+	return path.Clean(name) == path.Clean(folder) || strings.HasPrefix(path.Clean(name), strings.TrimRight(path.Clean(folder), "/")+"/")
+}
+
+// queueConfirmationTarget runs in the ingestion transaction. It retains old
+// paths across coalesced renames/deletes until a readable pass confirms them.
+func queueConfirmationTarget(ctx context.Context, tx *sql.Tx, source Connection, event ArrEvent, folder string, absent []string, fallback string, removal bool) error {
+	if source.Kind != "radarr" && source.Kind != "sonarr" {
+		return nil
+	}
+	var encoded string
+	err := tx.QueryRowContext(ctx, "SELECT absent FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?", source.ID, folder, event.TitleID).Scan(&encoded)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var previous []string
+	if encoded != "" {
+		if err := json.Unmarshal([]byte(encoded), &previous); err != nil {
+			return err
+		}
+	}
+	for _, name := range absent {
+		if path.IsAbs(name) && withinFolder(name, folder) && !slices.Contains(previous, path.Clean(name)) {
+			previous = append(previous, path.Clean(name))
+		}
+	}
+	data, err := json.Marshal(previous)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?", source.ID, folder, event.TitleID); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, "INSERT INTO refresh_targets (connection_id, folder, title_id, revision, absent, removal, fallback_folder) VALUES (?, ?, ?, ?, ?, ?, ?)", source.ID, folder, event.TitleID, rand.Text(), string(data), removal, fallback)
+	return err
+}
+
+// RefreshTargets captures the desired revision before dispatch starts HTTP.
+// Held deliveries use the same targets after the pending queue is consumed.
+func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder string, observed []PendingRefresh) (_ []RefreshConfirmation, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return nil, err
+	}
+	compareOnly := len(observed) > 0
+	for _, p := range observed {
+		compareOnly = compareOnly && p.CompareOnly
+	}
+	if len(observed) == 0 {
+		err := tx.QueryRowContext(ctx, `SELECT compare_only FROM refresh_held WHERE server_id = ? AND folder = ?`, server.ID, folder).Scan(&compareOnly)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	// Check the observed vector inside the same transaction as target capture.
+	// Nil observations mean a held delivery, which requires no pending activity.
+	activity, err := tx.QueryContext(ctx, "SELECT connection_id, revision FROM refresh_pending WHERE folder = ?", folder)
+	if err != nil {
+		return nil, err
+	}
+	count, valid := 0, true
+	for activity.Next() {
+		var source, revision string
+		if err := activity.Scan(&source, &revision); err != nil {
+			return nil, errors.Join(err, activity.Close())
+		}
+		count++
+		found := false
+		for _, previous := range observed {
+			if previous.ConnectionID == source && previous.Revision == revision {
+				found = true
+				break
+			}
+		}
+		valid = valid && found
+	}
+	if err := errors.Join(activity.Err(), activity.Close()); err != nil {
+		return nil, err
+	}
+	if !valid || (len(observed) > 0 && count == 0) {
+		return nil, ErrRefreshChanged
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
+	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind
+	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
+	 JOIN connections c ON c.id = t.connection_id
+	 WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, folder)
+	if err != nil {
+		return nil, err
+	}
+	var records []RefreshConfirmation
+	for rows.Next() {
+		r := RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, Folder: folder, State: ConfirmationPending}
+		var absent, files string
+		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		r.Title.ID = r.TitleID
+		if err := json.Unmarshal([]byte(files), &r.Title.Files); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		if err := json.Unmarshal([]byte(absent), &r.Absent); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		for _, file := range r.Title.Files {
+			if withinFolder(file.Path, folder) {
+				r.Expected = append(r.Expected, file)
+			}
+			// A later import to an old path supersedes its earlier removal.
+			r.Absent = slices.DeleteFunc(r.Absent, func(old string) bool { return old == file.Path })
+		}
+
+		records = append(records, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	// Catalog files unknown to the arrs have a server-owned target instead of
+	// an arr title. They enter the same dispatch and confirmation path.
+	rows, err = tx.QueryContext(ctx, `SELECT compare_record, revision FROM refresh_targets
+	 WHERE connection_id = ? AND folder = ? AND compare_record <> ''`, server.ID, folder)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var data, revision string
+		if err := rows.Scan(&data, &revision); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		var r RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &r); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
+		if r.ServerRevision != server.Revision {
+			continue
+		}
+		r.TargetRevision, r.State = revision, ConfirmationPending
+		// Once dispatched, later catalog snapshots must preserve this live
+		// observation while its hourly passes and retry finish.
+		r.Origin = ""
+		r.FirstSentAt, r.RetryAt, r.FinishedAt, r.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		records = append(records, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	if server.FileRefreshServer() {
+		records, err = loadFiles(ctx, tx, server, folder, records)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if compareOnly {
+		filtered := records[:0]
+		for _, r := range records {
+			var data string
+			err := tx.QueryRowContext(ctx, `SELECT record FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND server_revision = ?`, server.ID, r.ConnectionID, folder, r.TitleID, server.Revision).Scan(&data)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return nil, err
+			}
+			var old RefreshConfirmation
+			if data != "" {
+				if err := json.Unmarshal([]byte(data), &old); err != nil {
+					return nil, err
+				}
+			}
+			// A compare's shared folder work must not restart another server's
+			// backlog or active confirmation. Arr events still supersede them.
+			if old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
+				continue
+			}
+			if (old.State == ConfirmationPending || old.State == ConfirmationRetry) && old.TargetRevision == r.TargetRevision && compareDifferenceCovered(old.Expected, old.Absent, r) {
+				continue
+			}
+			filtered = append(filtered, r)
+		}
+		records = filtered
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return records, nil
+}
+
+// RecordRefreshSent commits only the target revisions captured before HTTP.
+// New activity cannot inherit an older refresh, even with an identical clock.
+func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, records []RefreshConfirmation, sentAt time.Time, gone bool) (err error) {
+	defer func() {
+		if err == nil {
+			s.NotifyUI()
+		}
+	}()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return err
+	}
+	for _, r := range records {
+		var current string
+		err := tx.QueryRowContext(ctx, "SELECT revision FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?", r.ConnectionID, r.Folder, r.TitleID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if current != r.TargetRevision {
+			continue
+		}
+		r.FirstSentAt = sentAt.UTC()
+		if gone && r.Removal && len(r.Absent) > 0 && len(r.Expected) == 0 {
+			r.DailyScanAfter = s.dailyScanAfter(sentAt)
+		}
+		// Repeated completion of the same delivery cannot reset retry/mismatch.
+		var targetRevision, serverRevision, previous string
+		err = tx.QueryRowContext(ctx, `SELECT target_revision, server_revision, record FROM refresh_confirmations
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, r.ServerID, r.ConnectionID, r.Folder, r.TitleID).Scan(&targetRevision, &serverRevision, &previous)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+		if targetRevision == r.TargetRevision && serverRevision == r.ServerRevision {
+			continue
+		}
+		var prior RefreshConfirmation
+		if previous != "" {
+			if err := json.Unmarshal([]byte(previous), &prior); err != nil {
+				// An unreadable earlier record only loses carried confirmation times.
+				prior = RefreshConfirmation{}
+			}
+		}
+		r.carryConfirmedFiles(prior)
+		if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?", r.ServerID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+			return err
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id, connection_id, folder, title_id, target_revision, server_revision, record, state)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision, string(data), r.State); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// RefreshConfirmations returns every stored confirmation record, ordered by
+// server, folder, connection and title.
+func (s *Store) RefreshConfirmations(ctx context.Context) ([]RefreshConfirmation, error) {
+	return s.refreshConfirmations(ctx, "SELECT record, '' FROM refresh_confirmations ORDER BY server_id, folder, connection_id, title_id")
+}
+
+// PendingConfirmations excludes obsolete revisions, terminal records and folders
+// receiving fresh activity. Its indexed state filter does not read event history.
+func (s *Store) PendingConfirmations(ctx context.Context) ([]RefreshConfirmation, error) {
+	return s.refreshConfirmations(ctx, `SELECT r.record, c.credential_revision FROM refresh_confirmations r
+	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
+	 JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
+	 WHERE r.state IN ('pending', 'retry') AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = r.folder)
+	 AND NOT EXISTS (SELECT 1 FROM refresh_held h WHERE h.server_id = r.server_id AND h.folder = r.folder)
+	 ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`)
+}
+
+// RetryConfirmations returns active retries covered by a folder delivery,
+// including retries sharing ordinary pending or held work.
+func (s *Store) RetryConfirmations(ctx context.Context, server Connection, folder string) ([]RefreshConfirmation, error) {
+	return s.refreshConfirmations(ctx, `SELECT r.record, c.credential_revision FROM refresh_confirmations r
+	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
+	 JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
+	 WHERE r.server_id = ? AND r.server_revision = ? AND r.folder = ? AND r.state = 'retry'
+	 ORDER BY r.connection_id, r.title_id`, server.ID, server.Revision, folder)
+}
+
+func (s *Store) refreshConfirmations(ctx context.Context, query string, args ...any) ([]RefreshConfirmation, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	all := make([]RefreshConfirmation, 0)
+	for rows.Next() {
+		var data, credentialRevision string
+		if err := rows.Scan(&data, &credentialRevision); err != nil {
+			return nil, err
+		}
+		var r RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &r); err != nil {
+			return nil, err
+		}
+		r.CredentialRevision = credentialRevision
+		all = append(all, r)
+	}
+	return all, rows.Err()
+}
+
+// AdvanceConfirmation conditionally commits one readable pass. The old state,
+// target revision, endpoint and credential revisions and pending queue fence stale HTTP results.
+// A retry merged into an ordinary or compare-only hold stays ordinary so its
+// other work is delivered even if the retry becomes obsolete.
+// Returning false means newer work owns the observation, so no retry may be sent.
+func (s *Store) AdvanceConfirmation(ctx context.Context, previous, next RefreshConfirmation) (_ bool, err error) {
+	defer func() {
+		if err == nil {
+			s.NotifyUI()
+		}
+	}()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer rollbackConnection(tx, &err)
+	data, err := json.Marshal(next)
+	if err != nil {
+		return false, err
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = ?
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = ?
+	 AND EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id AND t.revision = refresh_confirmations.target_revision)
+	 AND EXISTS (SELECT 1 FROM connections c WHERE c.id = refresh_confirmations.server_id AND c.revision = refresh_confirmations.server_revision AND c.credential_revision = ?)
+	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`,
+		string(data), next.State, previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision, previous.State, previous.CredentialRevision)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 0 && previous.State == ConfirmationPending && next.State == ConfirmationRetry {
+		if err := requeueFiles(ctx, tx, next); err != nil {
+			return false, err
+		}
+		var ordinaryHold int
+		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND retry = FALSE", next.ServerID, next.Folder).Scan(&ordinaryHold); err != nil {
+			return false, err
+		}
+		if err := mergeHeldRefresh(ctx, tx, next.ServerID, next.Folder, next.RetryAt); err != nil {
+			return false, err
+		}
+		if ordinaryHold == 0 {
+			if _, err := tx.ExecContext(ctx, "UPDATE refresh_held SET retry = TRUE WHERE server_id = ? AND folder = ?", next.ServerID, next.Folder); err != nil {
+				return false, err
+			}
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, err
+	}
+	if n != 0 && previous.State == ConfirmationPending && next.State == ConfirmationRetry {
+		s.signalRefresh()
+	}
+	return n != 0, nil
+}
+
+// DropConfirmation discards an uncheckable observation without claiming that
+// the media server agrees. The same revision and activity fences as a pass
+// preserve newer work. Returning true means this caller committed the deletion.
+func (s *Store) DropConfirmation(ctx context.Context, previous RefreshConfirmation) (bool, error) {
+	result, err := s.db.ExecContext(ctx, `DELETE FROM refresh_confirmations
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = ?
+	 AND state IN ('pending', 'retry')
+	 AND EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id AND t.revision = refresh_confirmations.target_revision)
+	 AND EXISTS (SELECT 1 FROM connections c WHERE c.id = refresh_confirmations.server_id AND c.revision = refresh_confirmations.server_revision AND c.credential_revision = ?)
+	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`,
+		previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision, previous.State, previous.CredentialRevision)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	if n != 0 {
+		s.NotifyUI()
+	}
+	return n != 0, nil
+}
+
+// RetryDelivery records one folder's accepted send or missing-path response.
+type RetryDelivery struct {
+	SentAt time.Time
+	Gone   bool
+}
+
+// RecordRetrySent saves the delivery's scheduling time and removes this claimed hold
+// atomically. New activity/holds cannot be consumed by an old HTTP completion.
+func (s *Store) RecordRetrySent(ctx context.Context, server Connection, held HeldRefresh, sentAt time.Time, gone bool, fallbacks map[string]RetryDelivery) (err error) {
+	defer func() {
+		if err == nil {
+			s.NotifyUI()
+		}
+	}()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer rollbackConnection(tx, &err)
+	if err := currentConnection(ctx, tx, server); err != nil {
+		return err
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT record FROM refresh_confirmations WHERE server_id = ? AND folder = ? AND state = 'retry'", server.ID, held.Folder)
+	if err != nil {
+		return err
+	}
+	var records []RefreshConfirmation
+	for rows.Next() {
+		var data string
+		if err := rows.Scan(&data); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		var r RefreshConfirmation
+		if err := json.Unmarshal([]byte(data), &r); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		records = append(records, r)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	for _, r := range records {
+		delivery := RetryDelivery{SentAt: sentAt, Gone: gone}
+		if fallback, ok := fallbacks[r.RetryFolder]; ok {
+			delivery = fallback
+		}
+		r.RetryAt = delivery.SentAt.UTC()
+		if delivery.Gone && r.Removal && len(r.Expected) == 0 && len(r.Absent) > 0 {
+			r.DailyScanAfter = s.dailyScanAfter(delivery.SentAt)
+		}
+		data, err := json.Marshal(r)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = 'retry'
+		 AND EXISTS (SELECT 1 FROM refresh_held h WHERE h.server_id = ? AND h.folder = ? AND h.revision = ?)`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, held.ServerID, held.Folder, held.Revision); err != nil {
+			return err
+		}
+	}
+	if err := retireHold(ctx, tx, held); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) dailyScanAfter(sentAt time.Time) time.Time {
+	local := sentAt.In(s.location)
+	if local.Hour() >= 5 {
+		local = local.AddDate(0, 0, 1)
+	}
+	return time.Date(local.Year(), local.Month(), local.Day(), 5, 0, 0, 0, s.location).UTC()
+}

@@ -1,0 +1,66 @@
+.household {
+  display: grid;
+  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100dvh;
+}
+.household header, .household header > *, .household nav button, .household search form, .private-list li, .private-seasons label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.household header {
+  grid-column: 1 / -1;
+  padding: 8px 24px;
+  background: var(--shell);
+  border-bottom: 1px solid var(--line);
+  justify-content: space-between;
+}
+.household header strong { font-size: 19px; letter-spacing: -.035em; }
+.household header div { min-width: 0; color: var(--ink-muted); font-size: 13px; }
+.household header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.household header button { min-height: 44px; flex: none; color: var(--ink); }
+.household nav { background: var(--shell); border-right: 1px solid var(--line); padding: 20px 12px; }
+.household nav button { width: 100%; min-height: 44px; border-radius: 7px; padding: 0 12px; color: var(--ink-muted); }
+.household nav button:is(:hover,[aria-current]) { background: var(--surface-high); color: var(--ink); }
+.household nav [aria-current] { font-weight: 600; }
+.household main { min-width: 0; margin: 24px; align-self: start; }
+.household search form {
+  margin: 16px 0 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  padding: 5px 5px 5px 12px;
+  max-width: 620px;
+  color: var(--ink-muted);
+}
+.household search form:focus-within { border-color: var(--accent); }
+.household search form input { color: var(--ink); min-width: 0; flex: 1; font-size: 16px; background: none; outline: none; }
+.household search form button { min-height: 40px; }
+.household h2, .household h1 { margin-bottom: 12px; }
+.household .tmdb-attribution { margin-top: 32px; }
+.more-downloads summary { padding: 12px 0; min-height: 44px; color: var(--link); cursor: pointer; }
+.private-list li { justify-content: space-between; min-height: 74px; padding: 12px 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.private-list .badge { flex: none; }
+.private-list .pending { color: var(--waiting-ink); background: var(--waiting-fill); border-color: var(--waiting-edge); }
+.private-list .approved { color: var(--link); background: #393223; }
+.private-list .available { color: #a1e5a8; background: #173128; }
+.private-list .declined { color: var(--mismatch-ink); background: var(--mismatch-fill); }
+.private-seasons label { min-height: 44px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.private-seasons input { width: 18px; height: 18px; }
+@media (max-width: 800px) {
+  .household { display: block; padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  .household header { padding: 4px 15px; }
+  .household header strong { font-size: 16px; }
+  .household header .icon { display: none; }
+  .household main { margin: 16px 15px; padding: 0; background: none; border: 0; }
+  .household nav {
+    position: fixed;
+    inset: auto 0 0;
+    display: flex;
+    padding: 4px 0 calc(4px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line);
+    z-index: 10;
+  }
+  .household nav button { flex-direction: column; justify-content: center; padding: 0; gap: 4px; min-height: 54px; font-size: 12px; }
+  .household nav button[aria-current] { background: none; }
+}
