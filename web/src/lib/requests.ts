@@ -4,6 +4,7 @@ import { appPath } from "@/lib/app-path"
 import { AuthRequestError } from "@/lib/auth"
 import { APIRequestError, jsonRequest } from "@/lib/ui-api"
 import { artistSchema } from "@/lib/music"
+import { fetchWithSources } from "@/lib/outside-sources"
 import type { TitleRef } from "@/components/title-link"
 
 const movieSchema = z.object({
@@ -224,7 +225,7 @@ export async function requestJSON(
 ): Promise<unknown> {
   let response: Response
   try {
-    response = await fetch(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })
+    response = await fetchWithSources(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })
   } catch (cause) {
     throw new APIRequestError(fallback, { cause })
   }

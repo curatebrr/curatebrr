@@ -3,6 +3,7 @@ import { expect, test, vi } from "vitest"
 import { Poster } from "@/components/poster"
 import { TMDBAttribution } from "@/components/tmdb-attribution"
 import { applySources, fetchWithSources } from "@/lib/outside-sources"
+import { requestJSON } from "@/lib/requests"
 
 function update(sources: string) {
   act(() => applySources(sources))
@@ -39,7 +40,7 @@ test("delayed catalog reads cannot undo an opt-out or a newer response", async (
   const title = "First snow"
   const posterUrl = "https://image.tmdb.org/t/p/w342/snow.jpg"
   render(<Poster data={{ title, posterUrl }} />)
-  const response = (sources: string) => new Response(null, { headers: { "Curatebrr-Sources": sources } })
+  const response = (sources: string) => new Response("[]", { headers: { "Curatebrr-Sources": sources } })
   let finish!: (response: Response) => void
   const earlier = new Promise<Response>(resolve => {
     finish = resolve
@@ -56,7 +57,7 @@ test("delayed catalog reads cannot undo an opt-out or a newer response", async (
     update("selected,tmdbImages")
     const slow = fetchWithSources("/api/discover")
     await act(async () => {
-      await fetchWithSources("/api/requests")
+      await requestJSON("/api/requests")
     })
     finish(response("selected,tmdbImages"))
     await act(async () => {
