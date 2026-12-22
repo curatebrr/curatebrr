@@ -49,7 +49,7 @@ export function useFeatures() {
 export function features(data?: GroupResponse) {
   const resolved = data?.resolved
   const ready = (g: Group) => resolved?.groups[g].state === "ready"
-  const option = (g: Group, name: string) => resolved?.groups[g].options[name] === "ready"
+  const option = (g: Group, name: string) => ready(g) && resolved?.groups[g].options[name] === "ready"
   const allows = (g: Group, id: string) => ready(g) && !!resolved?.groups[g].connections[id]
   const requests = ready("requests"),
     playback = ready("playback"),
@@ -65,6 +65,8 @@ export function features(data?: GroupResponse) {
   const confirmation = option("refreshes", "confirmation"),
     comparison = option("refreshes", "comparison")
   const availability = option("requests", "availability")
+  const servers = playback || refreshes || availability || recentlyAdded
+  const mismatches = confirmation || comparison
   const shared = requests || playback || refreshes || recentlyAdded
   const home = recentlyAdded || discover || playback
   const multiple = [requests, playback, refreshes].filter(Boolean).length > 1
@@ -99,8 +101,26 @@ export function features(data?: GroupResponse) {
     discover,
     availability,
     recentlyAdded,
-    servers: playback || refreshes || availability || recentlyAdded,
-    mismatches: confirmation || comparison,
+    servers,
+    mismatches,
+    screens: {
+      home,
+      discover,
+      search: requests,
+      requests,
+      watching: playback,
+      stats: recording,
+      viewers: recording,
+      activity: refreshes,
+      mismatches,
+      servers,
+      connections: true,
+      account: true,
+      movie: shared,
+      tv: shared,
+      artist: shared,
+      missing: true,
+    },
     confirmation,
     comparison,
     tautulli: option("playback", "tautulli"),
@@ -113,6 +133,32 @@ export function features(data?: GroupResponse) {
     albumDiscovery: resolved?.albumDiscovery ?? false,
     albumConfirmation: resolved?.albumConfirmation ?? false,
     tmdb: resolved?.sources.tmdbApi === "ready",
+  }
+}
+
+export type WorkspaceScreen = keyof ReturnType<typeof features>["screens"]
+
+export function liveQueries(data: GroupResponse, event: "message" | "streams") {
+  const f = features(data)
+  return ([area, key]: readonly unknown[]) => {
+    if (!f.shared || data.setupPending) return false
+    if (event === "streams") {
+      if (area === "streams") return f.playback
+      return f.recording && (area === "plays" || area === "stats" || (area === "ui" && key === "title-watch"))
+    }
+    if (area === "discover") return f.screens.discover
+    if (area === "requests") {
+      if (key === "title") return f.requests || f.refreshes
+      if (key === "artists") return f.artist
+      if (key === "approvals") return f.household
+      return f.requests && (key === "list" || key === "record")
+    }
+    if (area !== "ui") return false
+    if (key === "servers") return f.screens.servers
+    if (key === "mismatches") return f.screens.mismatches
+    if (key === "activity" || key === "events" || key === "title-refresh") return f.refreshes
+    if (key === "people" || key === "title-watch") return f.recording
+    return true
   }
 }
 

@@ -1,14 +1,8 @@
 import { useFeatures, useGroups } from "@/lib/groups"
 import { useQuery } from "@tanstack/react-query"
 import { connectionOptions } from "@/lib/connections"
-import { requestList, requestSearch, type CatalogTitle, type RequestRecord } from "@/lib/requests"
+import { requestList, requestSearch, type CatalogTitle } from "@/lib/requests"
 import { useSessionGuard } from "@/lib/ui-hooks"
-
-function requests(kind: CatalogTitle["kind"], id: number, record: RequestRecord) {
-  return record.kind === "movie"
-    ? kind === "movie" && record.tmdbId === id
-    : record.kind === "tv" && kind === "tv" && record.tvdbId === id
-}
 
 export function useTitleSources() {
   const features = useFeatures()
@@ -25,23 +19,22 @@ export function useRequestTitle(kind: CatalogTitle["kind"], id: number, connecti
   const arrKind = kind === "movie" ? "radarr" : "sonarr"
   const refresh = uses(arrKind, "refreshes")
   const registry = useQuery({ ...connectionOptions, enabled: features[kind] || refresh })
-  const list = useQuery({ ...requestList(), enabled: features[kind] })
+  const identity = `${kind === "movie" ? "tmdb" : "tvdb"}:${id}`
+  const list = useQuery({ ...requestList(identity), enabled: features[kind] && id > 0 })
   const sources = registry.data?.filter(c => c.kind === arrKind) ?? []
   const arrs = sources.filter(c => features.allows("requests", c.id))
-  const records =
-    list.data?.filter(record => features.allows("requests", record.connectionId) && requests(kind, id, record)) ?? []
-  const connection =
-    arrs.find(c => c.id === connectionId) ??
-    arrs.find(c => records.some(record => record.connectionId === c.id)) ??
-    arrs[0]
+  const records = list.data?.filter(record => features.allows("requests", record.connectionId)) ?? []
+  const selected = records.find(record => record.id === requestId)
+  const explicit = arrs.find(c => c.id === connectionId)
+  const preferred = selected ?? records[0]
+  const choosing = list.isLoading && arrs.length > 1
+  const connection = explicit ?? (choosing ? undefined : (arrs.find(c => c.id === preferred?.connectionId) ?? arrs[0]))
   const refreshSources = sources.filter(c => features.allows("refreshes", c.id))
-  const statusSource = refreshSources.find(c => c.id === connectionId) ?? connection ?? refreshSources[0]
-  const lookup = useQuery(
-    requestSearch(connection?.id ?? "", kind, id ? `${kind === "movie" ? "tmdb" : "tvdb"}:${id}` : "")
-  )
+  const statusSource =
+    refreshSources.find(c => c.id === connectionId) ?? connection ?? (choosing ? undefined : refreshSources[0])
+  const lookup = useQuery(requestSearch(connection?.id ?? "", kind, id ? identity : ""))
   const title = lookup.data?.find(t => (t.kind === "movie" ? t.movie.tmdbId === id : t.series.tvdbId === id))
-  const saved =
-    records.find(record => record.id === requestId) ?? records.find(record => record.connectionId === connection?.id)
+  const saved = selected ?? records.find(record => record.connectionId === connection?.id)
   useSessionGuard(registry.error || lookup.error || list.error)
   return { refresh, statusSource, registry, arrs, connection, lookup, title, saved, records, list }
 }

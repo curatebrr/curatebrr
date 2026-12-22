@@ -7,7 +7,7 @@ import {
   GroupContext,
   type GroupResponse,
   readGroups,
-  watchGroups,
+  type WorkspaceScreen,
 } from "@/lib/groups"
 import { QueryClient, skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
@@ -23,7 +23,8 @@ import {
 } from "@tanstack/react-router"
 import { createElement, lazy, Suspense, useCallback, useLayoutEffect, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
-import { Workspace, type WorkspaceScreen } from "@/components/workspace"
+import { useOwnerUpdates, watchOwnerGroups } from "@/lib/owner-updates"
+import { Workspace } from "@/components/workspace"
 import { AuthLayout } from "@/components/auth-layout"
 import { authStatusOptions, onSessionChange, signInReturnTo } from "@/lib/auth"
 import { appBase, appPath } from "@/lib/app-path"
@@ -104,15 +105,6 @@ function HouseholdPage() {
 }
 
 const GroupChooser = lazy(async () => ({ default: (await import("@/components/groups")).GroupChooser }))
-function watchOwnerGroups(update: () => void) {
-  const stop = watchGroups(update)
-  window.addEventListener("online", update)
-  return () => {
-    window.removeEventListener("online", update)
-    stop()
-  }
-}
-
 function SettingsUnavailable({ startup = false }: { startup?: boolean }) {
   const router = useRouter()
   useLayoutEffect(() => {
@@ -134,7 +126,7 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
     const before = client.getQueryData<GroupResponse>(groupKey)
     try {
       const result = await readGroups(client)
-      if (!result) return false
+      if (!result) return
       setFailed(false)
       const after = client.getQueryData<GroupResponse>(groupKey)
       if (
@@ -144,18 +136,12 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
       ) {
         void router.navigate({ to: "/search", replace: true })
       }
-      return result === "unchanged"
+      return result
     } catch {
       setFailed(true)
-      return false
     }
   }, [client, router])
-  useLayoutEffect(() => {
-    if (!data) return
-    return watchOwnerGroups(async () => {
-      if (await sync()) void client.refetchQueries({ type: "active", stale: true })
-    })
-  }, [client, data, sync])
+  const updates = useOwnerUpdates(!failed && !!data && !data.setupPending && features(data).shared, screen, sync)
   return createElement(
     GroupContext.Provider,
     { value: data },
@@ -165,7 +151,7 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
         ? createElement(Suspense, null, createElement(GroupChooser))
         : createElement(
             Workspace,
-            { screen, sync },
+            { screen, ...updates },
             screen === "home"
               ? undefined
               : createElement(Outlet, { key: screen === "connections" ? screen : readinessKey(data) })
@@ -328,7 +314,7 @@ const requestsRoute = createRoute({
       !search.requestId ||
       !("groups" in context) ||
       context.groups?.setupPending ||
-      !features(context.groups).requests
+      !features(context.groups).screens.requests
     )
       return
     const { recordTitleRef, requestRecord } = await import("@/lib/requests")

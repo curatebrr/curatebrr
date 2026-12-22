@@ -39,7 +39,8 @@ function stubCatalog(upstream) {
   }))
   for (const part of parts) get(`/tmdb/3/movie/${part.id}`, { ...part, belongs_to_collection: collection })
   get(`/tmdb/3/movie/${unknown.tmdbId}`, { id: unknown.tmdbId, title: unknown.title })
-  get(`/tmdb/3/collection/${collection.id}`, { ...collection, parts })
+  const entries = process.env.MISSING_SEQUEL_POSTER === "1" ? [parts[0], { ...parts[1], poster_path: null }] : parts
+  get(`/tmdb/3/collection/${collection.id}`, { ...collection, parts: entries })
   get("/tmdb/3/trending/movie/day", { results: parts })
   get(`/tmdb/3/find/${series.tvdbId}`, { tv_results: [{ id: 82002 }] })
   get("/tmdb/3/tv/82002", {
@@ -347,7 +348,7 @@ export default async function ({ page, context, appURL, capture, navigate, api, 
     [movie.tmdbId, movies.id, first.reason], [sequel.tmdbId, movies.id, first.reason],
   ])
   const parts = popup.getByRole("region", { name: "Collection movies" })
-  await parts.getByText(sequel.title, { exact: true }).waitFor()
+  await parts.getByText(sequel.title, { exact: true }).and(parts.locator(".collection-part-title")).waitFor()
   const collectionReads = upstream.requests().slice(beforeCollection).filter(r => r.path.includes("/api/v3/"))
   assert.deepEqual(collectionReads.map(r => r.path).sort(), [
     cinema + "/collection", cinema + "/movie", cinema + "/qualityprofile", cinema + "/rootfolder",

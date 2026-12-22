@@ -82,7 +82,7 @@ function openDialog(
     reads.push(path)
     if (path.startsWith("/api/requests/tags?")) return Response.json(catalog)
     if (path === "/api/connections") return Response.json(connections)
-    if (path === "/api/requests") return Response.json(saved)
+    if (path === "/api/requests?identity=tmdb%3A42") return Response.json(saved)
     if (path === "/api/requests/saved") return Response.json(saved[0])
     if (path.startsWith("/api/requests/search?")) {
       if (firstLookup && path.includes("connectionId=source")) return firstLookup

@@ -1,0 +1,129 @@
+import { useQueryClient } from "@tanstack/react-query"
+import { useLayoutEffect, useState } from "react"
+import { appPath } from "@/lib/app-path"
+import {
+  features,
+  groupKey,
+  liveQueries,
+  watchGroups,
+  type GroupResponse,
+  type WorkspaceScreen,
+  type readGroups,
+} from "@/lib/groups"
+import { resetLive, setLive } from "@/lib/watch"
+
+export function watchOwnerGroups(update: () => void) {
+  const stop = watchGroups(update)
+  window.addEventListener("online", update)
+  return () => {
+    window.removeEventListener("online", update)
+    stop()
+  }
+}
+
+export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync: () => ReturnType<typeof readGroups>) {
+  const client = useQueryClient()
+  const [live, setConnected] = useState<boolean>()
+  const [ready, setReady] = useState(() => screen !== "home" || typeof EventSource === "undefined")
+  useLayoutEffect(() => {
+    let source: EventSource | undefined
+    let suspended = false
+    let fallback: number | undefined
+    const groups = () => client.getQueryData<GroupResponse>(groupKey)
+    function refresh(event: "message" | "streams", first = false) {
+      const data = groups()
+      if (!data || suspended) return
+      const eligible = liveQueries(data, event)
+      if (first) {
+        void client.resetQueries({
+          fetchStatus: "fetching",
+          predicate: query => query.state.status === "pending" && eligible(query.queryKey),
+        })
+      }
+      void client.invalidateQueries({
+        predicate: query => (!first || query.state.data !== undefined) && eligible(query.queryKey),
+      })
+    }
+    function connect() {
+      if (!enabled || suspended || source || typeof EventSource === "undefined" || !features(groups()).shared) return
+      const feed = new EventSource(appPath("/api/events"))
+      source = feed
+      fallback = window.setTimeout(() => setReady(true), 400)
+      let opened = false
+      let greeting = false
+      let checking = false
+      const status = (connected: boolean) => {
+        window.clearTimeout(fallback)
+        setReady(true)
+        setLive(connected)
+        setConnected(connected)
+      }
+      feed.onopen = async () => {
+        if (source !== feed) return
+        greeting = true
+        status(true)
+        if (!opened) {
+          opened = true
+          refresh("message", true)
+          return
+        }
+        checking = true
+        if ((await sync()) === "unchanged" && source === feed) {
+          refresh("streams")
+          refresh("message")
+        }
+        checking = false
+      }
+      feed.onerror = () => {
+        if (source !== feed) return
+        opened = true
+        status(false)
+        if (feed.readyState === EventSource.CLOSED) {
+          source = undefined
+          void sync()
+        }
+      }
+      feed.addEventListener("groups", () => {
+        if (source === feed) void sync()
+      })
+      feed.addEventListener("streams", () => {
+        if (source === feed && !checking) refresh("streams")
+      })
+      feed.onmessage = () => {
+        if (source === feed && !greeting && !checking) refresh("message")
+        greeting = false
+      }
+    }
+    const resume = async () => {
+      if (suspended) return
+      const result = await sync()
+      if (!result || suspended) return
+      if (result === "unchanged") void client.refetchQueries({ type: "active", stale: true })
+      connect()
+    }
+    const hide = () => {
+      suspended = true
+      window.clearTimeout(fallback)
+      const feed = source
+      source = undefined
+      feed?.close()
+      resetLive()
+    }
+    const show = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      suspended = false
+      void resume()
+    }
+    const stop = watchOwnerGroups(resume)
+    window.addEventListener("pagehide", hide)
+    window.addEventListener("pageshow", show)
+    connect()
+    return () => {
+      stop()
+      window.removeEventListener("pagehide", hide)
+      window.removeEventListener("pageshow", show)
+      hide()
+    }
+  }, [client, enabled, sync])
+  return { live, ready }
+}

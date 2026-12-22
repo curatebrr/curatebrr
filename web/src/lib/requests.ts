@@ -271,11 +271,14 @@ export const requestSearch = (connectionId: string, kind: CatalogTitle["kind"], 
             .map(series => ({ kind, series }))
     },
   })
-export const requestList = () =>
-  queryOptions({
-    queryKey: ["requests", "list"],
-    queryFn: async () => z.array(recordSchema).parse(await requestJSON("/api/requests")),
+export function requestList(identity?: string) {
+  const key = ["requests", "list"]
+  const filter = identity === undefined ? "" : `?${new URLSearchParams({ identity })}`
+  return queryOptions({
+    queryKey: identity === undefined ? key : [...key, identity],
+    queryFn: async () => z.array(recordSchema).parse(await requestJSON(`/api/requests${filter}`)),
   })
+}
 export const titleStatus = (connectionId: string, kind: CatalogTitle["kind"], id: number, slug = "") => {
   const identity = `${kind === "movie" ? "tmdb" : "tvdb"}:${id}`
   return queryOptions({

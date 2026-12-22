@@ -212,14 +212,18 @@ func (s *Store) ReadRequests(ctx context.Context, read func(*RequestSnapshot) er
 	return tx.Commit()
 }
 
-// RequestFilter selects a saved video by request ID or external title. Zero includes all kinds.
+// RequestFilter selects a saved video by request ID or saved requests by title. Zero includes all kinds.
 type RequestFilter struct {
-	RequestID string
-	ID        int64
-	Series    bool
+	ArtistMbid string
+	RequestID  string
+	ID         int64
+	Series     bool
 }
 
 func (f RequestFilter) match(owner string, series bool) (string, []any, bool) {
+	if f.ArtistMbid != "" {
+		return "", nil, false
+	}
 	if f.RequestID != "" {
 		return " WHERE owner_id=? AND id=?", []any{owner, f.RequestID}, true
 	}
@@ -268,12 +272,17 @@ func (r *RequestSnapshot) SavedRequests(ctx context.Context, owner string, filte
 			return nil, err
 		}
 	}
-	if filter == (RequestFilter{}) {
-		err := groupRows(ctx, r.tx, "SELECT "+musicRequestColumns+" FROM music_requests WHERE owner_id=?", func(rows *sql.Rows) error {
+	if filter == (RequestFilter{}) || filter.ArtistMbid != "" {
+		where, args := " WHERE owner_id=?", []any{owner}
+		if filter.ArtistMbid != "" {
+			where += " AND lower(artist_mbid)=lower(?)"
+			args = append(args, filter.ArtistMbid)
+		}
+		err := groupRows(ctx, r.tx, "SELECT "+musicRequestColumns+" FROM music_requests"+where, func(rows *sql.Rows) error {
 			m, err := readMusicRequest(rows)
 			result = append(result, SavedRequest{ID: m.ID, CreatedAt: m.CreatedAt, Music: &m, DecodeErr: err})
 			return nil
-		}, owner)
+		}, args...)
 		if err != nil {
 			return nil, err
 		}

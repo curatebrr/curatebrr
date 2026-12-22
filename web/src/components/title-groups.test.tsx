@@ -257,3 +257,58 @@ test("Album-only discovery leaves out video outages and their prompts", async ()
   await screen.findByRole("button", { name: "Monitor artist" })
   expect(screen.queryByText(/TMDB|TV|movies/)).toBeNull()
 })
+
+test.each(["requestId=saved", "connectionId=movies"])(
+  "movie bookmark keeps its selected source with %s",
+  async search => {
+    const reads = open(
+      `/movie/42?${search}`,
+      { requests: { ...requests, connections: { paused: true, movies: true } } },
+      {
+        "/api/requests": [{ ...saved, id: "newer", connectionId: "paused" }, saved],
+        "/api/requests/saved": saved,
+        "/api/requests/search": [movie],
+        "/api/requests/title": { title: "Moon", arrStatus: "imported" },
+      }
+    )
+    await screen.findByRole("heading", { name: "Moon" })
+    expect(reads).toContain("/api/requests/saved")
+    const urls = reads.map(path => new URL(path, "http://localhost"))
+    expect(urls.filter(url => url.pathname === "/api/requests").map(url => url.searchParams.get("identity"))).toEqual([
+      "tmdb:42",
+    ])
+    expect(
+      urls.filter(url => url.pathname === "/api/requests/search").map(url => url.searchParams.get("connectionId"))
+    ).toEqual(["movies"])
+  }
+)
+
+test.each(["requestId=release", "connectionId=albums"])(
+  "artist bookmark reads only the artist and its releases with %s",
+  async search => {
+    const mbid = "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
+    const record = {
+      ...saved,
+      movie: undefined,
+      tmdbId: undefined,
+      connectionId: "albums",
+      kind: "release",
+      artistMbid: mbid.toUpperCase(),
+      id: "release",
+      releaseGroupId: "group",
+    }
+    const reads = open(
+      `/artist/${mbid}?${search}`,
+      { requests: { ...requests, connections: { albums: true } } },
+      {
+        "/api/requests": [record],
+        "/api/requests/search": { artists: [] },
+        "/api/requests/release": record,
+      }
+    )
+    await screen.findByText(/albums lookup has no match/)
+    expect(reads.filter(path => path.split("?")[0] === "/api/requests")).toEqual([
+      `/api/requests?identity=artist%3A${mbid}`,
+    ])
+  }
+)

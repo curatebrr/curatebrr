@@ -66,11 +66,13 @@ export async function householdScreens(signal: AbortSignal) {
   return { ...data, sources }
 }
 
+const privateReads = { retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false }
+
 export function householdCatalog(username: string, kind: HouseholdKind, term?: string) {
   return queryOptions({
     queryKey: ["household", username, "catalog", kind, term],
     enabled: term === undefined || !!term.trim(),
-    retry: false,
+    ...privateReads,
     queryFn: async ({ signal }) => {
       const path = term === undefined ? `discover?kind=${kind}` : `search?${new URLSearchParams({ kind, term })}`
       const response = await household(path, { signal })
@@ -82,7 +84,7 @@ export function householdCatalog(username: string, kind: HouseholdKind, term?: s
 export function householdTitle(username: string, kind: HouseholdKind, titleId: number) {
   return queryOptions({
     queryKey: ["household", username, "title", kind, titleId],
-    retry: false,
+    ...privateReads,
     queryFn: async ({ signal }) => {
       const response = await household(`title?kind=${kind}&titleId=${titleId}`, { signal })
       return title.parse(await response.json())
@@ -93,7 +95,7 @@ export function householdTitle(username: string, kind: HouseholdKind, titleId: n
 export function householdHistory(username: string) {
   return queryOptions({
     queryKey: ["household", username, "requests"],
-    retry: false,
+    ...privateReads,
     queryFn: async ({ signal }) => {
       const response = await household("requests", { signal })
       return z.array(entry).parse(await response.json())

@@ -9,6 +9,7 @@ afterEach(() => vi.unstubAllGlobals())
 async function visit(status: string, tv = false, removed = false) {
   const item = { kind: tv ? "tv" : "movie", titleId: 42, title: "Snow", year: 2025, ...(tv && { seasons: [0, 1, 2] }) }
   const receipt = { ...item, id: "mine", status, ...(tv && { seasons: [1] }) }
+  let paused = false
   const calls: string[] = []
   const posts: unknown[] = []
   const rows = [{ ...receipt, id: "other", titleId: 43, status: "declined" }]
@@ -19,7 +20,7 @@ async function visit(status: string, tv = false, removed = false) {
     if (path === "/auth/status" && calls.includes("/api/household/sign-out"))
       return Response.json({ authenticated: false, setupRequired: false })
     if (path === "/api/household/screens")
-      return Response.json({ paused: false, discover: true, downloads: true, movies: !tv, tv })
+      return Response.json({ paused, discover: !paused, downloads: !paused, movies: !tv, tv })
     if (path === "/auth/status")
       return Response.json({
         authenticated: true,
@@ -57,7 +58,11 @@ async function visit(status: string, tv = false, removed = false) {
   const modal = await open()
   expect(calls.every(path => path === "/auth/status" || path.startsWith("/api/household/"))).toBe(true)
   expect(!!screen.queryByRole("heading", { name: "New downloads" })).toBe(status === "available")
-  return { modal, posts, open, client, unmount, calls, router }
+  function revisit(isPaused: boolean) {
+    paused = isPaused
+    fireEvent(document, new Event("visibilitychange", { bubbles: true }))
+  }
+  return { modal, posts, open, client, unmount, calls, router, revisit }
 }
 
 test.each(["pending", "declined", "approved", "available"])(
@@ -187,4 +192,26 @@ test("requester sign-out releases private reads before resetting the cache", asy
       .getAll()
       .filter(query => query.queryKey.includes("alex"))
   ).toEqual([])
+})
+
+test("returning to paused household requests checks the session and private screens only", async () => {
+  const source = vi.fn()
+  vi.stubGlobal("EventSource", source)
+  const { calls, revisit } = await visit("pending")
+  const before = calls.length
+  revisit(true)
+  await screen.findByRole("heading", { name: "Requests are paused" })
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(screen.queryByRole("search")).toBeNull()
+  expect(calls.slice(before).sort()).toEqual(["/api/household/screens", "/auth/status"])
+  expect(source).not.toHaveBeenCalled()
+})
+
+test("an enabled household tab still refreshes its open title after checking screens", async () => {
+  const { calls, revisit } = await visit("pending")
+  const before = calls.length
+  revisit(false)
+  await waitFor(() => expect(calls.slice(before)).toContain("/api/household/title?kind=movie&titleId=42"))
+  expect(calls[before]).toBe("/api/household/screens")
+  expect(calls.slice(before)).toContain("/api/household/requests")
 })

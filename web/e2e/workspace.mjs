@@ -40,6 +40,8 @@ export async function completeRequestJourneys({ page, navigate, capture, configu
       )
     }
   }
+  await navigate("Search")
+  await page.locator("article.title-page").waitFor({ state: "detached" })
   configure("off")
   await page.setViewportSize({ width: 390, height: 844 })
 }

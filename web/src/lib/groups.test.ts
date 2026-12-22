@@ -1,7 +1,7 @@
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, expect, test, vi } from "vitest"
-import { radarr } from "@/test/groups"
-import { features, groupKey, type GroupResponse, installGroups, readGroups } from "./groups"
+import { ownerGroups, radarr } from "@/test/groups"
+import { features, liveQueries, type Group, groupKey, type GroupResponse, installGroups, readGroups } from "./groups"
 import { fetchWithSources, outsideSources } from "./outside-sources"
 
 afterEach(() => vi.unstubAllGlobals())
@@ -59,4 +59,41 @@ test("a group response cannot reopen artwork after a newer catalog response disa
   await reading
   expect(features(client.getQueryData<GroupResponse>(groupKey)).landing).toEqual("/search")
   expect(outsideSources().allows("tmdbImages")).toBe(false)
+})
+
+test.each([0, 1, 2, 3, 4, 5, 6, 7])("owner screens and live reads follow resolved groups for mask %i", mask => {
+  const data = ownerGroups()
+  data.resolved.recentlyAdded = {}
+  const [requests, playback, refreshes] = [1, 2, 4].map(bit => !!(mask & bit))
+  for (const [group, ready] of Object.entries({ requests, playback, refreshes })) {
+    if (!ready) data.resolved.groups[group as Group].state = "off"
+  }
+  const f = features(data)
+  expect(f.screens).toEqual({
+    home: requests || playback,
+    discover: requests,
+    search: requests,
+    requests,
+    watching: playback,
+    stats: playback,
+    viewers: playback,
+    activity: refreshes,
+    mismatches: refreshes,
+    servers: !!mask,
+    connections: true,
+    account: true,
+    movie: !!mask,
+    tv: !!mask,
+    artist: !!mask,
+    missing: true,
+  })
+  const messages = liveQueries(data, "message")
+  expect(messages(["discover"])).toBe(requests)
+  expect(messages(["requests", "list", "tmdb:42"])).toBe(requests)
+  expect(messages(["requests", "options"])).toBe(false)
+  expect(messages(["ui", "activity"])).toBe(refreshes)
+  expect(messages(["ui", "title-refresh"])).toBe(refreshes)
+  expect(messages(["ui", "title-watch"])).toBe(playback)
+  expect(liveQueries(data, "streams")(["streams"])).toBe(playback)
+  expect(messages(["ui", "connections"])).toBe(!!mask)
 })

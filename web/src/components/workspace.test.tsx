@@ -61,10 +61,23 @@ function serve(extra: (path: string, init?: RequestInit) => unknown = () => unde
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
       requests.push({ path, method: init?.method || "GET", body: init?.body ? JSON.parse(String(init.body)) : null })
-      const result = (await extra(path, init)) ?? (path === "/api/requests/approvals" ? [] : undefined)
+      const scoped = path.startsWith("/api/requests?identity=")
+      const result =
+        (await extra(scoped ? "/api/requests" : path, init)) ?? (path === "/api/requests/approvals" ? [] : undefined)
       if (path === "/api/groups" && result === undefined)
         return Response.json(workspaceGroups, { headers: { "Curatebrr-Sources": browserSources } })
       if (result instanceof Response) return result
+      if (scoped && Array.isArray(result)) {
+        const identity = new URLSearchParams(path.split("?")[1]).get("identity")
+        return Response.json(
+          result.filter(
+            row =>
+              identity === `tmdb:${row.tmdbId}` ||
+              identity === `tvdb:${row.tvdbId}` ||
+              identity === `artist:${row.artistMbid?.toLowerCase()}`
+          )
+        )
+      }
       const data =
         result !== undefined
           ? result
@@ -296,19 +309,22 @@ test("library counts refresh after a connection edit keeps the same library name
 })
 
 function mockLiveUpdates() {
-  const sources: { onopen?: () => void; onmessage?: () => void }[] = []
-  vi.stubGlobal(
-    "EventSource",
-    class extends EventTarget {
-      onopen?: () => void
-      onmessage?: () => void
-      constructor() {
-        super()
-        sources.push(this)
-      }
-      close() {}
+  const sources: FakeSource[] = []
+  class FakeSource extends EventTarget {
+    static CLOSED = 2
+    readyState = 0
+    onerror?: () => void
+    onopen?: () => void
+    onmessage?: () => void
+    constructor() {
+      super()
+      sources.push(this)
     }
-  )
+    close() {
+      this.readyState = 2
+    }
+  }
+  vi.stubGlobal("EventSource", FakeSource)
   return sources
 }
 
@@ -838,7 +854,7 @@ test("live events refresh a saved request's title page without repeating its tit
   await router.load()
   await screen.findByRole("article", { name: "Moon" })
   const count = (prefix: string) => requests.filter(request => request.path.startsWith(prefix)).length
-  const listReads = () => requests.filter(request => request.path === "/api/requests").length
+  const listReads = () => count("/api/requests?identity=tmdb%3A17431")
   await waitFor(() => expect(count("/api/requests/saved")).toBe(1))
   await waitFor(() => expect(count("/api/requests/options?")).toBe(1))
   const lookups = count("/api/requests/search?")
@@ -1927,7 +1943,7 @@ test.each([false, true])("the title page describes All seasons with Specials=%s"
     allSeasons: true,
     progress: { total: 3, current: 1, downloading: 0 },
   }
-  const { router } = serve(path =>
+  const { router, requests } = serve(path =>
     path === "/api/connections"
       ? [{ ...savedConnection, kind: "sonarr" }]
       : path === "/api/requests"
@@ -1949,6 +1965,9 @@ test.each([false, true])("the title page describes All seasons with Specials=%s"
   router.history.push("/tv/1234")
   await router.load()
   const block = await screen.findByRole("region", { name: "Request" })
+  expect(requests.filter(r => r.path.split("?")[0] === "/api/requests").map(r => r.path)).toEqual([
+    "/api/requests?identity=tvdb%3A1234",
+  ])
   expect(within(block).getByText(/All current and future seasons/).textContent).toContain(
     specials ? "All current and future seasons, including Specials" : "All current and future seasons"
   )
@@ -2590,7 +2609,8 @@ test.each(["monitored", "pending", "failed"] as const)(
       list.getByText(`${connection.name} already monitors this collection and adds future movies automatically.`)
     ).toBeTruthy()
     const listReads = () =>
-      requests.filter(request => request.path === "/api/requests" && request.method === "GET").length
+      requests.filter(request => request.path === "/api/requests?identity=tmdb%3A17431" && request.method === "GET")
+        .length
     const readsBefore = listReads()
     fireEvent.click(await dialog.findByRole("button", { name: "Request 2 movies and monitor collection" }))
     const results = within(await dialog.findByRole("region", { name: "Collection request results" }))
@@ -3074,4 +3094,51 @@ test("Search cannot reuse a pending status to reopen Discover after TMDB is remo
   expect(discoverReads()).toHaveLength(1)
   expect(screen.queryByRole("link", { name: "Discover" })).toBeNull()
   expect(outsideSources().image("https://image.tmdb.org/t/p/w500/old.jpg")).toBeUndefined()
+})
+
+test("Activity recovers a terminal stream on return, leaves native reconnect alone and suspends on pagehide", async () => {
+  const sources = mockLiveUpdates()
+  let groups = workspaceGroups
+  let title = "Arrival"
+  const { requests } = serve(path => {
+    if (path === "/api/groups") return Response.json(groups, { headers: { "Curatebrr-Sources": browserSources } })
+    if (path.startsWith("/api/ui/activity?")) return { ...activity, items: [{ ...activity.items[0], title }] }
+  })
+  const groupReads = () => requests.filter(r => r.path === "/api/groups").length
+  await screen.findByRole("heading", { name: "Activity" })
+  await act(async () => {
+    sources[0].close()
+    sources[0].onerror?.()
+  })
+  expect(sources).toHaveLength(1)
+  groups = { ...workspaceGroups, version: "saved-again" }
+  fireEvent(document, new Event("visibilitychange"))
+  await waitFor(() => expect(sources).toHaveLength(2))
+  const recovered = sources[1]
+  await act(async () => {
+    recovered.onopen?.()
+    recovered.onmessage?.()
+  })
+  await screen.findByText("Arrival")
+  title = "Moon"
+  await act(async () => recovered.onmessage?.())
+  await screen.findByText("Moon")
+  await act(async () => {
+    recovered.onerror?.()
+    window.dispatchEvent(new Event("online"))
+  })
+  await act(async () => {
+    recovered.onopen?.()
+    recovered.onmessage?.()
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  expect(sources).toHaveLength(2)
+  const before = groupReads()
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }))
+  expect(recovered.readyState).toBe(2)
+  recovered.onerror?.()
+  expect(groupReads()).toBe(before)
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }))
+  await waitFor(() => expect(sources).toHaveLength(3))
+  expect(sources.filter(s => s.readyState !== 2)).toHaveLength(1)
 })

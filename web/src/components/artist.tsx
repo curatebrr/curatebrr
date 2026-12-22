@@ -408,21 +408,18 @@ export function ArtistPage() {
   const { foreignArtistId = "" } = useParams({ strict: false })
   const search = useSearch({ strict: false })
   const registry = useQuery({ ...connectionOptions, enabled: features.artist })
-  const list = useQuery({ ...requestList(), enabled: features.artist })
-  const records =
-    list.data?.filter(
-      record =>
-        features.allows("requests", record.connectionId) &&
-        (record.kind === "artist" || record.kind === "release") &&
-        record.artistMbid.toLowerCase() === foreignArtistId.toLowerCase()
-    ) ?? []
+  const list = useQuery({
+    ...requestList(`artist:${foreignArtistId.toLowerCase()}`),
+    enabled: features.artist && !!foreignArtistId,
+  })
+  const records = list.data?.filter(record => features.allows("requests", record.connectionId)) ?? []
   const lidarrs = registry.data?.filter(c => c.kind === "lidarr" && features.allows("requests", c.id)) ?? []
   const record = shownRequest(records, search.requestId, search.connectionId)
   const [monitorSource, setMonitorSource] = useState<string>()
   const connection =
     lidarrs.find(c => c.id === (monitorSource ?? search.connectionId)) ??
     lidarrs.find(c => c.id === record?.connectionId) ??
-    lidarrs[0]
+    (list.isLoading && lidarrs.length > 1 ? undefined : lidarrs[0])
   const lookup = useQuery(artistSearch(connection?.id ?? "", foreignArtistId ? `lidarr:${foreignArtistId}` : ""))
   const artist = lookup.data?.find(item => item.foreignArtistId.toLowerCase() === foreignArtistId.toLowerCase())
   useSessionGuard(registry.error || list.error || lookup.error)
