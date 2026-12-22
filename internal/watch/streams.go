@@ -99,6 +99,8 @@ type siloRead struct {
 }
 
 type streamWatch struct {
+	ctx       context.Context
+	cancel    context.CancelFunc
 	reads     sync.WaitGroup
 	mu        sync.Mutex // guards silo
 	silo      map[string]*siloRead
@@ -108,8 +110,12 @@ type streamWatch struct {
 	last      *StreamList
 }
 
-// WaitForStreams joins shared Silo reads after all callers have returned.
-func (s *Service) WaitForStreams() { s.live.reads.Wait() }
+// StopStreams cancels and joins all shared reads after callers have returned,
+// including reads displaced from the cache by a connection change.
+func (s *Service) StopStreams() {
+	s.live.cancel()
+	s.live.reads.Wait()
+}
 
 // Streams lists live samples from eligible servers, sharing Silo reads for SiloSessionTTL.
 func (s *Service) Streams(ctx context.Context) (StreamList, error) {
@@ -130,7 +136,7 @@ func (s *Service) Streams(ctx context.Context) (StreamList, error) {
 	}
 	observed := s.observations.snapshot()
 	now := s.now()
-	reads := s.siloReads(ctx, connections, now, rt)
+	reads := s.siloReads(connections, now, rt)
 	wait, cancel := context.WithTimeout(ctx, s.siloWait)
 	defer cancel()
 	list := StreamList{Items: []Stream{}, Servers: []StreamServer{}}
@@ -236,7 +242,7 @@ func (s *Service) resolveViewers(ctx context.Context, streams []Stream) error {
 
 // siloReads returns each Silo connection's current read. A new read starts only when the
 // last one finished SiloSessionTTL ago, or when the connection changed.
-func (s *Service) siloReads(ctx context.Context, connections []store.Connection, now time.Time, rt store.Runtime) map[string]*siloRead {
+func (s *Service) siloReads(connections []store.Connection, now time.Time, rt store.Runtime) map[string]*siloRead {
 	s.live.mu.Lock()
 	defer s.live.mu.Unlock()
 	reads := map[string]*siloRead{}
@@ -259,7 +265,7 @@ func (s *Service) siloReads(ctx context.Context, connections []store.Connection,
 			}
 			read = next
 			// Every caller shares the read, so the caller that starts it must not cancel it.
-			s.live.reads.Go(func() { s.readSilo(context.WithoutCancel(ctx), c.ID, read, rt) })
+			s.live.reads.Go(func() { s.readSilo(s.live.ctx, c.ID, read, rt) })
 		}
 		reads[c.ID] = read
 	}

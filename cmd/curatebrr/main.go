@@ -276,8 +276,8 @@ func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logge
 		},
 		cancelCleanup: signIn.CancelCleanup,
 		waitForBackground: func() {
-			watchService.WaitForStreams()
-			art.WaitForImages()
+			watchService.StopStreams()
+			art.StopImages()
 			signIn.WaitForCleanup()
 		},
 	}, nil

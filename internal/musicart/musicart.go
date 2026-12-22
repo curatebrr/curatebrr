@@ -62,8 +62,16 @@ func New(dir, fanartKey string, log zerolog.Logger) *Service {
 	}
 }
 
-// WaitForImages joins shared lookups after all callers have returned.
-func (s *Service) WaitForImages() { s.lookups.Wait() }
+// StopImages cancels and joins lookups after all callers have returned.
+// A stale cache hit can leave a refresh running with no waiting caller.
+func (s *Service) StopImages() {
+	s.mu.Lock()
+	for _, pending := range s.reads {
+		pending.cancel()
+	}
+	s.mu.Unlock()
+	s.lookups.Wait()
+}
 
 // Image returns read-only image bytes. key must identify the entity and
 // any server revision that affects its identity, independently of resolve.

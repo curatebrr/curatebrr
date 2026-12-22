@@ -249,6 +249,22 @@ func TestCachedCoverDoesNotWaitOnProvider(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, int32(1), calls.Load())
 		require.ErrorIs(t, <-stopped, context.DeadlineExceeded)
+		s.lookups.Wait()
+
+		// A browser leaving must not stop a stale refresh. Shutdown must.
+		caller, cancel := context.WithCancel(t.Context())
+		got, err := s.Image(caller, "album", func(ctx context.Context) Sources {
+			<-ctx.Done()
+			stopped <- ctx.Err()
+			return Sources{}
+		})
+		require.NoError(t, err)
+		require.Equal(t, art, got)
+		cancel()
+		synctest.Wait()
+		require.Empty(t, stopped)
+		s.StopImages()
+		require.ErrorIs(t, <-stopped, context.Canceled)
 	})
 }
 
@@ -313,7 +329,7 @@ func TestCancelOnlyAbandonedLookup(t *testing.T) {
 		require.ErrorIs(t, <-done, context.Canceled)
 		<-stopped
 		joined := make(chan struct{})
-		go func() { s.WaitForImages(); close(joined) }()
+		go func() { s.StopImages(); close(joined) }()
 		synctest.Wait()
 		select {
 		case <-joined:
