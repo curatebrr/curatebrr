@@ -399,7 +399,7 @@ func (op requestOperation) monitorSeries(ctx context.Context, record store.Serie
 	if err := json.Unmarshal(record.Series, &body); err != nil {
 		return record, err
 	}
-	// Set future monitoring with the original season flags. Sonarr'op ordinary
+	// Set future monitoring with the original season flags. Sonarr's ordinary
 	// series PUT cascades changed season flags to all episodes, including files
 	// deliberately left unmonitored. Never send changed flags through that path.
 	future := record.AllSeasons && series.MonitorNewItems != "all"
@@ -441,7 +441,7 @@ func (op requestOperation) monitorSeries(ctx context.Context, record store.Serie
 	}
 	monitored := series.Monitored || submit
 	if len(changes) > 0 || (!series.Monitored && submit) {
-		// Omit monitoringOptions entirely: Sonarr'op seasonpass null-options path
+		// Omit monitoringOptions entirely: Sonarr's seasonpass null-options path
 		// persists season flags using UpdateSeries(series, false), preserving all
 		// episode flags. Missing selected episodes are enabled separately below.
 		input := struct {
