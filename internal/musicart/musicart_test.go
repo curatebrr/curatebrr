@@ -284,12 +284,13 @@ func TestConcurrentReadersShareOneLookup(t *testing.T) {
 func TestCancelOnlyAbandonedLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New("", "", zerolog.Nop())
-		stopped := make(chan struct{})
+		stopped, release := make(chan struct{}), make(chan struct{})
 		done := make(chan error, 2)
 		load := func(ctx context.Context) {
 			_, err := s.Image(ctx, "artist", func(shared context.Context) Sources {
 				<-shared.Done()
 				close(stopped)
+				<-release
 				return Sources{}
 			})
 			done <- err
@@ -311,6 +312,16 @@ func TestCancelOnlyAbandonedLookup(t *testing.T) {
 		cancelLast()
 		require.ErrorIs(t, <-done, context.Canceled)
 		<-stopped
+		joined := make(chan struct{})
+		go func() { s.WaitForImages(); close(joined) }()
+		synctest.Wait()
+		select {
+		case <-joined:
+			t.Error("abandoned lookup still running")
+		default:
+		}
+		close(release)
+		<-joined
 	})
 }
 

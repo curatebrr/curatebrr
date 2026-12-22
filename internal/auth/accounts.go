@@ -438,15 +438,16 @@ func (s *service) identify(ctx context.Context, current attempt) (proof, silo.Po
 		serverName: connection.Name, profiles: paired.Profiles}, poll, nil
 }
 
-// cleanup revokes a token or withdraws a code at plex.tv or Silo. It tries once now, then a
-// few more times in the background, and logs a cleanup that never succeeded with the Silo
-// connection it was for, never a code or token.
+func (s *service) WaitForCleanup() {
+	s.cleanups.Wait()
+}
+
 func (s *service) cleanup(ctx context.Context, kind, action, connection string, call func(context.Context) error) {
 	ctx = context.WithoutCancel(ctx)
 	if call(ctx) == nil {
 		return
 	}
-	go func() {
+	s.cleanups.Go(func() {
 		var err error
 		for _, wait := range s.cleanupBackoff {
 			time.Sleep(wait)
@@ -459,7 +460,7 @@ func (s *service) cleanup(ctx context.Context, kind, action, connection string, 
 			event = event.Str("connection", connection)
 		}
 		event.Int("attempts", len(s.cleanupBackoff)+1).Err(err).Msg("account sign-in cleanup failed")
-	}()
+	})
 }
 
 func (s *service) chooseProfiles(w http.ResponseWriter, r *http.Request) {

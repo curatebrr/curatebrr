@@ -36,6 +36,7 @@ type Service interface {
 	RequesterSignOut(http.ResponseWriter, *http.Request)
 	PasswordWork(http.Handler) http.Handler
 	RunProfileCleanup(context.Context, <-chan time.Time)
+	WaitForCleanup()
 	PublicRoutes() chi.Router
 	ProtectedRoutes() chi.Router
 	seal()
@@ -59,6 +60,7 @@ type service struct {
 	log               zerolog.Logger
 	now               func() time.Time
 	cleanupBackoff    []time.Duration
+	cleanups          sync.WaitGroup
 }
 
 var _ Service = (*service)(nil)
@@ -480,7 +482,8 @@ func (s *service) signOut(w http.ResponseWriter, r *http.Request) {
 	live := s.attempts.remove(s.sessions.GetString(r.Context(), attemptKey))
 	err := s.sessions.Destroy(r.Context())
 	if live != nil && live.Kind == "silo" {
-		go s.withdraw(context.WithoutCancel(r.Context()), live.attempt)
+		ctx, ended := context.WithoutCancel(r.Context()), live.attempt
+		s.cleanups.Go(func() { s.withdraw(ctx, ended) })
 	}
 	if err != nil {
 		failure(w, http.StatusInternalServerError, "Sign-out failed")

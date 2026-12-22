@@ -49,6 +49,7 @@ type Service struct {
 	client         http.Client
 	mu             sync.Mutex
 	reads          map[string]*read
+	lookups        sync.WaitGroup
 }
 
 // New uses dir for cached images. An empty dir disables disk caching.
@@ -60,6 +61,9 @@ func New(dir, fanartKey string, log zerolog.Logger) *Service {
 		reads:  make(map[string]*read),
 	}
 }
+
+// WaitForImages joins shared lookups after all callers have returned.
+func (s *Service) WaitForImages() { s.lookups.Wait() }
 
 // Image returns read-only image bytes. key must identify the entity and
 // any server revision that affects its identity, independently of resolve.
@@ -97,7 +101,7 @@ func (s *Service) Image(ctx context.Context, key string, resolve func(context.Co
 		}
 		pending = &read{done: make(chan struct{}), cancel: cancel}
 		s.reads[name] = pending
-		go func() {
+		s.lookups.Go(func() {
 			defer cancel()
 			defer close(pending.done)
 			if stale != nil {
@@ -105,7 +109,7 @@ func (s *Service) Image(ctx context.Context, key string, resolve func(context.Co
 				defer s.release(name, pending)
 			}
 			pending.data, pending.err = s.load(shared, name, resolve)
-		}()
+		})
 	}
 	pending.readers++
 	s.mu.Unlock()

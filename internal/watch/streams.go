@@ -99,6 +99,7 @@ type siloRead struct {
 }
 
 type streamWatch struct {
+	reads     sync.WaitGroup
 	mu        sync.Mutex // guards silo
 	silo      map[string]*siloRead
 	changeMu  sync.Mutex
@@ -106,6 +107,9 @@ type streamWatch struct {
 	listeners int
 	last      *StreamList
 }
+
+// WaitForStreams joins shared Silo reads after all callers have returned.
+func (s *Service) WaitForStreams() { s.live.reads.Wait() }
 
 // Streams lists live samples from eligible servers, sharing Silo reads for SiloSessionTTL.
 func (s *Service) Streams(ctx context.Context) (StreamList, error) {
@@ -255,7 +259,7 @@ func (s *Service) siloReads(ctx context.Context, connections []store.Connection,
 			}
 			read = next
 			// Every caller shares the read, so the caller that starts it must not cancel it.
-			go s.readSilo(context.WithoutCancel(ctx), c.ID, read, rt)
+			s.live.reads.Go(func() { s.readSilo(context.WithoutCancel(ctx), c.ID, read, rt) })
 		}
 		reads[c.ID] = read
 	}

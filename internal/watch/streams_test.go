@@ -344,7 +344,15 @@ func TestStreamsAnswerWithoutWaitingOnASlowSilo(t *testing.T) {
 	_, _ = plex.svc.Streams(gone)
 	assert.Less(t, time.Since(began), plex.svc.siloWait, "a caller that leaves is not held for Silo")
 
+	joined := make(chan struct{})
+	go func() { plex.svc.WaitForStreams(); close(joined) }()
+	select {
+	case <-joined:
+		t.Error("shared Silo read still running")
+	case <-time.After(20 * time.Millisecond):
+	}
 	close(answer)
+	<-joined
 	list, err := plex.svc.Streams(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, list.Count, "the finished read serves the next list")
