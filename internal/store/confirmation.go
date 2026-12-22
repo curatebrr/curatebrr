@@ -560,7 +560,7 @@ const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '') FROM refre
 	  WHERE r.origin = '' AND t.connection_id = r.connection_id AND t.folder = r.folder
 	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)`
 
-// RefreshConfirmationSnapshot keeps historical receipts for the event log.
+// RefreshConfirmationSnapshot returns receipts across all server revisions.
 // NULL means the target hasn't changed. A superseding target returns the
 // current inventory for a mismatch. An empty string means no eligible title
 // and is distinct from an arr reporting an empty list of files.
