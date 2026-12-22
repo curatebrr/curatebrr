@@ -9,6 +9,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -83,4 +85,80 @@ func TestInconclusiveCompareKeepsOpenDifference(t *testing.T) {
 		require.Equal(t, "/arr/Movies/Differs", pending[0].Folder)
 		require.Len(t, f.summaries, 1)
 	})
+}
+
+func TestInconclusiveEpisodeSurvivesSiblingDifferences(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		const folder = "/arr/TV/Show/Season 1"
+		const mapped = "/media/TV/Show/Season 1"
+		first := store.ArrFile{Path: folder + "/1.mkv", Size: 300}
+		second := store.ArrFile{Path: folder + "/2.mkv", Size: 200}
+		show := store.ArrTitle{ID: 9, Name: "Show", Path: "/arr/TV/Show", Key: "/arr/TV/Show", Files: []store.ArrFile{first, second}}
+		f := newCompareFixture(t, nil, []store.ArrTitle{show}, nil, map[string]store.ArrFile{
+			"2": {Path: mapped + "/2.mkv", Size: 200},
+		})
+		service := f.service()
+		check := func(size int64, sibling bool, want ...store.ArrFile) {
+			t.Helper()
+			f.files["1"] = store.ArrFile{Path: mapped + "/1.mkv", Size: size}
+			f.cards = map[string][]string{"tv": {"1"}}
+			if sibling {
+				f.cards["tv"] = append(f.cards["tv"], "2")
+			}
+			require.NoError(t, service.RequestNow())
+			require.NoError(t, service.Tick(ctx))
+			pending, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			rows, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			if len(want) == 0 {
+				require.Empty(t, rows)
+				return
+			}
+			require.Len(t, rows, 1)
+			require.ElementsMatch(t, want, rows[0].Expected)
+			require.Equal(t, []store.ArrFile{{Path: mapped + "/1.mkv", Size: 299}}, rows[0].Seen)
+		}
+		check(299, true, first)
+		check(0, false, first, second)
+		check(0, true, first)
+		check(299, true, first)
+		check(300, true)
+	})
+}
+
+func TestLegacyPlexZeroDoesNotHideNewMissingEpisode(t *testing.T) {
+	ctx := t.Context()
+	const folder = "/arr/TV/Show/Season 1"
+	show := store.ArrTitle{ID: 9, Name: "Show", Path: "/arr/TV/Show", Key: "/arr/TV/Show", Files: []store.ArrFile{
+		{Path: folder + "/1.mkv", Size: 300}, {Path: folder + "/2.mkv", Size: 200},
+	}}
+	f := newCompareFixture(t, nil, []store.ArrTitle{show}, nil, nil)
+	plex, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: "http://plex.test",
+		Mapping: f.server.Mapping, Libraries: f.server.Libraries, SelectedLibraries: []string{"tv"}}, "plex-key")
+	require.NoError(t, err)
+	first := store.ArrFile{Path: "/media/TV/Show/Season 1/1.mkv"}
+	old := store.RefreshConfirmation{ServerID: plex.ID, ServerRevision: plex.Revision, LibraryID: "tv", ConnectionID: f.sonarr.ID,
+		SourceKind: "sonarr", Title: show, TitleID: show.ID, Folder: folder, Expected: show.Files[:1], Seen: []store.ArrFile{first},
+		State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: "size differs", FinishedAt: f.now}
+	source := store.CompareSource{Connection: f.sonarr, Before: []store.ArrTitle{show}, Titles: []store.ArrTitle{show}}
+	require.NoError(t, f.db.SaveLibraryCompare(ctx, plex, []store.CompareSource{source}, nil, []store.RefreshConfirmation{old}, true, f.now, "", nil, ""))
+	check := func(want store.ConfirmationState, files ...store.LibraryFile) {
+		t.Helper()
+		sources := []store.CompareSource{source}
+		rows, _ := reconcile(plex, sources, files, f.now)
+		require.NoError(t, f.db.SaveLibraryCompare(ctx, plex, sources, files, rows, false, f.now, "", nil, ""))
+		records, err := f.db.RefreshConfirmations(ctx)
+		require.NoError(t, err)
+		require.Len(t, records, 1)
+		require.Equal(t, want, connections.DisplayState(plex, records[0]))
+		pending, err := f.db.PendingRefreshes(ctx)
+		require.NoError(t, err)
+		require.Empty(t, pending)
+	}
+	unknown := store.LibraryFile{LibraryID: "tv", Path: first.Path}
+	check(store.ConfirmationMismatch, unknown)
+	check("unknown", unknown, store.LibraryFile{LibraryID: "tv", Path: "/media/TV/Show/Season 1/2.mkv", Size: 200})
 }

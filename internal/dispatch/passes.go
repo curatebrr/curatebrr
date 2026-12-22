@@ -208,11 +208,11 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 		if c.Kind == "plex" && next.State == store.ConfirmationMismatch {
 			switch verdict {
 			case evidence.Missing:
-				next.Difference = store.MissingOnPass
+				next.Difference = store.ProvenMissing
 			case evidence.SizeDiffers:
 				next.Difference = "size differs"
 			case evidence.StillPresent:
-				if next.Difference == store.MissingOnPass {
+				if next.Difference == store.ProvenMissing {
 					next.Difference = ""
 				}
 			}

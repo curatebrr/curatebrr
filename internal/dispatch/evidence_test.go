@@ -188,3 +188,25 @@ func TestPlexInconclusiveFileDoesNotHideProvenSiblingDifference(t *testing.T) {
 		})
 	}
 }
+
+func TestSiloPassAfterManualComparisonRefresh(t *testing.T) {
+	f, row, peer := firstCompareMismatch(t, false)
+	f.present = true // The path matches, but Silo reports 999 bytes instead of 123.
+	f.now = f.now.Add(5 * time.Minute)
+	require.NoError(t, f.service.RefreshNow(t.Context(), row.ServerID, store.UIRefreshTitleID(row)))
+	f.now = f.now.Add(time.Hour)
+	require.NoError(t, f.service.Pass(t.Context(), f.now))
+	require.Equal(t, 1, f.refreshes)
+	require.Equal(t, 1, f.reads)
+	rows, err := f.db.RefreshConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	for _, updated := range rows {
+		if updated.ServerID == row.ServerID {
+			require.Equal(t, store.ConfirmationConfirmed, updated.State)
+			require.Empty(t, updated.Origin)
+			require.Equal(t, row.TargetRevision, updated.TargetRevision)
+		}
+	}
+	assertPeerMismatch(t, f.db, peer)
+}

@@ -84,14 +84,15 @@ type RefreshConfirmation struct {
 	FileConfirmedAt map[string]time.Time `json:",omitempty"`
 }
 
-// MissingOnPass distinguishes a full pass from older, possibly partial comparison evidence.
-const MissingOnPass = "missing on confirmation"
+// ProvenMissing distinguishes an observed miss from a stale reason on older partial receipts.
+const ProvenMissing = "file missing on server"
 
-// Observation exposes the recorded files and their provenance without changing the receipt.
+// Observation uses Origin because sending a manual retry clears the comparison
+// origin but retains the target revision for the lifetime of the refresh.
 func (r RefreshConfirmation) Observation(server Connection) evidence.Observation {
 	return evidence.Observation{Kind: server.Kind, LibraryID: r.LibraryID, Revision: r.ServerRevision,
-		Partial: server.Kind == "plex" && r.State == ConfirmationMismatch && r.Difference != MissingOnPass,
-		Catalog: r.Origin != "" || r.TargetRevision == "compare", At: r.FinishedAt, Files: r.Seen}
+		Partial: server.Kind == "plex" && r.State == ConfirmationMismatch && r.Difference != ProvenMissing,
+		Catalog: r.Origin == "compare", At: r.FinishedAt, Files: r.Seen}
 }
 
 // ConfirmedAt is when file first became confirmed by this record, falling back

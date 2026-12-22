@@ -5,6 +5,8 @@ package api_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
+	"path"
 	"strings"
 	"testing"
 	"time"
@@ -492,4 +494,123 @@ func TestCatalogMissingSiblingTakesPriorityOverUnknownSize(t *testing.T) {
 		record := readConfirmation(t, f, id, "imported", "")
 		require.Equal(t, "present", record["mediaServers"].([]any)[0].(map[string]any)["status"], "zero first: %t", zeroFirst)
 	}
+}
+
+func TestManualRefreshReplacesComparisonForRequests(t *testing.T) {
+	for _, kind := range []string{"plex", "silo"} {
+		t.Run(kind, func(t *testing.T) {
+			ctx := t.Context()
+			f := confirmationAPI(t)
+			id, title := saveMovieImport(t, f, 42)
+			server := addVideoServer(t, f, kind, "Cinema", "/mounted")
+			now := f.db.RequestTime()
+			earlier := now.AddDate(0, 0, -1)
+			backlog := store.RefreshConfirmation{
+				ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: f.connection.ID, SourceKind: f.connection.Kind,
+				TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files, LibraryID: "video",
+				State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", FinishedAt: earlier, Difference: "missing on server",
+			}
+			source := store.CompareSource{Connection: f.connection, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{title}}
+			require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, []store.RefreshConfirmation{backlog}, true, earlier, "", nil, ""))
+			readConfirmation(t, f, id, "imported", "")
+			held, err := f.db.ResetMismatch(ctx, backlog)
+			require.NoError(t, err)
+			require.NoError(t, f.db.RecordUIRefreshSent(ctx, server, held.Folder, now, false))
+			require.NoError(t, f.db.CompleteHeldRefresh(ctx, server, *held))
+			rows, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			pass := rows[0]
+			pass.Seen = []store.ArrFile{{Path: "/mounted/Arrival/movie.mkv", Size: 42}}
+			pass.MarkConfirmed(now)
+			saved, err := f.db.AdvanceConfirmation(ctx, rows[0], pass)
+			require.NoError(t, err)
+			require.True(t, saved)
+			readConfirmation(t, f, id, "confirmed", "Cinema")
+		})
+	}
+}
+
+func TestSiloDigestRetainsTimeWithoutPathMapping(t *testing.T) {
+	f := confirmationAPI(t)
+	_, title := saveMovieImport(t, f, 42)
+	server := addVideoServer(t, f, "silo", "Cinema", "/mounted")
+	recordFileRefresh(t, f, title, []store.Connection{server}, func(row *store.RefreshConfirmation) {
+		row.Seen = []store.ArrFile{{Path: "/mounted/Arrival/movie.mkv", Size: 42}}
+	})
+	query := "/api/activity?state=confirmed&since=" + url.QueryEscape(f.db.RequestTime().Add(-time.Hour).Format(time.RFC3339Nano))
+	digest := func() (time.Time, string) {
+		t.Helper()
+		res := f.call("GET", query, nil, true)
+		require.Equal(t, http.StatusOK, res.Code)
+		var result struct {
+			Movies []struct {
+				ConfirmedAt  time.Time
+				MediaServers []struct{ NativeURL string }
+			}
+		}
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &result))
+		require.Len(t, result.Movies, 1)
+		movie := result.Movies[0]
+		require.Len(t, movie.MediaServers, 1)
+		return movie.ConfirmedAt, movie.MediaServers[0].NativeURL
+	}
+	at, native := digest()
+	require.False(t, at.IsZero())
+	require.NotEmpty(t, native)
+	settings, err := f.db.GroupSettings(t.Context())
+	require.NoError(t, err)
+	settings.Settings.Groups[groups.Refreshes].Options[groups.Mapping] = false
+	require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+	after, native := digest()
+	require.Equal(t, at, after)
+	require.Empty(t, native)
+}
+
+func TestFreshCatalogResolvesEachSeasonReceipt(t *testing.T) {
+	ctx := t.Context()
+	f := confirmationAPI(t)
+	series, err := f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid", Uses: &groups.Uses{Requests: true, Refreshes: true}}, "secret")
+	require.NoError(t, err)
+	f.connection = series
+	plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+	title := store.ArrTitle{ID: 31, Key: "/arr/Series", Path: "/arr/Series", ExternalID: "tvdb:1234", Files: []store.ArrFile{
+		{Path: "/arr/Series/S1/a.mkv", Size: 42}, {Path: "/arr/Series/S2/b.mkv", Size: 43},
+	}}
+	now := f.db.RequestTime()
+	require.NoError(t, f.db.SaveArrPoll(ctx, series, now, nil, []store.ArrTitle{title}, true))
+	catalog := make([]store.LibraryFile, 0, len(title.Files))
+	for i, file := range title.Files {
+		event := store.ArrEvent{HistoryID: int64(i + 1), TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: now, Payload: []byte(`{"data":{"importedPath":"` + file.Path + `"}}`)}
+		require.NoError(t, f.db.SaveArrPoll(ctx, series, now, []store.ArrEvent{event}, []store.ArrTitle{title}, false))
+		folder := path.Dir(file.Path)
+		pending, err := f.db.PendingRefreshFolder(ctx, folder)
+		require.NoError(t, err)
+		rows, err := f.db.RefreshTargets(ctx, plex, folder, pending)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		mapped := "/mounted" + strings.TrimPrefix(file.Path, "/arr")
+		rows[0].Seen = []store.ArrFile{{Path: mapped}}
+		rows[0].State, rows[0].FinishedAt = store.ConfirmationMismatch, now
+		require.NoError(t, f.db.RecordRefreshSent(ctx, plex, rows, now, false))
+		require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{plex}))
+		catalog = append(catalog, store.LibraryFile{Path: mapped, LibraryID: "video", Series: true, Size: file.Size})
+	}
+	check := func(want ...string) {
+		t.Helper()
+		res := f.call("GET", "/api/requests/title?connectionId="+series.ID+"&identity="+title.ExternalID, nil, true)
+		require.Equal(t, http.StatusOK, res.Code)
+		var record struct{ MediaServers []struct{ Status string } }
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &record))
+		statuses := make([]string, 0, len(record.MediaServers))
+		for _, server := range record.MediaServers {
+			statuses = append(statuses, server.Status)
+		}
+		require.Equal(t, want, statuses)
+	}
+	check("unknown", "unknown")
+	compareRequestFiles(t, f, plex, f.db.RequestTime(), catalog[1])
+	check("unknown", "matched")
+	compareRequestFiles(t, f, plex, f.db.RequestTime(), catalog...)
+	check("matched", "matched")
 }

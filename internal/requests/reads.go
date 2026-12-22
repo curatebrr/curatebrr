@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
@@ -44,7 +43,7 @@ const (
 )
 
 type requestServer struct {
-	observedAt   time.Time
+	receipt      *store.RefreshConfirmation
 	ConnectionID string              `json:"connectionId"`
 	Name         string              `json:"name"`
 	Kind         string              `json:"kind"`
@@ -258,7 +257,7 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 		if server.FileRefreshServer() && state == "unknown" {
 			continue
 		}
-		info.MediaServers = append(info.MediaServers, requestServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), Status: requestServerStatus(state), LibraryID: observation.LibraryID, observedAt: observation.FinishedAt})
+		info.MediaServers = append(info.MediaServers, requestServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), Status: requestServerStatus(state), LibraryID: observation.LibraryID, receipt: observation})
 	}
 	return evidence, s.catalogAgreement(ctx, c, *title, scope, info, catalog)
 }
@@ -437,6 +436,12 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			wantedFiles = nil
 		}
 		agreeing := map[string]evidence.Result{}
+		var matches map[store.ArrFile]string
+		if entry.hasCurrentCatalog(source, catalog.now) && slices.ContainsFunc(info.MediaServers, func(row requestServer) bool {
+			return row.ConnectionID == server.ID && row.Status == "unknown"
+		}) {
+			matches = make(map[store.ArrFile]string)
+		}
 		for _, wanted := range wantedFiles {
 			key, eligible := entry.mappedFile(wanted, entry.connection.Libraries)
 			if !eligible {
@@ -446,7 +451,22 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			if !visited {
 				previous = evidence.Match
 			}
-			agreeing[key.library] = previous.Combine(entry.catalogResult(key, wanted))
+			result := entry.catalogResult(key, wanted)
+			if matches != nil && result == evidence.Match {
+				matches[wanted] = key.library
+			}
+			agreeing[key.library] = previous.Combine(result)
+		}
+		// Each season can have its own receipt, even in the same library.
+		// Only a newer match for its own files can replace an Unknown result.
+		if len(matches) > 0 {
+			for i := range info.MediaServers {
+				row := &info.MediaServers[i]
+				if row.ConnectionID == server.ID && row.Status == "unknown" && row.receipt != nil &&
+					snapshot.CompletedAt.After(row.receipt.FinishedAt) && row.filesMatch(matches) {
+					row.Status = requestServerMatched
+				}
+			}
 		}
 		statuses := map[string]requestServerStatus{}
 		for library, agrees := range agreeing {
@@ -469,9 +489,6 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			if i := slices.IndexFunc(info.MediaServers, func(evidence requestServer) bool {
 				return evidence.ConnectionID == server.ID && (evidence.LibraryID == "" || evidence.LibraryID == library)
 			}); i >= 0 {
-				if info.MediaServers[i].Status == "unknown" && statuses[library] == requestServerMatched && snapshot.CompletedAt.After(info.MediaServers[i].observedAt) && entry.hasCurrentCatalog(source, catalog.now) {
-					info.MediaServers[i].Status = requestServerMatched
-				}
 				if info.MediaServers[i].Status != "deleted" {
 					info.MediaServers[i].InLibrary = info.MediaServers[i].InLibrary || identityMatched
 				}
@@ -481,6 +498,15 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 		}
 	}
 	return nil
+}
+
+func (row requestServer) filesMatch(matches map[store.ArrFile]string) bool {
+	for _, file := range row.receipt.Expected {
+		if library := matches[file]; library == "" || row.LibraryID != "" && row.LibraryID != library {
+			return false
+		}
+	}
+	return len(row.receipt.Expected) > 0
 }
 
 func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []store.Library) (catalogFileKey, bool) {

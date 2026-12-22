@@ -143,12 +143,14 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 					continue
 				}
 				mapped, eligible := connections.EligiblePath(server, file.Path)
-				if !eligible || server.Kind == "plex" && proof.File(store.ArrFile{Path: mapped, Size: file.Size}) != evidence.Match {
+				// A stored Silo confirmation keeps its time even if disabling
+				// mapping makes the native link unavailable.
+				if server.Kind == "plex" && (!eligible || proof.File(store.ArrFile{Path: mapped, Size: file.Size}) != evidence.Match) {
 					continue
 				}
 				agrees = true
 				library := connections.VideoLibrary(server, mapped)
-				if library == "" || (libraryID != "" && libraryID != library) {
+				if !eligible || library == "" || (libraryID != "" && libraryID != library) {
 					libraryKnown = false
 				}
 				libraryID = library

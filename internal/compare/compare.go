@@ -414,15 +414,18 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 				switch evidence.Compare(wanted.Size, actual.Size, exists) {
 				case evidence.Unknown:
 					if source.Inconclusive == nil {
-						source.Inconclusive = make(map[int64][]string)
+						source.Inconclusive = make(map[int64]map[string]string)
 					}
-					source.Inconclusive[title.ID] = append(source.Inconclusive[title.ID], wanted.Path)
+					if source.Inconclusive[title.ID] == nil {
+						source.Inconclusive[title.ID] = make(map[string]string)
+					}
+					source.Inconclusive[title.ID][wanted.Path] = name
 					continue
 				case evidence.Match:
 					summary.Agreeing++
 					continue
 				case evidence.Missing:
-					difference = "missing on server"
+					difference = store.ProvenMissing
 					summary.Missing++
 				case evidence.SizeDiffers:
 					difference = "size differs"

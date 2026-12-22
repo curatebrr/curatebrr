@@ -32,8 +32,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
-	// Inconclusive lists present paths by title that cannot resolve a prior difference.
-	Inconclusive map[int64][]string
+	// Inconclusive maps arr paths to server paths by title for unresolved sizes.
+	Inconclusive map[int64]map[string]string
 }
 
 // LibraryCompare identifies the completed snapshot and source revisions.
@@ -292,15 +292,13 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	for _, r := range observations {
 		old, exists := previous[compareKey{r.ConnectionID, r.Folder, r.TitleID}]
 		if exists && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
-			old.Seen, old.Difference = r.Seen, r.Difference
 			if old.Origin == "compare" {
-				old.Expected = r.Expected
+				expected, seen := unresolvedFiles(unavailableSources, old)
+				old.Expected = slices.Concat(r.Expected, expected)
+				r.Seen = append(r.Seen, seen...)
 			}
-			data, err := json.Marshal(old)
-			if err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, string(data), server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+			old.Seen, old.Difference = r.Seen, r.Difference
+			if err := updateComparison(ctx, tx, old); err != nil {
 				return err
 			}
 			continue
@@ -450,6 +448,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	}
 	previous := map[compareKey]RefreshConfirmation{}
 	var obsolete []compareKey
+	var narrowed []RefreshConfirmation
 	for rows.Next() {
 		var data string
 		if err := rows.Scan(&data); err != nil {
@@ -460,14 +459,39 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 			return nil, errors.Join(err, rows.Close())
 		}
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
-		if r.Origin == "compare" && (r.ServerRevision != server.Revision || !current[key] && !unresolvedComparison(sources, r)) {
-			obsolete = append(obsolete, key)
-		} else if r.ServerRevision == server.Revision {
+		if r.Origin == "compare" {
+			if r.ServerRevision != server.Revision {
+				obsolete = append(obsolete, key)
+				continue
+			}
+			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+				expected, seen := unresolvedFiles(sources, r)
+				if len(expected) == 0 {
+					obsolete = append(obsolete, key)
+				} else if len(expected) < len(r.Expected) {
+					r.Expected, r.Seen = expected, seen
+					if len(seen) == len(expected) {
+						r.Difference = "size differs"
+					} else if r.Difference != ProvenMissing {
+						// Legacy snapshots could omit a match. Keep that uncertainty.
+						r.Difference = "missing on server"
+					}
+					narrowed = append(narrowed, r)
+				}
+				continue
+			}
+		}
+		if r.ServerRevision == server.Revision {
 			previous[key] = r
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
+	}
+	for _, r := range narrowed {
+		if err := updateComparison(ctx, tx, r); err != nil {
+			return nil, err
+		}
 	}
 	for _, key := range obsolete {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
@@ -477,17 +501,38 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	return previous, nil
 }
 
-func unresolvedComparison(sources []CompareSource, r RefreshConfirmation) bool {
+func updateComparison(ctx context.Context, tx *sql.Tx, r RefreshConfirmation) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID)
+	return err
+}
+
+// A comparison receipt covers a folder. Retain the last evidence for each
+// inconclusive file even as differences in sibling files appear or resolve.
+func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, seen []ArrFile) {
 	for _, source := range sources {
-		if source.Connection.ID == r.ConnectionID {
-			for _, file := range r.Expected {
-				if slices.Contains(source.Inconclusive[r.TitleID], file.Path) {
-					return true
-				}
+		if source.Connection.ID != r.ConnectionID {
+			continue
+		}
+		paths := source.Inconclusive[r.TitleID]
+		mapped := make(map[string]bool)
+		for _, file := range r.Expected {
+			if name, ok := paths[file.Path]; ok {
+				expected = append(expected, file)
+				mapped[name] = true
 			}
 		}
+		for _, file := range r.Seen {
+			if mapped[file.Path] {
+				seen = append(seen, file)
+			}
+		}
+		break
 	}
-	return unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder)
+	return expected, seen
 }
 
 // An unreadable title cannot disprove either its own differences or unknown
