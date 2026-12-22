@@ -4,6 +4,8 @@ EXTENDS Naturals, FiniteSets
 \* Project one coalesced source/folder onto two destinations. A can pause,
 \* B stays active. RefreshQueue checks the worker and transaction fences.
 Servers == {"A","B"}
+Attempts == {1,2}
+Open == {"ordinary", "catalog"}
 VARIABLES phase, imports, latest, retained, held, snapshot, delivered,
           current, required, flight, restarted, retry
 
@@ -13,7 +15,7 @@ Empty == [v \in Servers |-> 0]
 Init ==
     /\ phase = "running" /\ imports = 0 /\ latest = {} /\ retained = {}
     /\ held = {} /\ snapshot = Empty /\ delivered = Empty
-    /\ current = Empty /\ required = Empty /\ flight = Empty /\ restarted = FALSE /\ retry = "unused"
+    /\ current = Empty /\ required = Empty /\ flight = Empty /\ restarted = FALSE /\ retry = [k \in Attempts |-> "unused"]
 
 Pending == latest \cup retained
 Active == IF phase = "paused" THEN {"B"} ELSE Servers
@@ -45,18 +47,29 @@ Import(eligible, replaced) ==
     /\ current' = [v \in Servers |-> IF v \in eligible \/ replaced THEN imports' ELSE current[v]]
     /\ required' = [v \in Servers |-> IF v \in eligible THEN imports'
                                      ELSE IF replaced THEN 0 ELSE required[v]]
-    /\ retry' = IF retry = "reserved" /\ ("A" \in eligible \/ replaced) THEN "done" ELSE retry
+    /\ retry' = [k \in Attempts |-> IF retry[k] \in Open /\ ("A" \in eligible \/ replaced)
+                                    THEN "done" ELSE retry[k]]
     /\ UNCHANGED <<phase,held,delivered,flight,restarted>>
 
-\* AdvanceConfirmation or ResetMismatch reserves a separate attempt on
-\* A's current target. The previous receipt must not satisfy this hold.
-ReserveRetry ==
-    /\ retry = "unused" /\ "A" \in Active /\ "A" \notin (Pending \cup held)
+\* AdvanceConfirmation or ResetMismatch reserves an independent attempt
+\* per title. Two titles can share A's hold and one folder delivery.
+RetryDue(v) == v = "A" /\ (\E k \in Attempts : retry[k] \in Open)
+ReserveRetry(k) ==
+    /\ retry[k] = "unused" /\ "A" \in Active /\ "A" \notin Pending
+    /\ "A" \notin held \/ RetryDue("A")
     /\ flight["A"] = 0 /\ delivered["A"] = current["A"] /\ required["A"] > 0
-    /\ retry' = "reserved" /\ held' = held \cup {"A"}
+    /\ \E kind \in Open : retry' = [retry EXCEPT ![k] = kind]
+    /\ held' = held \cup {"A"}
     /\ UNCHANGED <<phase,imports,latest,retained,snapshot,delivered,current,required,flight,restarted>>
 
-RetryDue(v) == v = "A" /\ retry = "reserved"
+\* recheck / catalogMismatch reads current eligibility before a send.
+\* "resolved" projects that input, not a new persisted queue state.
+\* The old receipt is unchanged. Complete can retire the hold only if
+\* no sibling still needs delivery on the same target revision.
+CatalogResolved(k) ==
+    /\ retry[k] = "catalog" /\ "A" \in Active /\ flight["A"] = 0
+    /\ retry' = [retry EXCEPT ![k] = "resolved"]
+    /\ UNCHANGED <<phase,imports,latest,retained,held,snapshot,delivered,current,required,flight,restarted>>
 
 \* One destination's pending or held worker, after the delivery lock.
 \* RefreshStillDue rejects a file that another import replaced.
@@ -75,7 +88,7 @@ Accept(v) ==
     /\ flight[v] # 0
     /\ delivered' = [delivered EXCEPT ![v] = flight[v]]
     /\ flight' = [flight EXCEPT ![v] = 0]
-    /\ retry' = IF RetryDue(v) THEN "done" ELSE retry
+    /\ retry' = [k \in Attempts |-> IF v = "A" /\ retry[k] \in Open THEN "done" ELSE retry[k]]
     /\ UNCHANGED <<phase,imports,latest,retained,held,snapshot,current,required,restarted>>
 
 \* After the workers return: HoldPendingRefresh for paused destinations
@@ -92,7 +105,8 @@ Restart ==
     /\ ~restarted /\ restarted' = TRUE /\ flight' = Empty
     /\ UNCHANGED <<phase,imports,latest,retained,held,snapshot,delivered,current,required,retry>>
 
-Next == ReserveRetry \/ Pause \/ Resume \/ Complete \/ Restart
+Next == (\E k \in Attempts : ReserveRetry(k) \/ CatalogResolved(k))
+        \/ Pause \/ Resume \/ Complete \/ Restart
         \/ (\E e \in SUBSET Servers, r \in BOOLEAN : Import(e,r))
         \/ (\E v \in Servers : Start(v) \/ Accept(v))
 Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete)
@@ -100,7 +114,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete)
 
 NoLostRefresh == \A v \in Servers :
     required[v] > delivered[v] => v \in (Pending \cup held)
-RetryHeld == retry = "reserved" => "A" \in held
+RetryHeld == RetryDue("A") => "A" \in held
 OnlyOwed == \A v \in Servers : Due(v) => required[v] > delivered[v] \/ RetryDue(v)
-EventuallyDelivered == <>[](retry # "reserved" /\ (\A v \in Servers : required[v] <= delivered[v]))
+EventuallyDelivered == <>[](~RetryDue("A") /\ (\A v \in Servers : required[v] <= delivered[v]))
 =============================================================================
