@@ -10,7 +10,7 @@ import { AppLogo } from "@/components/app-logo"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { type InvalidateQueryFilters, useQuery, useQueryClient } from "@tanstack/react-query"
 import { KeyRound, Link as LinkIcon, Plus } from "lucide-react"
-import { useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { z } from "zod"
 import { Badge, Heading, Modal, QueryStatus } from "@/components/ui-common"
 import {
@@ -109,7 +109,15 @@ const afterConnectionWrite: InvalidateQueryFilters = {
   predicate: query => query.queryKey[1] !== "connections",
 }
 
-function ConnectionEditor({ connection, onClose }: { connection: Connection | null; onClose: () => void }) {
+function ConnectionEditor({
+  connection,
+  onClose,
+  afterWrite,
+}: {
+  connection: Connection | null
+  onClose: () => void
+  afterWrite: () => Promise<void>
+}) {
   const client = useQueryClient()
   const formId = useId()
   const current = useGroups()
@@ -253,7 +261,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
       return
     }
     try {
-      await refreshGroups(client)
+      await afterWrite()
     } catch {
       window.location.reload()
       return
@@ -883,19 +891,40 @@ function ConnectionRow({
     </article>
   )
 }
+
+function useConnectionRefresh(version: string) {
+  const client = useQueryClient()
+  // The save and its event can arrive in either order. Share one read per version.
+  const list = useRef({ version, done: Promise.resolve() })
+  const refresh = useCallback(
+    (next: string) => {
+      if (list.current.version === next) return
+      // Cancel even an initial read so its older result cannot win the race.
+      const registry = { queryKey: connectionOptions.queryKey, type: "active" } as const
+      void client.cancelQueries(registry)
+      list.current = { version: next, done: client.refetchQueries(registry) }
+    },
+    [client]
+  )
+  useEffect(() => refresh(version), [refresh, version])
+
+  return async () => {
+    const saved = await refreshGroups(client)
+    if (saved) refresh(saved)
+    // Keep the editor busy until the saved row arrives, even if another
+    // settings event cancels the first read and starts a replacement.
+    let pending: Promise<void>
+    do {
+      pending = list.current.done
+      await pending
+    } while (pending !== list.current.done)
+  }
+}
+
 export function ConnectionsScreen() {
   const groups = useGroups()
-  const client = useQueryClient()
   const query = useQuery(connectionOptions)
-  const version = useRef(groups.version)
-  useEffect(() => {
-    if (version.current === groups.version) return
-    version.current = groups.version
-    // Cancel even an initial read so its older result cannot win the race.
-    const registry = { queryKey: connectionOptions.queryKey, type: "active" } as const
-    void client.cancelQueries(registry)
-    void client.refetchQueries(registry)
-  }, [client, groups.version])
+  const afterWrite = useConnectionRefresh(groups.version)
   const hasProfileServers = query.data?.some(item => signsIn(item.kind)) ?? false
   const providers = useQuery({ ...profileProviderOptions, enabled: hasProfileServers })
   const [signInId, setSignIn] = useState<string>()
@@ -978,6 +1007,7 @@ export function ConnectionsScreen() {
         <ConnectionEditor
           key={activeEditor.connection?.id || "new"}
           connection={activeEditor.connection}
+          afterWrite={afterWrite}
           onClose={closeEditor}
         />
       )}
@@ -1007,7 +1037,7 @@ export function ConnectionsScreen() {
                   void action.run(
                     async () => {
                       await apiRequest(`/api/connections/${encodeURIComponent(remove.id)}`, jsonRequest("DELETE"))
-                      await refreshGroups(client)
+                      await afterWrite()
                     },
                     "Connection removed.",
                     () => setRemove(null)

@@ -232,9 +232,12 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
   return "changed"
 }
 
-export async function refreshGroups(client: QueryClient) {
-  await readGroups(client)
+export async function refreshGroups(client: QueryClient): Promise<string | undefined> {
+  // A concurrent event can supersede the read after a connection write.
+  // Recheck if its settings are still pending. Never repeat the write.
+  if (!(await readGroups(client))) return refreshGroups(client)
   notify()
+  return client.getQueryData<GroupResponse>(groupKey)?.version
 }
 export async function saveGroups(settings: Settings, version: string, client: QueryClient) {
   await readGroups(client, JSON.stringify({ settings, version }))

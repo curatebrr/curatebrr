@@ -3312,3 +3312,57 @@ test("an initial Connections response cannot undo a newer settings event", async
   await screen.findByRole("button", { name: "Edit Cinema" })
   expect(screen.queryByRole("button", { name: "Edit Radarr" })).toBeNull()
 })
+
+test.each(["none", "settings", "list"])(
+  "saving waits for the renamed row before another edit (interrupted read: %s)",
+  async interrupted => {
+    const sources = mockLiveUpdates()
+    let settings = 0
+    let version = "before"
+    let name = "Radarr"
+    let reads = 0
+    let release!: () => void
+    const list = new Promise<void>(resolve => {
+      release = resolve
+    })
+    serve(async (path, init) => {
+      if (path === "/auth/status")
+        return { authenticated: true, setupRequired: false, groups: { ...workspaceGroups, version } }
+      if (path.startsWith("/api/requests/options?")) return arrOptions
+      if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+        name = JSON.parse(String(init.body)).name
+        version = "saved"
+        return { ...savedConnection, name }
+      }
+      if (path === "/api/groups") {
+        if (interrupted === "settings") {
+          if (++settings === 1) sources[0].dispatchEvent(new Event("groups"))
+          else if (settings === 2) await list
+        }
+        return Response.json({ ...workspaceGroups, version }, { headers: { "Curatebrr-Sources": browserSources } })
+      }
+      if (path === "/api/connections") {
+        if (++reads > 1) await list
+        return [{ ...savedConnection, name }]
+      }
+    }, "/connections")
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Radarr" }))
+    const dialog = await screen.findByRole("dialog")
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Cinema" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save connection" }))
+    await waitFor(() => expect(reads).toBe(2))
+    if (interrupted === "list") {
+      version = "newer"
+      await act(async () => {
+        sources[0].dispatchEvent(new Event("groups"))
+      })
+    }
+    expect(screen.getByRole("dialog")).toBe(dialog)
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true)
+    await act(async () => release())
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    fireEvent.click(screen.getByRole("button", { name: "Edit Cinema" }))
+    expect(within(await screen.findByRole("dialog")).getByLabelText("Name")).toHaveProperty("value", "Cinema")
+    expect(reads).toBe(interrupted === "list" ? 3 : 2)
+  }
+)
