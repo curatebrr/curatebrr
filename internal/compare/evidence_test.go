@@ -132,16 +132,19 @@ func TestInconclusiveEpisodeSurvivesSiblingDifferences(t *testing.T) {
 func TestLegacyPlexZeroDoesNotHideNewMissingEpisode(t *testing.T) {
 	ctx := t.Context()
 	const folder = "/arr/TV/Show/Season 1"
+	const mapped = "/media/TV/Show/Season 1"
 	show := store.ArrTitle{ID: 9, Name: "Show", Path: "/arr/TV/Show", Key: "/arr/TV/Show", Files: []store.ArrFile{
-		{Path: folder + "/1.mkv", Size: 300}, {Path: folder + "/2.mkv", Size: 200},
+		{Path: folder + "/1.mkv", Size: 300}, {Path: folder + "/2.mkv", Size: 200}, {Path: folder + "/3.mkv", Size: 500},
 	}}
 	f := newCompareFixture(t, nil, []store.ArrTitle{show}, nil, nil)
 	plex, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: "http://plex.test",
 		Mapping: f.server.Mapping, Libraries: f.server.Libraries, SelectedLibraries: []string{"tv"}}, "plex-key")
 	require.NoError(t, err)
-	first := store.ArrFile{Path: "/media/TV/Show/Season 1/1.mkv"}
+	// Legacy comparison stored only differences. Episode 2 matched at the time.
+	first := store.ArrFile{Path: mapped + "/1.mkv"}
+	third := store.ArrFile{Path: mapped + "/3.mkv", Size: 499}
 	old := store.RefreshConfirmation{ServerID: plex.ID, ServerRevision: plex.Revision, LibraryID: "tv", ConnectionID: f.sonarr.ID,
-		SourceKind: "sonarr", Title: show, TitleID: show.ID, Folder: folder, Expected: show.Files[:1], Seen: []store.ArrFile{first},
+		SourceKind: "sonarr", Title: show, TitleID: show.ID, Folder: folder, Expected: show.Files, Seen: []store.ArrFile{first, third},
 		State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: "size differs", FinishedAt: f.now}
 	source := store.CompareSource{Connection: f.sonarr, Before: []store.ArrTitle{show}, Titles: []store.ArrTitle{show}}
 	require.NoError(t, f.db.SaveLibraryCompare(ctx, plex, []store.CompareSource{source}, nil, []store.RefreshConfirmation{old}, true, f.now, "", nil, ""))
@@ -158,7 +161,12 @@ func TestLegacyPlexZeroDoesNotHideNewMissingEpisode(t *testing.T) {
 		require.NoError(t, err)
 		require.Empty(t, pending)
 	}
-	unknown := store.LibraryFile{LibraryID: "tv", Path: first.Path}
-	check(store.ConfirmationMismatch, unknown)
-	check("unknown", unknown, store.LibraryFile{LibraryID: "tv", Path: "/media/TV/Show/Season 1/2.mkv", Size: 200})
+	one := store.LibraryFile{LibraryID: "tv", Path: first.Path}
+	two := store.LibraryFile{LibraryID: "tv", Path: mapped + "/2.mkv"}
+	three := store.LibraryFile{LibraryID: "tv", Path: third.Path, Size: 500}
+	check(store.ConfirmationMismatch, one, two)
+	check("unknown", one, two, three)
+	one.Size = 300
+	check("unknown", one, two, three)
+	check(store.ConfirmationMismatch, one, three)
 }

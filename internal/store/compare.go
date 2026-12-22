@@ -468,14 +468,9 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 				expected, seen := unresolvedFiles(sources, r)
 				if len(expected) == 0 {
 					obsolete = append(obsolete, key)
-				} else if len(expected) < len(r.Expected) {
+				} else if len(expected) < len(r.Expected) || len(seen) > len(r.Seen) {
 					r.Expected, r.Seen = expected, seen
-					if len(seen) == len(expected) {
-						r.Difference = "size differs"
-					} else if r.Difference != ProvenMissing {
-						// Legacy snapshots could omit a match. Keep that uncertainty.
-						r.Difference = "missing on server"
-					}
+					r.Difference = "size differs"
 					narrowed = append(narrowed, r)
 				}
 				continue
@@ -518,16 +513,19 @@ func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, 
 			continue
 		}
 		paths := source.Inconclusive[r.TitleID]
-		mapped := make(map[string]bool)
+		if len(paths) == 0 {
+			break
+		}
+		sizes := make(map[string]int64, len(r.Seen))
+		for _, file := range r.Seen {
+			sizes[file.Path] = file.Size
+		}
 		for _, file := range r.Expected {
 			if name, ok := paths[file.Path]; ok {
 				expected = append(expected, file)
-				mapped[name] = true
-			}
-		}
-		for _, file := range r.Seen {
-			if mapped[file.Path] {
-				seen = append(seen, file)
+				// An older comparison could omit a matching sibling. The
+				// current read proves presence, but no prior size means Unknown.
+				seen = append(seen, ArrFile{Path: name, Size: sizes[name]})
 			}
 		}
 		break
