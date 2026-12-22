@@ -82,6 +82,10 @@ export default async function ({ page, context, appURL, assert, api, capture, na
     if (url.pathname.startsWith("/api/requests")) reads.push(url)
   })
   const request = page.getByRole("region", { name: "Request", exact: true })
+  const noFailure = async () => {
+    assert.deepEqual(await page.getByRole("alert").allTextContents(), [])
+    assert.equal(await page.getByRole("button", { name: "Try again" }).count(), 0)
+  }
   for (const width of [1440, 1280, 768, 390]) {
     await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
     reads.length = 0
@@ -90,14 +94,17 @@ export default async function ({ page, context, appURL, assert, api, capture, na
     await page.getByRole("heading", { name: "Interstellar", exact: true }).waitFor()
     await connected(1)
     await capture("movie-" + width, "Direct bookmark includes the saved request")
+    const start = reads.length
     const paused = await setRequests(false)
     await request.waitFor({ state: "detached" })
-    const start = reads.length
     await visit(paused.version)
+    await page.getByRole("heading", { name: "Interstellar", exact: true }).waitFor()
+    await noFailure()
     await navigate("Activity")
     await page.goBack()
     await page.getByRole("heading", { name: "Interstellar", exact: true }).waitFor()
     assert.equal(await request.count(), 0)
+    await noFailure()
     assert.equal(page.url(), bookmark)
     const disabled = reads.slice(start).map(url => url.pathname).filter(path => !["/api/requests/title", "/api/requests/details"].includes(path))
     assert.deepEqual(disabled, [])

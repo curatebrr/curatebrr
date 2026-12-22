@@ -1,4 +1,4 @@
-import { useTitleSources } from "@/lib/request-title"
+import { useTitleRequests, useTitleSources } from "@/lib/request-title"
 import { useFeatures } from "@/lib/groups"
 import { useOutsideSources } from "@/lib/outside-sources"
 import { Poster } from "@/components/poster"
@@ -408,11 +408,8 @@ export function ArtistPage() {
   const { foreignArtistId = "" } = useParams({ strict: false })
   const search = useSearch({ strict: false })
   const registry = useQuery({ ...connectionOptions, enabled: features.artist })
-  const list = useQuery({
-    ...requestList(`artist:${foreignArtistId.toLowerCase()}`),
-    enabled: features.artist && !!foreignArtistId,
-  })
-  const records = list.data?.filter(record => features.allows("requests", record.connectionId)) ?? []
+  const list = useTitleRequests(`artist:${foreignArtistId.toLowerCase()}`, features.artist && !!foreignArtistId)
+  const { records } = list
   const lidarrs = registry.data?.filter(c => c.kind === "lidarr" && features.allows("requests", c.id)) ?? []
   const record = shownRequest(records, search.requestId, search.connectionId)
   const [monitorSource, setMonitorSource] = useState<string>()

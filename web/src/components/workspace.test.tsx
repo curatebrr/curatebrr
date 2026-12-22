@@ -3142,3 +3142,22 @@ test("Activity recovers a terminal stream on return, leaves native reconnect alo
   await waitFor(() => expect(sources).toHaveLength(3))
   expect(sources.filter(s => s.readyState !== 2)).toHaveLength(1)
 })
+
+test("a settings change cannot restart the paused movie list while replacing source permissions", async () => {
+  const paused = radarr(false)
+  paused.resolved.groups.requests.state = "off"
+  paused.resolved.groups.playback.state = "ready"
+  paused.resolved.groups.playback.options.recording = "off"
+  const { requests } = serve(path => {
+    if (path === "/auth/status") return { authenticated: true, setupRequired: false, groups: radarr(true) }
+    if (path === "/api/groups") return Response.json(paused, { headers: { "Curatebrr-Sources": "selected" } })
+    if (path === "/api/requests" || path === "/api/connections") return []
+    if (path.startsWith("/api/requests/details")) return { status: "available", title: "Moon", tmdbId: 42, genres: [] }
+  }, "/movie/42")
+  await screen.findByRole("heading", { name: "Moon" })
+  const lists = () => requests.filter(r => r.path === "/api/requests?identity=tmdb%3A42")
+  expect(lists()).toHaveLength(1)
+  fireEvent(document, new Event("visibilitychange"))
+  await screen.findByRole("heading", { name: "Movie · TMDB 42" })
+  expect(lists()).toHaveLength(1)
+})

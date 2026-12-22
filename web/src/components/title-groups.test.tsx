@@ -8,6 +8,7 @@ import { RequestsScreen } from "@/components/requests"
 import { SearchScreen } from "@/components/search"
 import { MoviePage, SeriesPage } from "@/components/title-page"
 import { GroupContext, type GroupResponse } from "@/lib/groups"
+import { requestList } from "@/lib/requests"
 import { applySources } from "@/lib/outside-sources"
 
 afterEach(() => vi.unstubAllGlobals())
@@ -58,7 +59,8 @@ function open(
   path: string,
   groups: Partial<GroupResponse["resolved"]["groups"]>,
   replies: Record<string, unknown> = {},
-  options: Partial<GroupResponse["resolved"]> = {}
+  options: Partial<GroupResponse["resolved"]> = {},
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const value: GroupResponse = {
     version: "1",
@@ -97,7 +99,6 @@ function open(
       createRoute({ getParentRoute, path: "/discover", component: DiscoverScreen }),
     ]),
   })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <GroupContext.Provider value={value}>
       <QueryClientProvider client={client}>
@@ -312,3 +313,19 @@ test.each(["requestId=release", "connectionId=albums"])(
     ])
   }
 )
+
+test.each([
+  ["/movie/42", "tmdb:42", "Movie · TMDB 42"],
+  ["/tv/7", "tvdb:7", "TV · TVDB 7"],
+  ["/artist/abc", "artist:abc", "Artist · MusicBrainz abc"],
+])("paused %s has no cached request error or retry", async (path, identity, name) => {
+  const client = new QueryClient()
+  const { queryKey } = requestList(identity)
+  await client.prefetchQuery({ queryKey, queryFn: () => Promise.reject(new Error("Unavailable")), retry: false })
+  expect(client.getQueryState(queryKey)?.status).toBe("error")
+  const reads = open(path, { playback: { state: "ready", connections: { server: true }, options: {} } }, {}, {}, client)
+  await screen.findByRole("heading", { name })
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+  expect(reads).toEqual([])
+})

@@ -9,7 +9,7 @@ import {
   readGroups,
   type WorkspaceScreen,
 } from "@/lib/groups"
-import { QueryClient, skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
+import { QueryClient, QueryObserver, skipToken, useQueryClient } from "@tanstack/react-query"
 import {
   createRootRouteWithContext,
   createRoute,
@@ -21,7 +21,16 @@ import {
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router"
-import { createElement, lazy, Suspense, useCallback, useLayoutEffect, useState, type ReactNode } from "react"
+import {
+  createElement,
+  lazy,
+  Suspense,
+  useCallback,
+  useLayoutEffect,
+  useState,
+  useSyncExternalStore,
+  type ReactNode,
+} from "react"
 import { flushSync } from "react-dom"
 import { useOwnerUpdates, watchOwnerGroups } from "@/lib/owner-updates"
 import { Workspace } from "@/components/workspace"
@@ -119,7 +128,10 @@ function SettingsUnavailable({ startup = false }: { startup?: boolean }) {
 
 function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
   const client = useQueryClient()
-  const { data } = useQuery<GroupResponse>({ queryKey: groupKey, queryFn: skipToken })
+  // Source permissions notify synchronously. A batched group update would let the old
+  // screen recreate queries after installGroups evicts them.
+  const [groups] = useState(() => new QueryObserver<GroupResponse>(client, { queryKey: groupKey, queryFn: skipToken }))
+  const data = useSyncExternalStore(groups.subscribe, () => client.getQueryData<GroupResponse>(groupKey))
   const [failed, setFailed] = useState(false)
   const router = useRouter()
   const sync = useCallback(async () => {

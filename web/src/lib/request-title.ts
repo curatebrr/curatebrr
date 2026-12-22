@@ -13,6 +13,17 @@ export function useTitleSources() {
   return { uses, musicAvailability: features.availability && uses("plex", "requests") }
 }
 
+export function useTitleRequests(identity: string, enabled: boolean) {
+  const features = useFeatures()
+  const list = useQuery({ ...requestList(identity), enabled })
+  return {
+    records: enabled ? (list.data?.filter(record => features.allows("requests", record.connectionId)) ?? []) : [],
+    isLoading: enabled && list.isLoading,
+    error: enabled ? list.error : null,
+    refetch: list.refetch,
+  }
+}
+
 export function useRequestTitle(kind: CatalogTitle["kind"], id: number, connectionId?: string, requestId?: string) {
   const features = useFeatures()
   const { uses } = useTitleSources()
@@ -20,10 +31,10 @@ export function useRequestTitle(kind: CatalogTitle["kind"], id: number, connecti
   const refresh = uses(arrKind, "refreshes")
   const registry = useQuery({ ...connectionOptions, enabled: features[kind] || refresh })
   const identity = `${kind === "movie" ? "tmdb" : "tvdb"}:${id}`
-  const list = useQuery({ ...requestList(identity), enabled: features[kind] && id > 0 })
+  const list = useTitleRequests(identity, features[kind] && id > 0)
   const sources = registry.data?.filter(c => c.kind === arrKind) ?? []
   const arrs = sources.filter(c => features.allows("requests", c.id))
-  const records = list.data?.filter(record => features.allows("requests", record.connectionId)) ?? []
+  const { records } = list
   const selected = records.find(record => record.id === requestId)
   const explicit = arrs.find(c => c.id === connectionId)
   const preferred = selected ?? records[0]
