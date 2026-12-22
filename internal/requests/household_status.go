@@ -4,7 +4,6 @@ package requests
 
 import (
 	"context"
-	"errors"
 	"slices"
 
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -66,9 +65,12 @@ func (s *Service) householdEvidence(ctx context.Context, requester string, catal
 		if err != nil || len(receipts) == 0 {
 			return receipts, err
 		}
+		var files []store.ArrFile
+		for _, receipt := range receipts {
+			files = append(files, receipt.Files...)
+		}
 		for _, server := range catalog.servers {
-			s.loadRequestCatalog(ctx, server)
-			if err := errors.Join(server.snapshotErr, server.filesErr); err != nil {
+			if err := s.loadRequestCatalog(ctx, server, files, store.CatalogIdentity{}); err != nil {
 				return nil, err
 			}
 		}
@@ -76,7 +78,7 @@ func (s *Service) householdEvidence(ctx context.Context, requester string, catal
 		if err != nil {
 			return nil, err
 		}
-		if !catalog.invalidateChangedComparisons(times) {
+		if !catalog.comparisonsChanged(times) {
 			return receipts, nil
 		}
 	}

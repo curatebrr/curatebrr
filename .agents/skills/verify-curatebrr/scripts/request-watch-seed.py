@@ -86,6 +86,8 @@ elif mode == 'plex':
     db.execute("INSERT INTO library_compares VALUES(?,?,?,?,?)", (plex, revision, now, now[:10], json.dumps({source: generation})))
     db.execute("""INSERT INTO library_files(server_id,library_id,path,size,observed_at,identities,series)
                   VALUES(?,'tv',?,?,?,'["tvdb:393189"]',1)""", (plex, episode['path'], episode['size'], now))
+    db.execute("""INSERT INTO library_file_identities(server_id,series,identity,library_id,path)
+                  VALUES(?,1,'tvdb:393189','tv',?)""", (plex, episode['path']))
 elif mode == 'plex-zero':
     receipt = json.loads(db.execute("SELECT record FROM refresh_confirmations WHERE title_id=6").fetchone()[0])
     assert receipt['State'] == 'confirmed' and receipt['ServerID'] == db.execute("SELECT id FROM connections WHERE kind='plex'").fetchone()[0]

@@ -157,6 +157,12 @@ Use disposable local accounts in separate browser profiles. Connect only test in
 
 If an upstream reply is lost, check the test server before trying again. curatebrr waits for evidence instead of repeating an uncertain write. An add already sent may require restoring the original profile, folder or movie availability setting. The server can still change after the final check.
 
+### Upgrade a saved catalog
+
+Before upgrading, stop curatebrr and [back up the private directory](#restore-a-backup). Migration 0055 indexes the movie and series IDs already saved for Plex and Silo. The first start takes longer and needs extra disk space for the index and a temporary database journal. Both costs grow with the number of files and IDs. No server scan is needed.
+
+If startup is interrupted, restart with the new binary. To roll back before accepting new activity, restore the backup with its matching binary. Never open the upgraded database with an older version.
+
 ### Restore a backup
 
 Stop the process before copying the whole private directory, including keys and SQLite files. Keep that backup and its matching binary outside the source tree.

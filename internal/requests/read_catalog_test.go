@@ -3,6 +3,7 @@
 package requests
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -50,5 +51,22 @@ func TestRequestListDoesNotCombineCatalogAndTitleFromDifferentComparisons(t *tes
 	now = now.Add(time.Second)
 	title.Files = []store.ArrFile{{Path: path, Size: 42}}
 	compare(nil)
+	require.Equal(t, "imported", read())
+
+	now = now.Add(time.Second)
+	files := make([]store.LibraryFile, 1, 1001)
+	files[0] = store.LibraryFile{LibraryID: "video", Path: path, Size: 42, Identities: []string{title.ExternalID}}
+	for i := range 1000 {
+		files = append(files, store.LibraryFile{LibraryID: "video", Path: fmt.Sprintf("/movies/other/%d.mkv", i), Size: 42, Identities: []string{fmt.Sprintf("tmdb:%d", i+1)}})
+	}
+	compare(files)
+	require.Equal(t, "confirmed", read())
+	result := catalog.servers[0].catalog
+	require.Equal(t, map[store.CatalogPath]int64{{LibraryID: "video", Path: path}: 42}, result.Sizes)
+	require.Equal(t, []string{"video"}, result.Libraries)
+	now = now.Add(time.Second)
+	title.Files[0].Size = 0
+	files[0].Size = 0
+	compare(files)
 	require.Equal(t, "imported", read())
 }

@@ -26,7 +26,7 @@ type fileMatches struct {
 
 type selectedFile struct {
 	server *requestCatalogServer
-	key    catalogFileKey
+	key    store.CatalogPath
 }
 
 func (catalog *requestCatalog) selectedFiles(file store.ArrFile, observations map[serverFile]*store.RefreshConfirmation) []selectedFile {
@@ -50,7 +50,7 @@ func (catalog *requestCatalog) selectedFiles(file store.ArrFile, observations ma
 			continue
 		}
 		if mapped, ok := connections.RefreshPath(server.connection, file.Path); ok {
-			selected = append(selected, selectedFile{server, catalogFileKey{row.LibraryID, mapped}})
+			selected = append(selected, selectedFile{server, store.CatalogPath{LibraryID: row.LibraryID, Path: mapped}})
 		}
 	}
 	return selected
@@ -105,7 +105,7 @@ func (e videoEvidence) coverage(files []store.ArrFile, catalog *requestCatalog) 
 }
 
 func (entry *requestCatalogServer) hasCurrentCatalog(source store.Connection, now time.Time) bool {
-	snapshot := entry.snapshot
+	snapshot := entry.catalog.LibraryCompare
 	if snapshot == nil {
 		return false
 	}
@@ -114,8 +114,8 @@ func (entry *requestCatalogServer) hasCurrentCatalog(source store.Connection, no
 	return ok && observation.CurrentCatalog(now, entry.connection.Revision, generation, source.ArrGeneration)
 }
 
-func (entry *requestCatalogServer) catalogResult(key catalogFileKey, file store.ArrFile) evidence.Result {
-	size, exists := entry.files[key]
+func (entry *requestCatalogServer) catalogResult(key store.CatalogPath, file store.ArrFile) evidence.Result {
+	size, exists := entry.catalog.Sizes[key]
 	return evidence.Confirm(entry.connection.Kind, file.Size, size, exists)
 }
 
@@ -138,20 +138,20 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 		retry = ". Refresh the title"
 	}
 	current := entry.hasCurrentCatalog(source, catalog.now)
-	if row != nil && (row.LibraryID == "" || row.LibraryID == key.library) {
+	if row != nil && (row.LibraryID == "" || row.LibraryID == key.LibraryID) {
 		observation := row.Observation(server)
-		newer := current && entry.snapshot.CompletedAt.After(observation.At)
+		newer := current && entry.catalog.CompletedAt.After(observation.At)
 		switch row.State {
 		case store.ConfirmationConfirmed:
 			if observation.Catalog || newer {
 				break
 			}
-			if observation.File(store.ArrFile{Path: key.path, Size: file.Size}) == evidence.Match {
+			if observation.File(store.ArrFile{Path: key.Path, Size: file.Size}) == evidence.Match {
 				return ""
 			}
 			return "Current file on " + server.Name + " is unknown"
 		case "unknown", store.ConfirmationMismatch:
-			diff := observation.File(store.ArrFile{Path: key.path, Size: file.Size})
+			diff := observation.File(store.ArrFile{Path: key.Path, Size: file.Size})
 			if server.Kind == "silo" && observation.Catalog && current {
 				break
 			}

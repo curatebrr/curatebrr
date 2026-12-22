@@ -169,3 +169,52 @@ func (s *Store) RequestConfirmations(ctx context.Context, source Connection, tit
 	}
 	return result, rows.Err()
 }
+
+// CatalogIdentity distinguishes movie and series IDs from the same provider.
+type CatalogIdentity struct {
+	ExternalID string
+	Series     bool
+}
+
+// RequestCatalog holds the exact paths and distinct libraries for a request.
+type RequestCatalog struct {
+	*LibraryCompare
+	Sizes     map[CatalogPath]int64
+	Libraries []string
+}
+
+// ReadRequestCatalog reads sizes and optional title presence in the same snapshot.
+func (s *Store) ReadRequestCatalog(ctx context.Context, server Connection, paths []CatalogPath, identity CatalogIdentity) (_ RequestCatalog, err error) {
+	var result RequestCatalog
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return result, err
+	}
+	defer rollbackConnection(tx, &err)
+	result.LibraryCompare, err = libraryCompare(ctx, tx, server.ID)
+	if err != nil || result.LibraryCompare == nil || result.ServerRevision != server.Revision {
+		return result, err
+	}
+	result.Sizes = make(map[CatalogPath]int64)
+	if err := readCatalogSizes(ctx, tx, server.ID, paths, result.Sizes, true); err != nil {
+		return result, err
+	}
+	if identity.ExternalID != "" {
+		rows, err := tx.QueryContext(ctx, `SELECT DISTINCT library_id FROM library_file_identities
+ WHERE server_id=? AND series=? AND identity=? ORDER BY library_id`, server.ID, identity.Series, identity.ExternalID)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			result.Libraries = append(result.Libraries, id)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	return result, tx.Commit()
+}

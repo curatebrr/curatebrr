@@ -140,6 +140,77 @@ func (s *Store) LibraryFiles(ctx context.Context, serverID string) ([]LibraryFil
 	return all, rows.Err()
 }
 
+const insertLibraryIdentity = `INSERT INTO library_file_identities (server_id,series,identity,library_id,path)
+ VALUES (?,?,?,?,?) ON CONFLICT (server_id,series,identity,library_id,path) DO NOTHING`
+
+func indexLibraryFile(ctx context.Context, stmt *sql.Stmt, serverID string, file LibraryFile) error {
+	for _, id := range file.Identities {
+		if _, err := stmt.ExecContext(ctx, serverID, file.Series, id, file.LibraryID, file.Path); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func backfillLibraryIdentities(ctx context.Context, tx *sql.Tx) error {
+	stmt, err := tx.PrepareContext(ctx, insertLibraryIdentity)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	rows, err := tx.QueryContext(ctx, `SELECT server_id,library_id,path,series,identities FROM library_files`)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var serverID string
+		var file LibraryFile
+		var ids []byte
+		if err := rows.Scan(&serverID, &file.LibraryID, &file.Path, &file.Series, &ids); err != nil {
+			return err
+		}
+		if err := json.Unmarshal(ids, &file.Identities); err != nil {
+			return err
+		}
+		if err := indexLibraryFile(ctx, stmt, serverID, file); err != nil {
+			return err
+		}
+	}
+	return rows.Err()
+}
+
+func replaceLibraryFiles(ctx context.Context, tx *sql.Tx, serverID string, files []LibraryFile, at time.Time) error {
+	if _, err := tx.ExecContext(ctx, `DELETE FROM library_files WHERE server_id = ?`, serverID); err != nil {
+		return err
+	}
+	insert, err := tx.PrepareContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`)
+	if err != nil {
+		return err
+	}
+	defer insert.Close()
+	index, err := tx.PrepareContext(ctx, insertLibraryIdentity)
+	if err != nil {
+		return err
+	}
+	defer index.Close()
+	observed := at.UTC().Format(time.RFC3339Nano)
+	for _, file := range files {
+		file.Path = path.Clean(file.Path)
+		ids, err := json.Marshal(file.Identities)
+		if err != nil {
+			return err
+		}
+		if _, err := insert.ExecContext(ctx, serverID, file.LibraryID, file.Path, file.Size, observed, string(ids), file.Series); err != nil {
+			return err
+		}
+		if err := indexLibraryFile(ctx, index, serverID, file); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SaveLibraryCompare commits a complete catalog snapshot, terminal observations,
 // normal-flow targets and summary together. Partial or obsolete reads do nothing.
 func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sources []CompareSource, files []LibraryFile, observations []RefreshConfirmation, first bool, at time.Time, localDate string, summary json.RawMessage, eventID string) (err error) {
@@ -231,17 +302,8 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 		}
 		generations[c.ID] = c.ArrGeneration
 	}
-	if _, err := tx.ExecContext(ctx, `DELETE FROM library_files WHERE server_id = ?`, server.ID); err != nil {
+	if err := replaceLibraryFiles(ctx, tx, server.ID, files, at); err != nil {
 		return err
-	}
-	for _, f := range files {
-		identities, err := json.Marshal(f.Identities)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`, server.ID, f.LibraryID, path.Clean(f.Path), f.Size, at.UTC().Format(time.RFC3339Nano), string(identities), f.Series); err != nil {
-			return err
-		}
 	}
 	// Retain open mismatches until they disappear from a fresh catalog. Replacing
 	// them here would turn the owner's backlog into new automatic refresh work.
@@ -757,28 +819,8 @@ func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, pa
 	}
 	result.Sizes = make(map[CatalogPath]int64)
 	result.Current = make(map[CatalogTitle]map[string]int64)
-	for chunk := range slices.Chunk(paths, 400) {
-		args := make([]any, 0, 2*len(chunk)+1)
-		for _, key := range chunk {
-			args = append(args, key.LibraryID, key.Path)
-		}
-		rows, err := tx.QueryContext(ctx, `WITH wanted(library_id,path) AS (VALUES `+keyPairs(len(chunk))+`)
- SELECT w.library_id,w.path,f.size FROM wanted w
- JOIN library_files f ON f.server_id=? AND f.library_id=w.library_id AND f.path=w.path`, append(args, serverID)...)
-		if err != nil {
-			return result, err
-		}
-		for rows.Next() {
-			var key CatalogPath
-			var size int64
-			if err := rows.Scan(&key.LibraryID, &key.Path, &size); err != nil {
-				return result, errors.Join(err, rows.Close())
-			}
-			result.Sizes[key] = size
-		}
-		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
-			return result, err
-		}
+	if err := readCatalogSizes(ctx, tx, serverID, paths, result.Sizes, false); err != nil {
+		return result, err
 	}
 	// An old folder must have no descendants. Seek the first file under
 	// each prefix using the same index, without reading the subtree.
@@ -842,6 +884,43 @@ func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, pa
 		}
 	}
 	return result, tx.Commit()
+}
+
+func catalogSizeQuery(count int) string {
+	return `WITH wanted(library_id,path) AS (VALUES ` + keyPairs(count) + `)
+ SELECT w.library_id,w.path,f.size,f.observed_at FROM wanted w
+ CROSS JOIN library_files f WHERE f.server_id=? AND f.library_id=w.library_id AND f.path=w.path`
+}
+
+func readCatalogSizes(ctx context.Context, tx *sql.Tx, serverID string, paths []CatalogPath, sizes map[CatalogPath]int64, checkObservedAt bool) error {
+	for chunk := range slices.Chunk(paths, 400) {
+		args := make([]any, 0, 2*len(chunk)+1)
+		for _, key := range chunk {
+			args = append(args, key.LibraryID, key.Path)
+		}
+		rows, err := tx.QueryContext(ctx, catalogSizeQuery(len(chunk)), append(args, serverID)...)
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var key CatalogPath
+			var size int64
+			var observed string
+			if err := rows.Scan(&key.LibraryID, &key.Path, &size, &observed); err != nil {
+				return errors.Join(err, rows.Close())
+			}
+			if checkObservedAt {
+				if _, err := time.Parse(time.RFC3339Nano, observed); err != nil {
+					return errors.Join(err, rows.Close())
+				}
+			}
+			sizes[key] = size
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func keyPairs(count int) string {
