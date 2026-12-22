@@ -33,7 +33,7 @@ Resume ==
     /\ UNCHANGED <<imports,latest,retained,held,snapshot,delivered,current,required,flight,restarted,retry>>
 
 \* queueFolder replaces the timer. retainedServers keeps the earlier
-\* obligation for a destination omitted by this import. After resume a
+\* unpaid obligation for a destination omitted by this import. After resume a
 \* history event can still belong to the gap. An eligible import always
 \* replaces that destination's old target with its own fresh revision.
 Import(eligible, replaced) ==
@@ -42,7 +42,7 @@ Import(eligible, replaced) ==
     /\ replaced => "A" \notin eligible /\ flight["A"] = 0 /\ snapshot["A"] # 0
     /\ imports' = imports + 1
     /\ latest' = eligible
-    /\ retained' = Pending \ eligible
+    /\ retained' = {s \in Pending \ eligible : delivered[s] # current[s]}
     /\ snapshot' = [v \in Servers |-> IF v \in eligible THEN 0 ELSE snapshot[v]]
     /\ current' = [v \in Servers |-> IF v \in eligible \/ replaced THEN imports' ELSE current[v]]
     /\ required' = [v \in Servers |-> IF v \in eligible THEN imports'
@@ -114,6 +114,10 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete)
 
 NoLostRefresh == \A v \in Servers :
     required[v] > delivered[v] => v \in (Pending \cup held)
+\* Check before queueFolder replaces the row and removes its receipts.
+\* An answer accepted after replacement is a separate interleaving.
+RetainOnlyOwed == [][imports' > imports =>
+    \A s \in retained' : delivered[s] < current[s]]_vars
 RetryHeld == RetryDue("A") => "A" \in held
 OnlyOwed == \A v \in Servers : Due(v) => required[v] > delivered[v] \/ RetryDue(v)
 \* Only a reservation whose sole evidence is the catalog can resolve

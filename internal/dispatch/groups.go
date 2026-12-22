@@ -13,12 +13,12 @@ import (
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
-func (s *Service) pendingTargets(ctx context.Context, server store.Connection, group folderActivity) ([]store.RefreshConfirmation, bool, error) {
+func (s *Service) pendingTargets(ctx context.Context, server store.Connection, group folderActivity, owed []store.PendingRefresh) ([]store.RefreshConfirmation, bool, error) {
 	targets, err := s.db.RefreshTargets(ctx, server, group.folder, group.rows)
 	if err != nil {
 		return nil, false, err
 	}
-	receipt, err := s.db.PendingReceipt(ctx, server, group.rows)
+	receipt, err := s.db.PendingReceipt(ctx, server, owed)
 	if err != nil {
 		return nil, false, err
 	}
@@ -32,7 +32,7 @@ func (s *Service) pendingTargets(ctx context.Context, server store.Connection, g
 			return targets, false, nil
 		}
 	}
-	for _, row := range group.rows {
+	for _, row := range owed {
 		if row.CompareOnly || !slices.ContainsFunc(targets, func(target store.RefreshConfirmation) bool {
 			return target.ConnectionID == row.ConnectionID
 		}) {
@@ -138,8 +138,9 @@ func (s *Service) refreshTransport(c store.Connection, option groups.Option) htt
 // unsent portion, even when a use was paused and resumed during a lookup.
 type delivery struct {
 	*Service
-	revision int64
-	blocked  atomic.Bool
+	revision  int64
+	blocked   atomic.Bool
+	attempted atomic.Bool
 }
 
 func (s *Service) delivery(rt store.Runtime) *delivery {
@@ -149,6 +150,7 @@ func (s *Service) delivery(rt store.Runtime) *delivery {
 func (d *delivery) transportFor(c store.Connection, option groups.Option) http.RoundTripper {
 	return store.Guard(d.db, d.transport, func(rt store.Runtime) bool {
 		if rt.Revisions[groups.Refreshes] == d.revision && rt.Allows(groups.Refreshes, c.ID) && (option == "" || rt.Option(groups.Refreshes, option)) {
+			d.attempted.Store(true)
 			return true
 		}
 		d.blocked.Store(true)

@@ -372,7 +372,15 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	if !slices.ContainsFunc(group.rows, func(p store.PendingRefresh) bool { return rt.Owed(id, p) }) {
+	// The whole vector fences completion. Only sources owed to this
+	// destination need receipts, including older work retained across a pause.
+	var owed []store.PendingRefresh
+	for _, row := range group.rows {
+		if rt.Owed(id, row) {
+			owed = append(owed, row)
+		}
+	}
+	if len(owed) == 0 {
 		return serverResult{}
 	}
 	connection = rt.RefreshServer(connection)
@@ -385,7 +393,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: err}
 	}
 	defer unlock()
-	targets, delivered, err := s.pendingTargets(ctx, connection, group)
+	targets, delivered, err := s.pendingTargets(ctx, connection, group, owed)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
 	}
@@ -416,7 +424,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	targets, delivered, err = s.pendingTargets(ctx, connection, group)
+	targets, delivered, err = s.pendingTargets(ctx, connection, group, owed)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
 	}
@@ -477,7 +485,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var confirmationErr error
 	if ctx.Err() == nil && (err == nil || ordinaryGone) {
-		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone, store.RefreshWork{Pending: group.rows, Held: held})
+		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone, store.RefreshWork{Pending: owed, Held: held})
 		if confirmationErr == nil {
 			confirmationErr = s.finishDelivery(ctx, connection, group.folder, sentAt, ordinaryGone)
 		}
@@ -680,8 +688,11 @@ func (s *Service) finishHeld(ctx context.Context, rt store.Runtime, c store.Conn
 		}
 	}
 	var fallbacks map[string]store.RetryDelivery
+	var fallbackAttempted bool
 	if ordinaryGone && rt.Option(groups.Refreshes, groups.Retries) {
-		fallbacks, err = s.delivery(rt).retryFallback(ctx, c, credential, h, now, err)
+		fallback := s.delivery(rt)
+		fallbacks, err = fallback.retryFallback(ctx, c, credential, h, now, err)
+		fallbackAttempted = fallback.attempted.Load()
 	}
 
 	if ctx.Err() != nil {
@@ -710,7 +721,7 @@ func (s *Service) finishHeld(ctx context.Context, rt store.Runtime, c store.Conn
 			completeErr = s.db.CompleteHeldRefresh(ctx, c, h)
 		}
 	}
-	if h.Receipt != nil {
+	if h.Receipt != nil && !fallbackAttempted {
 		// Settling a saved answer is not a fresh health observation.
 		return err, completeErr
 	}

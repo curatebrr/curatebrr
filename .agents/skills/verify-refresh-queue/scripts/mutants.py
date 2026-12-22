@@ -15,7 +15,10 @@ CHECK = HERE / "scripts" / "check.sh"
 MUTANTS = [
     ("overwrite-paused-destination", "Destinations", "NoLostRefresh",
      "a later import discards a paused destination's earlier work",
-     r"retained' = Pending \ eligible", "retained' = {}"),
+     r"retained' = {s \in Pending \ eligible : delivered[s] # current[s]}", "retained' = {}"),
+    ("retain-delivered-on-requeue", "Destinations", "RetainOnlyOwed",
+     "revive a recorded refresh when a paused import replaces pending work",
+     r"retained' = {s \in Pending \ eligible : delivered[s] # current[s]}", r"retained' = Pending \ eligible"),
     ("send-replaced-target", "Destinations", "OnlyOwed",
      "skip the current file check on resume",
      r"snapshot[v] = 0 \/ current[v] = snapshot[v]", "TRUE"),
@@ -101,7 +104,7 @@ def main() -> int:
                              capture_output=True, text=True)
         text = run.stdout + run.stderr
         temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
-        action = prop in ("NoPausedSend", "CatalogOnly") and f"Action property {prop} is violated" in text
+        action = prop in ("NoPausedSend", "CatalogOnly", "RetainOnlyOwed") and f"Action property {prop} is violated" in text
         if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal or action):
             print(f"MUTANT {name}: caught by {prop} ({code_break})")
             shutil.rmtree(work)

@@ -165,7 +165,18 @@ func (r RuntimeHistory) retainedServers(ctx context.Context, tx *sql.Tx, id, fol
 			}
 			previous = row
 		}
-		if r.Owed(key.id, previous) {
+		if !r.Owed(key.id, previous) {
+			continue
+		}
+		// Replacing the pending row also deletes its delivery receipts.
+		// A paused import cannot revive a delivery this server already accepted.
+		var delivered bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pending_delivery_receipts r
+            JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
+            WHERE r.connection_id = ? AND r.folder = ? AND r.server_id = ?)`, id, folder, key.id).Scan(&delivered); err != nil {
+			return "", err
+		}
+		if !delivered {
 			retained = append(retained, key.id)
 		}
 	}

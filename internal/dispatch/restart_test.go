@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -166,4 +167,70 @@ func (f *passFixture) siloServer(t *testing.T) store.Connection {
 	}
 	t.Fatal("missing Silo fixture")
 	return store.Connection{}
+}
+
+func TestPausedAlbumAfterReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		otherSource, afterResume bool
+	}{
+		{name: "same source"},
+		{name: "another source", otherSource: true},
+		{name: "fresh after resume", otherSource: true, afterResume: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPassFixture(t)
+			server := f.siloServer(t)
+			pause := f.pauseFirstServer(t, true)
+			pause(false)
+			folder := f.title().Path
+			source := func(url string) store.Connection {
+				c, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: url, Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
+				require.NoError(t, err)
+				return c
+			}
+			music := source("http://music.invalid")
+			album := func(id string) {
+				f.now = f.now.Add(time.Minute)
+				require.NoError(t, f.db.SaveLidarrWebhook(ctx, music, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{"album":{"mbId":"` + id + `"}}`)}, []string{folder}))
+			}
+			album("one")
+			rows, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.NoError(t, f.db.RecordRefreshSent(ctx, server, nil, f.now, false, store.RefreshWork{Pending: rows}))
+			f.now = f.now.Add(time.Minute)
+			pause(true)
+			if tc.otherSource {
+				music = source("http://other.invalid")
+			}
+			album("two")
+			f.now = f.now.Add(time.Minute)
+			pause(false)
+			if tc.afterResume {
+				album("three")
+			}
+			f.now = f.now.Add(time.Hour)
+			var a, b atomic.Int32
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodPost {
+					return recoveryResponse(http.StatusOK, `[{"foreignAlbumId":"one"},{"foreignAlbumId":"two"},{"foreignAlbumId":"three"}]`), nil
+				}
+				if r.URL.Host == "silo.invalid" {
+					a.Add(1)
+				} else {
+					b.Add(1)
+				}
+				return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+			})
+			resumed := newDispatcher(t, f.db, 0, zerolog.Nop(), transport)
+			require.NoError(t, resumed.Dispatch(ctx, f.now))
+			want := 0
+			if tc.afterResume {
+				want = 1
+			}
+			require.EqualValues(t, want, a.Load())
+			require.EqualValues(t, 1, b.Load())
+		})
+	}
 }
