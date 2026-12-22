@@ -533,9 +533,11 @@ func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, 
 		for _, file := range r.Expected {
 			// An unreported arr size cannot disprove an earlier measurement.
 			// A different positive size identifies a replacement at this path.
-			name, ok := paths[file]
+			key := file
+			key.Path = path.Clean(key.Path)
+			name, ok := paths[key]
 			if !ok {
-				name, ok = paths[ArrFile{Path: file.Path}]
+				name, ok = paths[ArrFile{Path: key.Path}]
 			}
 			if ok {
 				expected = append(expected, file)
@@ -725,7 +727,12 @@ func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, pa
 			}
 			result.Current[key] = make(map[string]int64, len(files))
 			for _, file := range files {
-				result.Current[key][file.Path] = file.Size
+				name := path.Clean(file.Path)
+				if size, exists := result.Current[key][name]; exists && size != file.Size {
+					// Ambiguous aliases cannot supply positive proof.
+					file.Size = 0
+				}
+				result.Current[key][name] = file.Size
 			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {

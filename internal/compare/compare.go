@@ -419,6 +419,7 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 					if source.Inconclusive[title.ID] == nil {
 						source.Inconclusive[title.ID] = make(map[store.ArrFile]string)
 					}
+					wanted.Path = path.Clean(wanted.Path)
 					wanted.Size = max(wanted.Size, 0)
 					source.Inconclusive[title.ID][wanted] = name
 					continue

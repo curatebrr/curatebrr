@@ -15,12 +15,12 @@ import (
 
 func TestHistoricalPlexReceipts(t *testing.T) {
 	for _, tc := range []struct {
-		name             string
-		state            store.ConfirmationState
-		size, seen       int64
-		missing, partial bool
-		display          string
-		mismatches       int
+		name                          string
+		state                         store.ConfirmationState
+		size, seen                    int64
+		missing, partial, zeroSibling bool
+		display                       string
+		mismatches                    int
 	}{
 		{name: "two zeros", state: store.ConfirmationConfirmed, display: "Unknown"},
 		{name: "one zero", state: store.ConfirmationMismatch, size: 12, display: "Unknown"},
@@ -28,6 +28,8 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 		{name: "legacy comparison omitted matching sibling", state: store.ConfirmationMismatch, size: 12, partial: true, display: "Unknown"},
 		{name: "path missing", state: store.ConfirmationMismatch, missing: true, display: "Mismatch", mismatches: 1},
 		{name: "positive difference", state: store.ConfirmationMismatch, size: 12, seen: 14, display: "Mismatch", mismatches: 1},
+		{name: "positive conflict and zero sibling", state: store.ConfirmationMismatch, size: 12, seen: 14, zeroSibling: true, display: "Mismatch", mismatches: 1},
+		{name: "matching file and zero sibling", state: store.ConfirmationMismatch, size: 12, seen: 12, zeroSibling: true, display: "Unknown"},
 		{name: "positive match", state: store.ConfirmationConfirmed, size: 12, seen: 12, display: "Confirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -36,7 +38,7 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 			f.at = f.db.RequestTime()
 			const name = "/Media/Test/file.mkv"
 			title := store.ArrTitle{ID: 1, Key: "/Media/Test", Path: "/Media/Test", Name: "Test", ExternalID: "tmdb:42", Files: []store.ArrFile{{Path: name, Size: tc.size}}}
-			if tc.partial {
+			if tc.partial || tc.zeroSibling {
 				title.Files = append(title.Files, store.ArrFile{Path: "/Media/Test/second.mkv", Size: 20})
 			}
 			event := store.ArrEvent{Type: "downloadFolderImported", Date: f.at, TitleID: 1, TitleKey: title.Key, HistoryID: 1, Payload: []byte(`{"data":{"importedPath":"/Media/Test/file.mkv"}}`)}
@@ -53,6 +55,10 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 			}
 			if !tc.missing {
 				r.Seen = []store.ArrFile{{Path: name, Size: tc.seen}}
+			}
+			if tc.zeroSibling {
+				r.Difference = "size differs"
+				r.Seen = append(r.Seen, store.ArrFile{Path: title.Files[1].Path})
 			}
 			require.NoError(t, f.db.RecordRefreshSent(ctx, f.server, targets, f.at, false))
 			require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{f.server}))
@@ -190,9 +196,18 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 			save(at.Add(2*time.Minute), nil, first, second)
 			check(historical)
 			first.Size = 12
+			fresh := title
+			fresh.Files = []store.ArrFile{{Path: "/Media/Test//one.mkv", Size: 12}, title.Files[1]}
+			source.Titles = []store.ArrTitle{fresh}
 			save(at.Add(3*time.Minute), nil, first, second)
 			if tc.seen == 0 {
 				check("Confirmed")
+				source.Before = source.Titles
+				ambiguous := fresh
+				ambiguous.Files = append(ambiguous.Files, store.ArrFile{Path: first.Path, Size: 14})
+				source.Titles = []store.ArrTitle{ambiguous}
+				save(at.Add(4*time.Minute), nil, first, second)
+				check("Unknown")
 			} else {
 				check("Mismatch")
 			}

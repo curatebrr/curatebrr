@@ -159,6 +159,15 @@ func RecordedState(server store.Connection, r store.RefreshConfirmation) store.C
 			return r.State
 		}
 		if slices.ContainsFunc(r.Seen, nonpositive) || slices.ContainsFunc(r.Expected, nonpositive) {
+			// A legacy reason alone cannot distinguish a zero from a real
+			// difference. An exact positive conflict in the receipt can.
+			observation := r.Observation(server)
+			for _, file := range r.Expected {
+				file.Path = MappedPath(server.Mapping, file.Path)
+				if observation.File(file) == evidence.SizeDiffers {
+					return r.State
+				}
+			}
 			return "unknown"
 		}
 	}
@@ -236,7 +245,7 @@ func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, cur
 	result := evidence.Match
 	for i, key := range paths {
 		file := &expected[i]
-		wanted, ok := current[file.Path]
+		wanted, ok := current[path.Clean(file.Path)]
 		if !ok || file.Size > 0 && file.Size != wanted {
 			return
 		}
