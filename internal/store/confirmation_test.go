@@ -160,3 +160,46 @@ func TestMixedRetryReceiptRequiresCurrentDelivery(t *testing.T) {
 		})
 	}
 }
+
+// A title with no remaining files still owns its deletion. A detached
+// receipt or missing title has no inventory to support that action.
+func TestLastRemovalNeedsCurrentTitle(t *testing.T) {
+	ctx := t.Context()
+	db, plex, row := newPlexPass(t)
+	old := row.Folder + "/one.mkv"
+	row.Expected = nil
+	row.Absent = []string{old}
+	row.State = ConfirmationMismatch
+	row.Removal = true
+	row.FinishedAt = row.FirstSentAt.Add(time.Hour)
+	data, err := json.Marshal(row)
+	require.NoError(t, err)
+	_, err = db.db.ExecContext(ctx, "UPDATE refresh_confirmations SET record=?, state='mismatch' WHERE server_id=?", string(data), plex.ID)
+	require.NoError(t, err)
+	_, err = db.db.ExecContext(ctx, "UPDATE refresh_targets SET revision='new' WHERE connection_id=?", row.ConnectionID)
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name, files                   string
+		removed, detached, superseded bool
+	}{
+		{"empty inventory", "[]", false, false, false},
+		{"adopted path", `[{"Path":"/movies/one/one.mkv","Size":123}]`, false, false, true},
+		{"removed title", "[]", true, false, true},
+		{"detached", "[]", false, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			revision := row.TargetRevision
+			if tc.detached {
+				revision = ""
+			}
+			_, err := db.db.ExecContext(ctx, "UPDATE refresh_confirmations SET target_revision=? WHERE server_id=?", revision, plex.ID)
+			require.NoError(t, err)
+			_, err = db.db.ExecContext(ctx, "UPDATE arr_titles SET files=?, removed=? WHERE connection_id=? AND arr_id=?", tc.files, tc.removed, row.ConnectionID, row.TitleID)
+			require.NoError(t, err)
+			snapshot, err := db.RefreshConfirmationSnapshot(ctx)
+			require.NoError(t, err)
+			require.Len(t, snapshot, 1)
+			require.Equal(t, tc.superseded, snapshot[0].Superseded)
+		})
+	}
+}

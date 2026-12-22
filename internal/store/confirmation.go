@@ -519,7 +519,7 @@ const mismatchFiles = `CASE WHEN r.state = 'mismatch' AND r.target_revision <> '
  THEN (SELECT a.files FROM arr_titles a WHERE a.connection_id = r.connection_id AND a.arr_id = r.title_id AND a.removed = FALSE) END`
 
 func unchangedMismatch(r RefreshConfirmation, files sql.NullString) bool {
-	if !files.Valid {
+	if !files.Valid || files.String == "" {
 		return false
 	}
 	var current []ArrFile
@@ -530,7 +530,10 @@ func unchangedMismatch(r RefreshConfirmation, files sql.NullString) bool {
 }
 
 func (r RefreshConfirmation) matchesInventory(current []ArrFile) bool {
-	if len(r.Expected) == 0 {
+	// A deleted last file leaves only an absence requirement. It still
+	// belongs to the arr title until the path is in use again. A file
+	// known only to the server has no such arr inventory.
+	if len(r.Expected) == 0 && (len(r.Absent) == 0 || r.ConnectionID == r.ServerID) {
 		return false
 	}
 	sizes := currentFileSizes(current)
@@ -553,13 +556,14 @@ func (r RefreshConfirmation) matchesInventory(current []ArrFile) bool {
 
 // Share the same revision and file check between the owner view and the
 // comparison that decides whether an existing miss covers fresh evidence.
-const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '[]') FROM refresh_targets t
+const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '') FROM refresh_targets t
 	  WHERE r.origin = '' AND t.connection_id = r.connection_id AND t.folder = r.folder
 	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)`
 
 // RefreshConfirmationSnapshot keeps historical receipts for the event log.
 // NULL means the target hasn't changed. A superseding target returns the
-// current file inventory for a mismatch, or an empty list for other states.
+// current inventory for a mismatch. An empty string means no eligible title
+// and is distinct from an arr reporting an empty list of files.
 func (s *Store) RefreshConfirmationSnapshot(ctx context.Context) ([]RefreshConfirmation, error) {
 	return s.refreshConfirmations(ctx, `SELECT r.record, '', r.state,
 	 `+supersedingFiles+`

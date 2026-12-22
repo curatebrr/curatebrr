@@ -923,6 +923,20 @@ func TestMismatchAfterRejectedImport(t *testing.T) {
 			require.Len(t, snapshot, 1)
 			require.Equal(t, !unchanged, snapshot[0].Superseded)
 			if unchanged {
+				// A different server's miss can queue this folder without
+				// authorizing another automatic send for the Plex backlog.
+				silo, err = f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: plex.Mapping, Libraries: plex.Libraries, SelectedLibraries: plex.SelectedLibraries}, "fixture")
+				require.NoError(t, err)
+				peer := miss
+				peer.ServerID, peer.ServerRevision = silo.ID, silo.Revision
+				compare(silo, false, peer)
+				pending, err := f.db.PendingRefreshFolder(ctx, title.Path)
+				require.NoError(t, err)
+				require.NotEmpty(t, pending)
+				targets, err := f.db.RefreshTargets(ctx, plex, title.Path, pending)
+				require.NoError(t, err)
+				require.Empty(t, targets)
+				require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{silo}))
 				compare(plex, false, miss)
 				f.dispatch(t)
 				require.Equal(t, 2, f.refreshCount())
@@ -982,17 +996,26 @@ func TestMismatchAfterRejectedImport(t *testing.T) {
 
 func TestRestrictedMismatchAfterSiblingComparison(t *testing.T) {
 	for _, kind := range []string{"jellyfin", "emby"} {
-		for _, event := range []string{"import", "rename"} {
+		for _, event := range []string{"import", "rename", "delete last"} {
 			t.Run(kind+"/"+event, func(t *testing.T) {
 				ctx := t.Context()
 				f := newFileFixture(t, kind)
 				title := f.title()
 				f.files = []store.ArrFile{{Path: "/media/Movies/Other/other.mkv", Size: 123}}
 				want := []string{"Modified " + fileRoot + "/movie.mkv"}
-				if event == "rename" {
+				switch event {
+				case "delete last":
+					f.files = []store.ArrFile{{Path: fileRoot + "/movie.mkv", Size: 123}}
+					old := title.Files[0].Path
+					title.Files = []store.ArrFile{}
+					f.save(t, 1, "movieFileDeleted", title, map[string]any{"sourceTitle": old, "data": map[string]string{"reason": "Manual"}})
+					if kind == "emby" {
+						want = []string{"/Items/00000000000000000000000000000002/Refresh"}
+					}
+				case "rename":
 					f.save(t, 1, "movieFileRenamed", title, map[string]any{"data": map[string]string{"sourcePath": title.Path + "/before.mkv", "path": title.Files[0].Path}})
 					want = append(want, "Modified "+fileRoot+"/before.mkv")
-				} else {
+				default:
 					f.imported(t, 1, title, 0)
 				}
 				f.dispatch(t)
@@ -1009,7 +1032,7 @@ func TestRestrictedMismatchAfterSiblingComparison(t *testing.T) {
 				require.NoError(t, err)
 				title.Files = append(title.Files, store.ArrFile{Path: title.Path + "/extra.mkv", Size: 5})
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-				miss := store.RefreshConfirmation{ServerID: silo.ID, ServerRevision: silo.Revision, ConnectionID: f.source.ID, TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files[1:], State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing}
+				miss := store.RefreshConfirmation{ServerID: silo.ID, ServerRevision: silo.Revision, ConnectionID: f.source.ID, TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files[len(title.Files)-1:], State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing}
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, silo, []store.CompareSource{source}, nil, []store.RefreshConfirmation{miss}, false, f.now, "", nil, ""))
 				snapshot, err := f.db.RefreshConfirmationSnapshot(ctx)
 				require.NoError(t, err)
@@ -1024,7 +1047,9 @@ func TestRestrictedMismatchAfterSiblingComparison(t *testing.T) {
 				beforeRetry := len(f.writes)
 				require.NoError(t, f.service.RefreshNow(ctx, f.server.ID, store.UIRefreshTitleID(prior)))
 				require.ElementsMatch(t, want, f.writes[beforeRetry:])
-				// Only the changed paths were written. The pass still needs both files.
+				// Only the changed paths were written. The pass still needs
+				// every expected file and must verify the removal.
+				require.Equal(t, prior.Absent, f.records(t)[0].Absent)
 				require.ElementsMatch(t, title.Files, f.records(t)[0].Expected)
 				f.files = []store.ArrFile{{Path: fileRoot + "/movie.mkv", Size: 123}}
 				f.now = f.now.Add(time.Hour)
@@ -1037,7 +1062,7 @@ func TestRestrictedMismatchAfterSiblingComparison(t *testing.T) {
 
 func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 	for _, kind := range []string{"plex", "silo"} {
-		for _, mode := range []string{"first", "report only", "resolved"} {
+		for _, mode := range []string{"first", "report only", "resolved", "edit before", "edit between", "edit then resolve"} {
 			t.Run(kind+"/"+mode, func(t *testing.T) {
 				ctx := t.Context()
 				f := newAcceptanceFixture(t, kind, time.Hour)
@@ -1073,7 +1098,19 @@ func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 					settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = enabled
 					require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
 				}
-				if mode == "report only" {
+				edit := func() {
+					t.Helper()
+					previous := server.Revision
+					server.Libraries = append(server.Libraries, store.Library{ID: "tv", Name: "TV", Paths: []string{"/media/TV"}})
+					server.SelectedLibraries = append(server.SelectedLibraries, "tv")
+					server, err = f.db.UpdateConnection(ctx, server, nil)
+					require.NoError(t, err)
+					require.NotEqual(t, previous, server.Revision)
+				}
+				if mode == "edit before" {
+					edit()
+				}
+				if mode != "first" {
 					reportOnly(true)
 				}
 				compare := func(diffs ...store.RefreshConfirmation) {
@@ -1082,19 +1119,36 @@ func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 					before, err := f.db.ArrTitles(ctx, f.source.ID)
 					require.NoError(t, err)
 					source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, diffs, mode != "report only", f.now, "", nil, ""))
+					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, diffs, mode == "first", f.now, "", nil, ""))
 				}
-				compare(store.RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: f.source.ID, SourceKind: f.source.Kind,
-					LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: []store.ArrFile{extra},
-					State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now})
-				require.Equal(t, store.ConfirmationMismatch, f.records(t)[0].State)
-				if mode == "resolved" {
+				missing := func() {
+					t.Helper()
+					compare(store.RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: f.source.ID, SourceKind: f.source.Kind,
+						LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: []store.ArrFile{extra},
+						State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now})
+					snapshot, err := f.db.RefreshConfirmationSnapshot(ctx)
+					require.NoError(t, err)
+					require.Len(t, snapshot, 1)
+					require.Equal(t, server.Revision, snapshot[0].ServerRevision)
+					require.Equal(t, store.ConfirmationMismatch, snapshot[0].State)
+				}
+				missing()
+				if mode == "edit between" || mode == "edit then resolve" {
+					edit()
+				}
+				if mode == "edit between" {
+					missing()
+				}
+				if mode == "resolved" || mode == "edit then resolve" {
 					compare()
 					snapshot, err := f.db.RefreshConfirmationSnapshot(ctx)
 					require.NoError(t, err)
 					require.Empty(t, snapshot)
+					if mode == "resolved" {
+						missing()
+					}
 				}
-				if mode == "report only" {
+				if mode != "first" {
 					reportOnly(false)
 				}
 				f.dispatch(t)
@@ -1108,6 +1162,10 @@ func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 				require.Equal(t, store.ConfirmationConfirmed, row.State)
 				require.Equal(t, first.FinishedAt, row.ConfirmedAt(title.Files[0]))
 				require.Equal(t, f.now, row.ConfirmedAt(extra))
+				digest, err := f.db.ConfirmedActivity(ctx, f.source)
+				require.NoError(t, err)
+				require.Len(t, digest, 1)
+				require.Equal(t, first.FinishedAt, digest[0].Observation.ConfirmedAt(title.Files[0]))
 			})
 		}
 	}

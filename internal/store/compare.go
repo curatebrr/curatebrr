@@ -467,6 +467,13 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	}
 	previous := map[compareKey]RefreshConfirmation{}
 	var obsolete, retired []compareKey
+	retireComparison := func(key compareKey, r RefreshConfirmation) {
+		if len(r.FileConfirmedAt) != 0 {
+			retired = append(retired, key)
+		} else {
+			obsolete = append(obsolete, key)
+		}
+	}
 	var narrowed []RefreshConfirmation
 	for rows.Next() {
 		var data, revision string
@@ -486,26 +493,24 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 		r.State, r.TargetRevision = state, revision
 		r.Superseded = files.Valid && !unchangedMismatch(r, files)
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
-		if revision == "" {
-			// A detached receipt supplies dates only, never current proof.
-			if r.ServerRevision == server.Revision {
+		if revision == "" || r.ServerRevision != server.Revision {
+			if revision != "" && r.Origin == "compare" {
+				retireComparison(key, r)
+			}
+			// An edited server cannot supply current proof. A state-only
+			// replacement still needs the dates of unchanged files, just
+			// like a delivery accepted after the edit.
+			if first && current[key] {
+				r.TargetRevision = ""
 				previous[key] = r
 			}
 			continue
 		}
 		if r.Origin == "compare" {
-			if r.ServerRevision != server.Revision {
-				obsolete = append(obsolete, key)
-				continue
-			}
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
 				expected, seen := unresolvedFiles(sources, r)
 				if len(expected) == 0 {
-					if len(r.FileConfirmedAt) != 0 {
-						retired = append(retired, key)
-					} else {
-						obsolete = append(obsolete, key)
-					}
+					retireComparison(key, r)
 				} else if len(expected) < len(r.Expected) || len(seen) > len(r.Seen) {
 					r.Expected, r.Seen = expected, seen
 					r.Difference = "size differs"
@@ -514,9 +519,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 				continue
 			}
 		}
-		if r.ServerRevision == server.Revision {
-			previous[key] = r
-		}
+		previous[key] = r
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
