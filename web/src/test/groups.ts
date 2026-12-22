@@ -63,3 +63,17 @@ export function ownerGroups(extra: Record<string, string> = {}): GroupResponse {
     },
   }
 }
+
+export function radarr(configured: boolean) {
+  const data = ownerGroups()
+  data.kinds = { radarr: "radarr" }
+  const { groups } = data.resolved
+  groups.playback.state = groups.refreshes.state = "off"
+  groups.requests.connections = { radarr: true }
+  data.resolved.recentlyAdded = {}
+  data.resolved.sources.tmdbImages = configured ? "ready" : "off"
+  data.resolved.albumDiscovery = false
+  data.resolved.videoDiscovery = configured
+  groups.requests.options.discover = data.resolved.sources.tmdbApi = configured ? "ready" : "needsSetup"
+  return data
+}

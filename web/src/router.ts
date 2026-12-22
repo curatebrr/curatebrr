@@ -42,7 +42,6 @@ const rootRoute = createRootRouteWithContext<{
 }>()({
   component: AppLayout,
   beforeLoad: async ({ context, location }) => {
-    const started = groupSequence()
     const read = context.readStatus()
     const status = await read.status
     if (status.authenticated && status.requester) {
@@ -59,7 +58,7 @@ const rootRoute = createRootRouteWithContext<{
       throw redirect({ href: signInReturnTo(new URLSearchParams(location.searchStr).get("returnTo")), replace: true })
     }
     const current = context.queryClient.getQueryData<GroupResponse>(groupKey)
-    const groups = started !== groupSequence() && current ? current : status.groups
+    const groups = status.groups && status.groupSequence !== groupSequence() && current ? current : status.groups
     if (status.authenticated && !status.groups) throw missingGroups
     if (groups && groups !== current) installGroups(context.queryClient, groups)
     const access = features(groups)

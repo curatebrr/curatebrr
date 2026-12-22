@@ -1,24 +1,10 @@
 import { QueryClient } from "@tanstack/react-query"
 import { afterEach, expect, test, vi } from "vitest"
-import { ownerGroups } from "@/test/groups"
+import { radarr } from "@/test/groups"
 import { features, groupKey, type GroupResponse, installGroups, readGroups } from "./groups"
 import { fetchWithSources, outsideSources } from "./outside-sources"
 
 afterEach(() => vi.unstubAllGlobals())
-
-function radarr(configured: boolean) {
-  const data = ownerGroups()
-  data.kinds = { radarr: "radarr" }
-  const { groups } = data.resolved
-  groups.playback.state = groups.refreshes.state = "off"
-  groups.requests.connections = { radarr: true }
-  data.resolved.recentlyAdded = {}
-  data.resolved.sources.tmdbImages = configured ? "ready" : "off"
-  data.resolved.albumDiscovery = false
-  data.resolved.videoDiscovery = configured
-  groups.requests.options.discover = data.resolved.sources.tmdbApi = configured ? "ready" : "needsSetup"
-  return data
-}
 
 function response(configured: boolean) {
   return Response.json(radarr(configured), {

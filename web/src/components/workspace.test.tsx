@@ -1,5 +1,5 @@
-import { applySources } from "@/lib/outside-sources"
-import { ownerGroups } from "@/test/groups"
+import { applySources, outsideSources } from "@/lib/outside-sources"
+import { ownerGroups, radarr } from "@/test/groups"
 import { GroupContext } from "@/lib/groups"
 import { watchSessionChanges } from "@/lib/auth"
 import { serverOptions } from "@/lib/ui-api"
@@ -53,7 +53,7 @@ const workspaceGroups = ownerGroups({
   empty: "silo",
 })
 const browserSources = ["selected", ...[...Object.keys(workspaceGroups.resolved.sources), "library"].sort()].join(",")
-function serve(extra: (path: string, init?: RequestInit) => unknown = () => undefined) {
+function serve(extra: (path: string, init?: RequestInit) => unknown = () => undefined, start = "/activity") {
   applySources(browserSources)
   const requests: { path: string; method: string; body: unknown }[] = []
   vi.stubGlobal(
@@ -61,9 +61,9 @@ function serve(extra: (path: string, init?: RequestInit) => unknown = () => unde
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
       requests.push({ path, method: init?.method || "GET", body: init?.body ? JSON.parse(String(init.body)) : null })
-      if (path === "/api/groups")
+      const result = (await extra(path, init)) ?? (path === "/api/requests/approvals" ? [] : undefined)
+      if (path === "/api/groups" && result === undefined)
         return Response.json(workspaceGroups, { headers: { "Curatebrr-Sources": browserSources } })
-      const result = extra(path, init) ?? (path === "/api/requests/approvals" ? [] : undefined)
       if (result instanceof Response) return result
       const data =
         result !== undefined
@@ -90,7 +90,7 @@ function serve(extra: (path: string, init?: RequestInit) => unknown = () => unde
     })
   )
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  const router = createAppRouter(createMemoryHistory({ initialEntries: ["/activity"] }), queryClient)
+  const router = createAppRouter(createMemoryHistory({ initialEntries: [start] }), queryClient)
   render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
@@ -3040,4 +3040,38 @@ test("an owner response without groups starts no workspace reads", async () => {
   available = true
   fireEvent(window, new Event("online"))
   await screen.findByRole("heading", { name: "Activity" })
+})
+
+test("Search cannot reuse a pending status to reopen Discover after TMDB is removed", async () => {
+  let release!: () => void
+  const pending = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let statusReads = 0
+  const { requests, router } = serve(async path => {
+    if (path === "/auth/status") {
+      if (++statusReads === 2) await pending
+      return Response.json(
+        { authenticated: true, setupRequired: false, groups: radarr(true) },
+        {
+          headers: { "Curatebrr-Sources": "selected,tmdbApi,tmdbImages" },
+        }
+      )
+    }
+    if (path === "/api/groups") return Response.json(radarr(false), { headers: { "Curatebrr-Sources": "selected" } })
+    if (path === "/api/discover") return { status: "available", rows: [] }
+    if (path === "/api/connections") return []
+  }, "/discover")
+  const discoverReads = () => requests.filter(request => request.path === "/api/discover")
+  await waitFor(() => expect(discoverReads()).toHaveLength(1))
+  const reload = router.invalidate()
+  await waitFor(() => expect(statusReads).toBe(2))
+  fireEvent(window, new Event("visibilitychange"))
+  await waitFor(() => expect(router.state.location.pathname).toBe("/search"))
+  release()
+  await reload
+  await screen.findByRole("heading", { name: "Search", level: 1 })
+  expect(discoverReads()).toHaveLength(1)
+  expect(screen.queryByRole("link", { name: "Discover" })).toBeNull()
+  expect(outsideSources().image("https://image.tmdb.org/t/p/w500/old.jpg")).toBeUndefined()
 })
