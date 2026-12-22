@@ -29,6 +29,8 @@ type Store interface {
 	health.Store
 	RecordPlexGUIDs(context.Context, string, []store.PlexGUID, time.Time) error
 	LidarrActivities(context.Context, string) ([]store.LidarrActivity, error)
+	LidarrDelivery(context.Context, store.Connection, string) (map[string]string, error)
+	RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool, ...store.PendingRefresh) error
 	PendingRefreshes(context.Context) ([]store.PendingRefresh, error)
 	PendingRefreshFolder(context.Context, string) ([]store.PendingRefresh, error)
 	CompleteRefresh(context.Context, []store.PendingRefresh, []store.Connection) error
@@ -383,7 +385,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: err}
 	}
 	defer unlock()
-	targets, err := s.db.RefreshTargets(ctx, connection, group.folder, group.rows)
+	targets, delivered, err := s.pendingTargets(ctx, connection, group)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
 	}
@@ -394,7 +396,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	for _, row := range group.rows {
 		compareOnly = compareOnly && row.CompareOnly
 	}
-	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
+	if delivered || (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
 	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt.Runtime, group.rows) {
@@ -414,14 +416,14 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	targets, err = s.db.RefreshTargets(ctx, connection, group.folder, group.rows)
+	targets, delivered, err = s.pendingTargets(ctx, connection, group)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
 	}
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
+	if delivered || (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
 	rt, err = s.db.RuntimeHistory(ctx)
@@ -477,10 +479,10 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if ctx.Err() == nil && (err == nil || ordinaryGone) {
 		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone)
 		if confirmationErr == nil {
-			confirmationErr = s.recordUISent(ctx, connection, group.folder, sentAt, ordinaryGone)
+			confirmationErr = s.recordAlbumsSent(ctx, connection, group.folder, sentAt)
 		}
 		if confirmationErr == nil {
-			confirmationErr = s.recordAlbumsSent(ctx, connection, group.folder, sentAt)
+			confirmationErr = s.db.RecordUIRefreshSent(ctx, connection, group.folder, sentAt, ordinaryGone, group.rows...)
 		}
 	}
 	// This physical refresh also covers an older held retry in the folder.
@@ -648,7 +650,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
 		completeErr = s.recordDelivery(ctx, rt.Runtime, c, targets, sentAt, ordinaryGone)
 		if completeErr == nil {
-			completeErr = s.recordUISent(ctx, c, h.Folder, sentAt, ordinaryGone)
+			completeErr = s.db.RecordUIRefreshSent(ctx, c, h.Folder, sentAt, ordinaryGone)
 		}
 		if completeErr == nil {
 			completeErr = s.recordAlbumsSent(ctx, c, h.Folder, sentAt)

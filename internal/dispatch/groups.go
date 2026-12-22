@@ -5,12 +5,46 @@ package dispatch
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync/atomic"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
+
+func (s *Service) pendingTargets(ctx context.Context, server store.Connection, group folderActivity) ([]store.RefreshConfirmation, bool, error) {
+	targets, err := s.db.RefreshTargets(ctx, server, group.folder, group.rows)
+	if err != nil {
+		return nil, false, err
+	}
+	for _, target := range targets {
+		if !target.Delivered || target.Redelivery {
+			return targets, false, nil
+		}
+	}
+	var music map[string]string
+	for _, row := range group.rows {
+		if row.CompareOnly {
+			return targets, false, nil
+		}
+		if slices.ContainsFunc(targets, func(target store.RefreshConfirmation) bool {
+			return target.ConnectionID == row.ConnectionID
+		}) {
+			continue
+		}
+		if music == nil {
+			music, err = s.db.LidarrDelivery(ctx, server, group.folder)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if music[row.ConnectionID] != row.Revision {
+			return targets, false, nil
+		}
+	}
+	return targets, true, nil
+}
 
 func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 	for _, row := range rows {

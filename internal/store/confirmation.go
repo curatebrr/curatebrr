@@ -58,6 +58,7 @@ type RefreshConfirmation struct {
 	Superseded         bool                 `json:"-"`
 	AutomaticRetryAt   time.Time            `json:"-"`
 	Redelivery         bool                 `json:"-"`
+	Delivered          bool                 `json:"-"`
 	CoveredBeforePause bool                 `json:"-"`
 	PausedFiles        []ArrFile            `json:"-"`
 	Recheck            bool                 `json:"-"`
@@ -204,26 +205,24 @@ func queueConfirmationTarget(ctx context.Context, tx *sql.Tx, source Connection,
 	return err
 }
 
-// Both arr and server-owned targets can share one held delivery.
-// Look up only receipts for the same server and target revisions.
-const heldReceiptColumns = `CASE WHEN f.state IN ('retry','pending') THEN f.record END, f.state IS NOT NULL`
-const heldReceiptJoin = `
-     LEFT JOIN refresh_held h ON h.server_id=? AND h.folder=t.folder
-     LEFT JOIN refresh_confirmations f ON f.server_id=h.server_id AND f.server_revision=?
+const receiptColumns = `f.record, CASE WHEN h.server_id IS NOT NULL THEN f.state END`
+const receiptJoin = `
+     LEFT JOIN refresh_confirmations f ON f.server_id=? AND f.server_revision=?
        AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
-       AND f.target_revision=t.revision`
+       AND f.target_revision=t.revision
+     LEFT JOIN refresh_held h ON h.server_id=f.server_id AND h.folder=t.folder`
 
 // Start with the configured arrs. CROSS JOIN keeps SQLite on the
 // (connection_id, folder) target index even without table statistics.
 const arrRefreshTargetsQuery = `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
-     a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE), ` + heldReceiptColumns + `
+     a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE), ` + receiptColumns + `
      FROM connections c CROSS JOIN refresh_targets t CROSS JOIN arr_titles a
-     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id` + heldReceiptJoin + `
+     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id` + receiptJoin + `
      WHERE c.kind IN ('radarr', 'sonarr') AND t.connection_id=c.id AND t.folder=?
        AND a.connection_id=t.connection_id AND a.arr_id=t.title_id`
 
-const serverRefreshTargetsQuery = `SELECT t.compare_record, t.revision, ` + heldReceiptColumns + `
-     FROM refresh_targets t` + heldReceiptJoin + `
+const serverRefreshTargetsQuery = `SELECT t.compare_record, t.revision, ` + receiptColumns + `
+     FROM refresh_targets t` + receiptJoin + `
      WHERE t.connection_id = ? AND t.folder = ? AND t.compare_record <> ''`
 
 // RefreshTargets captures the desired revision before dispatch starts HTTP.
@@ -260,18 +259,19 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	var delivered []bool
 	filterDelivered := len(observed) == 0 || compareOnly
 	hasCatalogRetry := false
-	addTarget := func(r RefreshConfirmation, held sql.NullString, recorded bool) error {
-		if held.Valid {
-			// A receipt covers the original send, not a confirmation retry or
-			// an owner's new attempt. Only manual pending rows retain FinishedAt.
-			var previous RefreshConfirmation
-			if err := json.Unmarshal([]byte(held.String), &previous); err != nil {
+	addTarget := func(r RefreshConfirmation, receipt, heldState sql.NullString) error {
+		var previous RefreshConfirmation
+		if receipt.Valid {
+			if err := json.Unmarshal([]byte(receipt.String), &previous); err != nil {
 				return err
 			}
+			r.Delivered = previous.Origin == "" && !previous.FirstSentAt.IsZero()
+		}
+		if heldState.String == string(ConfirmationRetry) || heldState.String == string(ConfirmationPending) {
 			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
 			if previous.State == ConfirmationPending && !previous.FinishedAt.IsZero() {
 				// Bind an owner's attempt to the receipt seen before HTTP.
-				r.passRecord = held.String
+				r.passRecord = receipt.String
 			}
 			if previous.State == ConfirmationRetry {
 				r.AutomaticRetryAt = previous.RetryAt
@@ -282,7 +282,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 			}
 		}
 		if filterDelivered {
-			delivered = append(delivered, recorded && !r.Redelivery)
+			delivered = append(delivered, heldState.Valid && !r.Redelivery)
 		}
 		records = append(records, r)
 		return nil
@@ -293,10 +293,9 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	}
 	for rows.Next() {
 		r := RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, Folder: folder, State: ConfirmationPending}
-		var paused, held sql.NullString
-		var recorded bool
+		var paused, receipt, heldState sql.NullString
 		var absent, files string
-		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause, &held, &recorded); err != nil {
+		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause, &receipt, &heldState); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		if paused.Valid {
@@ -320,7 +319,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 			r.Absent = slices.DeleteFunc(r.Absent, func(old string) bool { return old == file.Path })
 		}
 
-		if err := addTarget(r, held, recorded); err != nil {
+		if err := addTarget(r, receipt, heldState); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 	}
@@ -335,9 +334,8 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	}
 	for rows.Next() {
 		var data, revision string
-		var held sql.NullString
-		var recorded bool
-		if err := rows.Scan(&data, &revision, &held, &recorded); err != nil {
+		var receipt, heldState sql.NullString
+		if err := rows.Scan(&data, &revision, &receipt, &heldState); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
@@ -352,7 +350,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		// observation while its hourly passes and retry finish.
 		r.Origin = ""
 		r.FirstSentAt, r.RetryAt, r.FinishedAt, r.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}, time.Time{}
-		if err := addTarget(r, held, recorded); err != nil {
+		if err := addTarget(r, receipt, heldState); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 	}
