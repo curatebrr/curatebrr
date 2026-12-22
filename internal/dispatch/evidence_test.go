@@ -551,6 +551,7 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 		incoming       string
 		wantHosts      []string
 	}{
+		{"disabled retry and Silo comparison", store.ConfirmationRetry, false, true, "disabled", []string{"silo.invalid"}},
 		{"import delivers automatic retry", store.ConfirmationRetry, false, true, "import", []string{"media.invalid"}},
 		{"comparison delivers automatic retry", store.ConfirmationRetry, false, true, "compare", []string{"media.invalid"}},
 		{"automatic retry still owed", store.ConfirmationRetry, true, true, "", []string{"media.invalid"}},
@@ -650,7 +651,24 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, sources, files, differences, false, f.now, "", nil, ""))
 			}
 			replaced := tc.sibling == store.ConfirmationPending || tc.sibling == store.ConfirmationMismatch
-			if tc.incoming != "" {
+			setRetries := func(enabled bool) {
+				t.Helper()
+				snap, err := f.db.GroupSettings(ctx)
+				require.NoError(t, err)
+				snap.Settings.Groups[groups.Refreshes].Options[groups.Retries] = enabled
+				require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+			}
+			addSilo := func() store.Connection {
+				t.Helper()
+				silo, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: plex.Mapping, Libraries: plex.Libraries, SelectedLibraries: plex.SelectedLibraries}, "fixture")
+				require.NoError(t, err)
+				return silo
+			}
+			switch tc.incoming {
+			case "disabled":
+				compare(addSilo(), false, true)
+				setRetries(false)
+			case "import", "compare":
 				f.source, err = f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://third.invalid", Uses: &groups.Uses{Refreshes: true}}, "fixture")
 				require.NoError(t, err)
 				third := f.title()
@@ -669,15 +687,14 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 					}
 					require.NoError(t, f.db.SaveLibraryCompare(ctx, plex, []store.CompareSource{source}, nil, []store.RefreshConfirmation{missing}, false, f.now, "", nil, ""))
 				}
-			} else {
+			default:
 				compare(plex, false, true)
 				quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
 				require.NoError(t, quiet.RefreshNow(ctx, plex.ID, store.UIRefreshTitleID(old)))
 				if tc.sibling == store.ConfirmationRetry {
 					compare(plex, tc.resolved, true)
 				} else {
-					silo, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: plex.Mapping, Libraries: plex.Libraries, SelectedLibraries: plex.SelectedLibraries}, "fixture")
-					require.NoError(t, err)
+					silo := addSilo()
 					if replaced {
 						other.Files = []store.ArrFile{{Path: other.Files[0].Path, Size: 210}}
 						compare(silo, true, true)
@@ -698,6 +715,12 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 			require.ElementsMatch(t, tc.wantHosts, f.refreshHosts[from:])
 			after := read()
 			switch {
+			case tc.incoming == "disabled":
+				require.Equal(t, prior, after)
+				setRetries(true)
+				f.dispatch(t)
+				require.ElementsMatch(t, []string{"silo.invalid", "media.invalid"}, f.refreshHosts[from:])
+				require.True(t, read().RetryAt.After(prior.RetryAt))
 			case tc.owed:
 				require.True(t, after.RetryAt.After(prior.RetryAt))
 				// Once the mixed send has been accepted, another owner hold

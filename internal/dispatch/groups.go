@@ -5,7 +5,6 @@ package dispatch
 import (
 	"context"
 	"net/http"
-	"slices"
 	"sync/atomic"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
@@ -23,10 +22,10 @@ func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 }
 
 func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, held *store.HeldRefresh, mapped string) ([]store.RefreshConfirmation, error) {
-	// A retry remains in state retry until its next pass. When an owner
-	// reservation shares that folder, only an undelivered retry can keep
-	// the send alive if the owner's difference resolves.
-	if held != nil && server.Kind == "plex" && slices.ContainsFunc(targets, func(r store.RefreshConfirmation) bool { return !r.AutomaticRetryAt.IsZero() }) {
+	// A comparison can omit an automatic retry from its targets while
+	// delivering the same folder. Check the mapped receipt on shared
+	// Plex holds so an accepted retry keeps its original pass time.
+	if held != nil && server.Kind == "plex" {
 		receipt, err := s.db.RetryReceipt(ctx, server, mapped)
 		if err != nil {
 			return nil, err

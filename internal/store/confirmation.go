@@ -360,9 +360,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		for _, r := range records {
 			// An owner reservation needs its own evidence check before
 			// delivery. Its earlier pass cannot cover the new attempt.
-			// A shared Plex delivery needs the automatic reservation too,
-			// so dispatch can check and credit its mapped receipt.
-			if hasCatalogRetry && r.Redelivery || server.Kind == "plex" && !r.AutomaticRetryAt.IsZero() {
+			if hasCatalogRetry && r.Redelivery {
 				filtered = append(filtered, r)
 				continue
 			}
