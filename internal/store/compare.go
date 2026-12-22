@@ -395,7 +395,16 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id,connection_id,folder,title_id,target_revision,server_revision,record,state,origin) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(server_id,connection_id,folder,title_id) DO NOTHING`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare"); err != nil {
+		// A report-only comparison can supply fresh evidence after a rejected
+		// replacement. Preserve live passes and reservations, just as before.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id,connection_id,folder,title_id,target_revision,server_revision,record,state,origin)
+		 VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(server_id,connection_id,folder,title_id) DO UPDATE SET
+		 target_revision=excluded.target_revision, server_revision=excluded.server_revision,
+		 record=excluded.record, state=excluded.state, origin=excluded.origin
+		 WHERE refresh_confirmations.target_revision = '' OR EXISTS (
+		  SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id
+		  AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id
+		  AND t.revision <> refresh_confirmations.target_revision)`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare"); err != nil {
 			return err
 		}
 	}
@@ -444,7 +453,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	for _, r := range observations {
 		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ? AND target_revision <> ''`, server.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT record,state,target_revision FROM refresh_confirmations WHERE server_id = ? AND target_revision <> ''`, server.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -452,9 +461,9 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	var obsolete []compareKey
 	var narrowed []RefreshConfirmation
 	for rows.Next() {
-		var data string
+		var data, revision string
 		var state ConfirmationState
-		if err := rows.Scan(&data, &state); err != nil {
+		if err := rows.Scan(&data, &state, &revision); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
@@ -465,7 +474,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 			original := r
 			r.CatalogRetry = &original
 		}
-		r.State = state
+		r.State, r.TargetRevision = state, revision
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
 		if r.Origin == "compare" {
 			if r.ServerRevision != server.Revision {
@@ -570,6 +579,12 @@ func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, so
 		// Revoke only this receipt's link to the active target. Its original
 		// JSON survives a rejected refresh and still supplies confirmation
 		// dates for unchanged files when a replacement is accepted.
+		if previous.State == ConfirmationPending && !previous.FinishedAt.IsZero() {
+			if _, err := restoreReservations(ctx, tx, reservedReceipts+"r.server_id=? AND r.connection_id=? AND r.folder=? AND r.title_id=?",
+				server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+				return err
+			}
+		}
 		_, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ''
 		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ?`,
 			server.ID, r.ConnectionID, r.Folder, r.TitleID, previous.TargetRevision)
@@ -789,15 +804,7 @@ func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, pa
 			if err := json.Unmarshal([]byte(data), &files); err != nil {
 				return result, errors.Join(err, rows.Close())
 			}
-			result.Current[key] = make(map[string]int64, len(files))
-			for _, file := range files {
-				name := path.Clean(file.Path)
-				if size, exists := result.Current[key][name]; exists && size != file.Size {
-					// Ambiguous aliases cannot supply positive proof.
-					file.Size = 0
-				}
-				result.Current[key][name] = file.Size
-			}
+			result.Current[key] = currentFileSizes(files)
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return result, err
@@ -808,4 +815,17 @@ func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, pa
 
 func keyPairs(count int) string {
 	return strings.TrimSuffix(strings.Repeat("(?,?),", count), ",")
+}
+
+func currentFileSizes(files []ArrFile) map[string]int64 {
+	sizes := make(map[string]int64, len(files))
+	for _, file := range files {
+		name := path.Clean(file.Path)
+		if size, exists := sizes[name]; exists && size != file.Size {
+			// Ambiguous aliases cannot supply positive proof.
+			file.Size = 0
+		}
+		sizes[name] = file.Size
+	}
+	return sizes
 }
