@@ -15,6 +15,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -60,7 +61,8 @@ func TestArrWriteExchange(t *testing.T) {
 					return w.Result(), nil
 				})
 				var result struct{ ID int }
-				err := sendArr(ctx, transport, c, "fixture-key", http.MethodPost, app.endpoint, url.Values{"tag": {"a b", "c"}}, map[string]bool{"monitored": true}, &result)
+				request := arr.Request{Method: http.MethodPost, Endpoint: app.endpoint, Query: url.Values{"tag": {"a b", "c"}}, Body: map[string]bool{"monitored": true}}
+				err := sendArr(ctx, transport, c, "fixture-key", request, &result)
 				require.Equal(t, 1, calls)
 				if status == 201 {
 					require.NoError(t, err)
@@ -95,7 +97,7 @@ func TestArrExchangeFailure(t *testing.T) {
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			})
-			err := sendArr(t.Context(), transport, c, "key", http.MethodGet, "/api/v1/album", nil, nil, nil)
+			err := sendArr(t.Context(), transport, c, "key", arr.Request{Method: http.MethodGet, Endpoint: "/api/v1/album"}, nil)
 			require.Equal(t, 1, calls)
 			if errors.Is(fail, store.ErrPaused) {
 				require.ErrorIs(t, err, store.ErrPaused)

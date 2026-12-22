@@ -23,6 +23,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
 
+	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/redact"
@@ -160,49 +161,24 @@ func (s *Service) exchangeArr(ctx context.Context, c store.Connection, key, meth
 	transport := store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
 		return rt.Allows(groups.Requests, c.ID) && currentRequest(ctx, rt)
 	})
-	return sendArr(ctx, transport, c, key, method, endpoint, query, input, target)
+	request := arr.Request{Method: method, Endpoint: endpoint, Query: query, Body: input}
+	return sendArr(ctx, transport, c, key, request, target)
 }
 
-func sendArr(ctx context.Context, transport http.RoundTripper, c store.Connection, key, method, endpoint string, query url.Values, input, target any) error {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+func sendArr(ctx context.Context, transport http.RoundTripper, c store.Connection, key string, request arr.Request, target any) error {
+	ctx, cancel := context.WithTimeout(ctx, arr.RequestTimeout)
 	defer cancel()
-	base, err := url.Parse(c.URL)
-	if err != nil {
+	response, err := request.Send(ctx, transport, c.URL, key)
+	switch {
+	case errors.Is(err, arr.ErrInvalidAddress):
 		return fmt.Errorf("invalid %s address", arrName(c))
-	}
-	address := base.JoinPath(endpoint)
-	values := address.Query()
-	for k, v := range query {
-		values[k] = v
-	}
-	address.RawQuery = values.Encode()
-	var body io.Reader
-	if input != nil {
-		data, encodeErr := json.Marshal(input)
-		if encodeErr != nil {
-			return encodeErr
-		}
-		body = bytes.NewReader(data)
-	}
-	r, err := http.NewRequestWithContext(ctx, method, address.String(), body)
-	if err != nil {
+	case errors.Is(err, arr.ErrInvalidRequest):
 		return fmt.Errorf("invalid %s request", arrName(c))
-	}
-	r.Header.Set("X-Api-Key", key)
-	r.Header.Set("Accept", "application/json")
-	if input != nil {
-		r.Header.Set("Content-Type", "application/json")
-	}
-	if address.User != nil {
-		password, _ := address.User.Password()
-		r.SetBasicAuth(address.User.Username(), password)
-	}
-	response, err := transport.RoundTrip(r)
-	if errors.Is(err, store.ErrPaused) {
-		return store.ErrPaused
+	case errors.Is(err, arr.ErrUnreachable):
+		return &upstreamError{message: arrName(c) + " request failed"}
 	}
 	if err != nil {
-		return &upstreamError{message: arrName(c) + " request failed"}
+		return err
 	}
 	defer func() { _ = response.Body.Close() }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {

@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
@@ -31,7 +33,8 @@ func albumAllowed(sourceID, serverID string) func(store.Runtime) bool {
 func (s *Service) AlbumScope(ctx context.Context, c store.Connection, key string, check store.AlbumCheck) (store.AlbumScope, error) {
 	transport := store.Guard(s.db, s.transport, albumAllowed(c.ID, check.ServerID))
 	var albums []Album
-	if err := sendArr(ctx, transport, c, key, "GET", "/api/v1/album", url.Values{"foreignAlbumId": {check.ReleaseGroupID}}, nil, &albums); err != nil {
+	request := arr.Request{Method: http.MethodGet, Endpoint: "/api/v1/album", Query: url.Values{"foreignAlbumId": {check.ReleaseGroupID}}}
+	if err := sendArr(ctx, transport, c, key, request, &albums); err != nil {
 		return store.AlbumScope{}, albumReadFailure(err)
 	}
 	for _, album := range albums {

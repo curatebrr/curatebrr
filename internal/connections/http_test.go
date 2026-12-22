@@ -3,6 +3,7 @@
 package connections_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -76,4 +77,26 @@ func TestPlexArrAndDiscordConnectionTestsOnlyRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestArrProbePreservesAddressAndCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	want, _ := ctx.Deadline()
+	calls := 0
+	remote := connections.HTTPRemote{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		require.Equal(t, "/prefix/api/v1/system/status?z=one%20two&a=1", r.URL.RequestURI())
+		require.Equal(t, "token", r.Header.Get("X-Api-Key"))
+		got, _ := r.Context().Deadline()
+		require.Equal(t, want, got)
+		w := httptest.NewRecorder()
+		w.Header().Set("Location", "https://other.invalid")
+		w.WriteHeader(http.StatusTemporaryRedirect)
+		return w.Result(), nil
+	})}
+	c := store.Connection{Kind: "lidarr", URL: "https://lidarr.invalid/prefix?z=one%20two&a=1"}
+	_, err := remote.Test(ctx, c, "token", connections.Probe{})
+	require.EqualError(t, err, "connection returned HTTP 307")
+	require.Equal(t, 1, calls)
 }

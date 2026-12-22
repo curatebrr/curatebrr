@@ -85,7 +85,7 @@ func (c client) currentTitles(ctx context.Context) ([]store.ArrTitle, error) {
 
 // RefreshStillDue checks paused work against current files before sending a scan.
 func RefreshStillDue(ctx context.Context, source store.Connection, key string, target store.RefreshConfirmation, transport http.RoundTripper, log zerolog.Logger) (bool, error) {
-	c := client{connection: source, credential: key, transport: transport, log: log, requestTimeout: requestTimeout}
+	c := client{connection: source, credential: key, transport: transport, log: log, requestTimeout: RequestTimeout}
 	endpoint := "/api/v3/movie/"
 	if source.Kind == "sonarr" {
 		endpoint = "/api/v3/series/"
@@ -133,7 +133,7 @@ func RefreshStillDue(ctx context.Context, source store.Connection, key string, t
 // MusicStillDue rechecks an identified release or artist in Lidarr. A rename
 // can still require a scan of the old path after the move.
 func MusicStillDue(ctx context.Context, source store.Connection, key string, event store.LidarrActivity, transport http.RoundTripper, log zerolog.Logger) (bool, error) {
-	c := client{connection: source, credential: key, transport: transport, log: log, requestTimeout: requestTimeout}
+	c := client{connection: source, credential: key, transport: transport, log: log, requestTimeout: RequestTimeout}
 	removal := event.Kind == "AlbumDelete" || event.Kind == "ArtistDelete"
 	if event.Album != "" {
 		var albums []struct {

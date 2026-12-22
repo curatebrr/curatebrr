@@ -3,17 +3,17 @@
 package connections
 
 import (
+	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"time"
 
 	"github.com/rs/zerolog"
 
+	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/emby"
 	"github.com/curatebrr/curatebrr/internal/jellyfin"
 	"github.com/curatebrr/curatebrr/internal/plex"
@@ -34,46 +34,38 @@ type HTTPRemote struct {
 	Log             zerolog.Logger
 }
 
-func (h HTTPRemote) read(ctx context.Context, c store.Connection, credential, endpoint string, target any) (err error) {
-	address := c.URL
-	if c.Kind == "discord" {
-		if credential != "" {
-			address = credential
-		}
-	} else {
-		base, parseErr := url.Parse(c.URL)
-		if parseErr != nil {
-			return errors.New("invalid connection address")
-		}
-		address = base.JoinPath(endpoint).String()
-	}
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
-	if err != nil {
-		return errors.New("invalid connection address")
-	}
-	r.Header.Set("Accept", "application/json")
-	if r.URL.User != nil {
-		password, _ := r.URL.User.Password()
-		r.SetBasicAuth(r.URL.User.Username(), password)
-	}
+func (h HTTPRemote) testStatus(ctx context.Context, c store.Connection, credential string) (err error) {
+	var response *http.Response
 	switch c.Kind {
 	case "radarr", "sonarr", "lidarr":
-		r.Header.Set("X-Api-Key", credential)
+		response, err = arr.SystemStatus(ctx, h.Transport, c, credential)
+		if errors.Is(err, arr.ErrInvalidAddress) || errors.Is(err, arr.ErrInvalidRequest) {
+			return errors.New("invalid connection address")
+		}
+	case "discord":
+		r, buildErr := http.NewRequestWithContext(ctx, http.MethodGet, cmp.Or(credential, c.URL), nil)
+		if buildErr != nil {
+			return errors.New("invalid connection address")
+		}
+		r.Header.Set("Accept", "application/json")
+		if r.URL.User != nil {
+			password, _ := r.URL.User.Password()
+			r.SetBasicAuth(r.URL.User.Username(), password)
+		}
+		transport := h.Transport
+		if transport == nil {
+			transport = http.DefaultTransport
+		}
+		response, err = transport.RoundTrip(r)
+	default:
+		return errors.New("unknown connection kind")
 	}
-	transport := h.Transport
-	if transport == nil {
-		transport = http.DefaultTransport
-	}
-	response, err := transport.RoundTrip(r)
 	if err != nil {
 		return errors.New("connection request failed")
 	}
 	defer func() { err = errors.Join(err, response.Body.Close()) }()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("connection returned HTTP %d", response.StatusCode)
-	}
-	if target != nil {
-		return json.NewDecoder(response.Body).Decode(target)
 	}
 	_, err = io.Copy(io.Discard, response.Body)
 	return err
@@ -132,9 +124,5 @@ func (h HTTPRemote) Test(ctx context.Context, c store.Connection, credential str
 		_, err := h.Libraries(ctx, c, credential)
 		return false, err
 	}
-	endpoint := "/api/v3/system/status"
-	if c.Kind == "lidarr" {
-		endpoint = "/api/v1/system/status"
-	}
-	return false, h.read(ctx, c, credential, endpoint, nil)
+	return false, h.testStatus(ctx, c, credential)
 }
