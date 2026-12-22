@@ -118,7 +118,8 @@ func (o Observation) File(want File) Result {
 		if diff == Match {
 			return Match
 		}
-		if result != Unknown {
+		// For duplicate parts an exact match wins, then a positive difference.
+		if result != SizeDiffers {
 			result = diff
 		}
 	}

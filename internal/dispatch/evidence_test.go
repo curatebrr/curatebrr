@@ -16,19 +16,24 @@ import (
 func TestPlexPassEvidenceAndDiscord(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
-		expected, seen             int64
+		expected                   int64
+		seen                       []int64
 		omitSize, disabled, paused bool
 		state                      store.ConfirmationState
 		notices                    int
 	}{
-		{name: "equal positive", expected: 123, seen: 123, state: store.ConfirmationConfirmed},
-		{name: "both zero", state: store.ConfirmationPending},
-		{name: "unknown arr size", seen: 123, state: store.ConfirmationPending},
-		{name: "zero Plex size", expected: 123, state: store.ConfirmationPending},
-		{name: "missing Plex size", expected: 123, omitSize: true, state: store.ConfirmationPending},
-		{name: "changed positive", expected: 123, seen: 456, state: store.ConfirmationMismatch, notices: 1},
-		{name: "disabled", expected: 123, seen: 456, disabled: true, state: store.ConfirmationMismatch},
-		{name: "paused", expected: 123, seen: 456, paused: true, state: store.ConfirmationMismatch},
+		{name: "equal positive", expected: 123, seen: []int64{123}, state: store.ConfirmationConfirmed},
+		{name: "both zero", seen: []int64{0}, state: store.ConfirmationPending},
+		{name: "unknown arr size", seen: []int64{123}, state: store.ConfirmationPending},
+		{name: "zero Plex size", expected: 123, seen: []int64{0}, state: store.ConfirmationPending},
+		{name: "missing Plex size", expected: 123, omitSize: true, seen: []int64{0}, state: store.ConfirmationPending},
+		{name: "changed positive", expected: 123, seen: []int64{456}, state: store.ConfirmationMismatch, notices: 1},
+		{name: "zero then changed", expected: 123, seen: []int64{0, 456}, state: store.ConfirmationMismatch, notices: 1},
+		{name: "changed then zero", expected: 123, seen: []int64{456, 0}, state: store.ConfirmationMismatch, notices: 1},
+		{name: "zero then match", expected: 123, seen: []int64{0, 123}, state: store.ConfirmationConfirmed},
+		{name: "match then zero", expected: 123, seen: []int64{123, 0}, state: store.ConfirmationConfirmed},
+		{name: "disabled", expected: 123, seen: []int64{456}, disabled: true, state: store.ConfirmationMismatch},
+		{name: "paused", expected: 123, seen: []int64{456}, paused: true, state: store.ConfirmationMismatch},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -42,7 +47,9 @@ func TestPlexPassEvidenceAndDiscord(t *testing.T) {
 			require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
 			title := f.title()
 			title.Files[0].Size = tc.expected
-			f.files = []store.ArrFile{{Path: fileRoot + "/movie.mkv", Size: tc.seen}}
+			for _, size := range tc.seen {
+				f.files = append(f.files, store.ArrFile{Path: fileRoot + "/movie.mkv", Size: size})
+			}
 			f.omitSize = tc.omitSize
 			f.save(t, 1, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
 			f.dispatch(t)

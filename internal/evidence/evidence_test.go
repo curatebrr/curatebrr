@@ -24,6 +24,7 @@ func TestMappedPaths(t *testing.T) {
 	}{
 		{name: "zero and no path", kind: "plex", expected: []evidence.File{unknown}, result: evidence.Missing},
 		{name: "positive difference", kind: "plex", expected: []evidence.File{current}, seen: []evidence.File{replacement}, result: evidence.SizeDiffers},
+		{name: "match after difference and zero", kind: "plex", expected: []evidence.File{current}, seen: []evidence.File{replacement, unknown, current}, result: evidence.Match},
 		{name: "missing sibling", kind: "plex", expected: []evidence.File{unknown, old}, seen: []evidence.File{current}, result: evidence.Missing},
 		{name: "rename incomplete", kind: "plex", expected: []evidence.File{current}, seen: []evidence.File{unknown, old}, absent: []string{"/media/old"}, result: evidence.StillPresent},
 		{name: "rename unknown", kind: "plex", expected: []evidence.File{current}, seen: []evidence.File{unknown}, absent: []string{"/media/old"}, result: evidence.Unknown},
