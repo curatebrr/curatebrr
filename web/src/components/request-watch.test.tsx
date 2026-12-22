@@ -3,7 +3,9 @@ import type { ReactNode } from "react"
 import { afterEach, expect, test, vi } from "vitest"
 import { Progress, SavedRequestCard } from "@/components/catalog"
 import { RequestWatchProgress } from "@/components/request-watch"
+import { GroupContext } from "@/lib/groups"
 import type { RequestRecord } from "@/lib/requests"
+import { ownerGroups } from "@/test/groups"
 
 vi.mock("@tanstack/react-router", () => ({
   Link: ({ children, "aria-label": label }: { children: ReactNode; "aria-label"?: string }) => (
@@ -31,7 +33,11 @@ const common = {
 const movie: RequestRecord = { ...common, kind: "movie", tmdbId: 1, movie: null }
 
 test("Watched keeps acquisition evidence and shows the latest viewer, count and play time", () => {
-  render(<SavedRequestCard record={movie} />)
+  render(
+    <GroupContext.Provider value={ownerGroups({ arr: "radarr" })}>
+      <SavedRequestCard record={movie} />
+    </GroupContext.Provider>
+  )
   expect(screen.getByRole("img", { name: "Confirmed on Plex Video, Watched, step 6 of 6" })).toBeTruthy()
   expect(screen.getAllByText("Confirmed on Plex Video")).not.toHaveLength(0)
   expect(screen.getByText("Watched")).toBeTruthy()

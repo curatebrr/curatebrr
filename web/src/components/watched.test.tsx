@@ -1,8 +1,15 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
+import type { ReactElement } from "react"
 import { expect, test, vi } from "vitest"
 import type { TitleRef } from "@/components/title-link"
 import { WatchedView } from "@/components/watched"
+import { GroupContext } from "@/lib/groups"
 import type { TitlePlay, TitleWatch } from "@/lib/titles"
+import { ownerGroups } from "@/test/groups"
+
+function renderWatched(view: ReactElement) {
+  return render(<GroupContext.Provider value={ownerGroups()}>{view}</GroupContext.Provider>)
+}
 
 const play = (overrides: Partial<TitlePlay> = {}): TitlePlay => ({
   viewerName: "Theo",
@@ -46,7 +53,7 @@ function rows() {
 
 test("a movie shows Completed, a stopped position and the History link", () => {
   const stopped = play({ completed: false, positionSeconds: 3760, durationSeconds: 9960 })
-  render(
+  renderWatched(
     <WatchedView
       title={movie}
       watch={{
@@ -79,7 +86,7 @@ test("a movie shows Completed, a stopped position and the History link", () => {
 })
 
 test("a series shows N of M episodes with the episode the viewer is on", () => {
-  render(
+  renderWatched(
     <WatchedView
       title={series}
       total={19}
@@ -114,7 +121,7 @@ test("a series shows N of M episodes with the episode the viewer is on", () => {
 })
 
 test("an artist counts tracks played and groups track plays by album, Album unknown last", () => {
-  render(
+  renderWatched(
     <WatchedView
       title={{ ...artist, artistName: "Radiohead" }}
       total={104}
@@ -168,7 +175,7 @@ test.each([
     link: true,
   },
 ])("$name", ({ shortPlays, empty, link }) => {
-  render(
+  renderWatched(
     <WatchedView
       title={series}
       total={19}
@@ -183,7 +190,7 @@ test.each([
 })
 
 test("unknown totals and progress print the unknown copy, never 0", () => {
-  const { unmount } = render(
+  const { unmount } = renderWatched(
     <WatchedView
       title={movie}
       watch={{
@@ -199,7 +206,7 @@ test("unknown totals and progress print the unknown copy, never 0", () => {
   expect(rows()[0]).toContain("Duration unknown")
   expect(rows()[0]).toContain("Tautulli import")
   unmount()
-  render(
+  renderWatched(
     <WatchedView
       title={series}
       watch={{
@@ -222,7 +229,7 @@ test("unknown totals and progress print the unknown copy, never 0", () => {
 
 test("a failed read says so and retries", () => {
   const retry = vi.fn()
-  render(<WatchedView title={artist} failed="Lidarr did not return the artist" onRetry={retry} />)
+  renderWatched(<WatchedView title={artist} failed="Lidarr did not return the artist" onRetry={retry} />)
   expect(screen.getByRole("alert").textContent).toContain("Plays did not load. Lidarr did not return the artist.")
   fireEvent.click(screen.getByRole("button", { name: "Retry" }))
   expect(retry).toHaveBeenCalledOnce()
