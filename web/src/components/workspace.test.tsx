@@ -3194,3 +3194,33 @@ test("navigation during a return check still replaces a terminal stream", async 
   await act(async () => sources[1].onmessage?.())
   expect(reads()).toBe(before + 1)
 })
+
+test("a native reconnect catches up on changes after navigation installs current settings", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const { router, requests } = serve(path => {
+    if (path === "/api/groups") return delayed
+  })
+  await screen.findByRole("heading", { name: "Activity" })
+  const feed = sources[0]
+  await act(async () => {
+    feed.onopen?.()
+    feed.onmessage?.()
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  expect(requests.filter(r => r.path === "/api/groups")).toHaveLength(1)
+  await act(async () => router.navigate({ to: "/mismatches" }))
+  await screen.findByRole("heading", { name: "Mismatches" })
+  const reads = () => requests.filter(r => r.path === "/api/mismatches").length
+  const before = reads()
+  await act(async () => feed.onmessage?.())
+  expect(reads()).toBe(before)
+  await act(async () => release())
+  expect(reads()).toBe(before + 1)
+  expect(sources).toHaveLength(1)
+})

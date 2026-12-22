@@ -68,7 +68,9 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
           return
         }
         checking = true
-        if ((await sync()) === "unchanged" && source === feed) {
+        const result = await sync()
+        // Navigation may have installed current settings while events were held.
+        if (source === feed && (result === "unchanged" || result === "superseded")) {
           refresh("streams")
           refresh("message")
         }
