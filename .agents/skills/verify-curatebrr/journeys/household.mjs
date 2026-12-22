@@ -126,6 +126,19 @@ export default async function ({ page, capture, navigate, origin, appURL, api, u
     if (requests) await checkbox(dialog, 'Discover').setChecked(discover)
     await saveGroups(page, dialog)
     for (const p of readers) {
+      if (!requests) {
+        const reads = []
+        const collect = r => {
+          if (r.url().startsWith(appURL + '/api/')) reads.push(r.url().slice(appURL.length))
+        }
+        p.on('request', collect)
+        const checked = p.waitForResponse(r => r.url() === appURL + '/api/household/screens' && r.ok())
+        await p.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
+        await checked
+        await heading(p, landing)
+        p.off('request', collect)
+        assert.deepEqual([...new Set(reads)], ['/api/household/screens'])
+      }
       await p.goto(appURL + '/activity')
       await heading(p, landing)
       assert.equal(p.url(), appURL + '/household')

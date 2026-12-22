@@ -1130,8 +1130,8 @@ paths:
       parameters:
         - name: identity
           in: query
-          description: One movie or series identity. Includes every matching saved request across connections in the same order.
-          schema: {type: string, pattern: '^(tmdb|tvdb):[1-9][0-9]*$'}
+          description: One movie, series or MusicBrainz artist identity. Artist IDs match case-insensitively and include release requests. Includes every matching saved request across connections in the same order.
+          schema: {type: string, pattern: '^((tmdb|tvdb):[1-9][0-9]*|artist:[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})$'}
           example: "tmdb:42"
       responses:
         "200":

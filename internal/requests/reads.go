@@ -8,6 +8,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -297,18 +298,27 @@ func respondRequest(w http.ResponseWriter, value any, err error) {
 	respond(w, 200, value)
 }
 
+func requestFilter(values []string) (store.RequestFilter, bool) {
+	if len(values) != 1 {
+		return store.RequestFilter{}, len(values) == 0
+	}
+	provider, id, _ := strings.Cut(values[0], ":")
+	if provider == "artist" {
+		return store.RequestFilter{ArtistMbid: id}, mbidPattern.MatchString(id)
+	}
+	number, err := strconv.ParseInt(id, 10, 64)
+	valid := err == nil && number > 0 && strconv.FormatInt(number, 10) == id && (provider == "tmdb" || provider == "tvdb")
+	return store.RequestFilter{ID: number, Series: provider == "tvdb"}, valid
+}
+
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	owner := auth.CurrentUserID(ctx)
-	var filter store.RequestFilter
-	if values, ok := r.URL.Query()["identity"]; ok {
-		provider, id, _ := strings.Cut(values[0], ":")
-		number, err := strconv.ParseInt(id, 10, 64)
-		if len(values) != 1 || err != nil || number <= 0 || strconv.FormatInt(number, 10) != id || provider != "tmdb" && provider != "tvdb" {
-			fail(w, 400, errors.New("choose one movie or series identity"))
-			return
-		}
-		filter = store.RequestFilter{ID: number, Series: provider == "tvdb"}
+	query, err := url.ParseQuery(r.URL.RawQuery)
+	filter, valid := requestFilter(query["identity"])
+	if err != nil || !valid {
+		fail(w, 400, errors.New("choose one movie, series or artist identity"))
+		return
 	}
 	rows, catalog, err := s.savedRequests(ctx, owner, filter)
 	if err != nil {

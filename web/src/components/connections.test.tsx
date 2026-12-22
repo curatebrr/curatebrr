@@ -1,5 +1,5 @@
 import { ownerGroups } from "@/test/groups"
-import { GroupContext } from "@/lib/groups"
+import { GroupContext, groupKey } from "@/lib/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
@@ -49,15 +49,17 @@ function setup() {
     return new Response(null, { status: 204 })
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const groups = ownerGroups(Object.fromEntries(servers.map(s => [s.id, s.kind])))
+  client.setQueryData(groupKey, groups)
   client.setQueryData(["ui", "profile-providers"], [])
   render(
-    <GroupContext.Provider value={ownerGroups(Object.fromEntries(servers.map(s => [s.id, s.kind])))}>
+    <GroupContext.Provider value={groups}>
       <QueryClientProvider client={client}>
         <ConnectionsScreen />
       </QueryClientProvider>
     </GroupContext.Provider>
   )
-  return { state, client }
+  return { state, client, groups }
 }
 
 async function settings(name: string) {
@@ -168,13 +170,13 @@ test("public labels preserve international spelling and have no character cap", 
 })
 
 test("a health update preserves a pending sign-in settings edit", async () => {
-  const { client } = setup()
+  const { client, groups } = setup()
   const editor = await settings("Private one")
   fireEvent.change(editor.getByRole("textbox"), { target: { value: "Cinema" } })
-  client.setQueryData(
-    ["ui", "connections"],
-    servers.map(item => ({ ...item, health: { unhealthy: true } }))
-  )
+  client.setQueryData(["ui", "connections"], {
+    version: groups.version,
+    rows: servers.map(item => ({ ...item, health: { unhealthy: true } })),
+  })
   await screen.findAllByText("Unreachable")
   expect((screen.getByRole("textbox", { name: "Public sign-in label" }) as HTMLTextAreaElement).value).toBe("Cinema")
 })

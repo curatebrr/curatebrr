@@ -8,6 +8,8 @@ import { RequestsScreen } from "@/components/requests"
 import { SearchScreen } from "@/components/search"
 import { MoviePage, SeriesPage } from "@/components/title-page"
 import { GroupContext, type GroupResponse } from "@/lib/groups"
+import { connectionOptions } from "@/lib/connections"
+import { requestList } from "@/lib/requests"
 import { applySources } from "@/lib/outside-sources"
 
 afterEach(() => vi.unstubAllGlobals())
@@ -58,7 +60,8 @@ function open(
   path: string,
   groups: Partial<GroupResponse["resolved"]["groups"]>,
   replies: Record<string, unknown> = {},
-  options: Partial<GroupResponse["resolved"]> = {}
+  options: Partial<GroupResponse["resolved"]> = {},
+  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 ) {
   const value: GroupResponse = {
     version: "1",
@@ -81,7 +84,7 @@ function open(
     reads.push(path)
     const api = path.split("?")[0]
     if (api === "/api/connections") return Response.json(connections)
-    if (api in replies) return Response.json(replies[api])
+    if (api in replies) return Response.json(await replies[api])
     return Response.json({}, { status: 404 })
   })
   const root = createRootRoute()
@@ -97,7 +100,6 @@ function open(
       createRoute({ getParentRoute, path: "/discover", component: DiscoverScreen }),
     ]),
   })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <GroupContext.Provider value={value}>
       <QueryClientProvider client={client}>
@@ -256,4 +258,85 @@ test("Album-only discovery leaves out video outages and their prompts", async ()
   )
   await screen.findByRole("button", { name: "Monitor artist" })
   expect(screen.queryByText(/TMDB|TV|movies/)).toBeNull()
+})
+
+test.each(["requestId=saved", "connectionId=movies"])(
+  "movie bookmark keeps its selected source with %s",
+  async search => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => {
+      release = resolve
+    })
+    const reads = open(
+      `/movie/42?${search}`,
+      { requests: { ...requests, connections: { paused: true, movies: true } } },
+      {
+        "/api/requests": pending.then(() => [{ ...saved, id: "newer", connectionId: "paused" }, saved]),
+        "/api/requests/details": { status: "available", title: "Moon", tmdbId: 42, genres: [] },
+        "/api/requests/saved": saved,
+        "/api/requests/search": [movie],
+        "/api/requests/title": { title: "Moon", arrStatus: "imported" },
+      },
+      { sources: { tmdbApi: "ready" } }
+    )
+    await screen.findByText("Checking requests…")
+    release()
+    await screen.findByRole("button", { name: /View request progress/ })
+    await screen.findByRole("heading", { name: "Moon" })
+    expect(reads).toContain("/api/requests/saved")
+    const urls = reads.map(path => new URL(path, "http://localhost"))
+    expect(urls.filter(url => url.pathname === "/api/requests").map(url => url.searchParams.get("identity"))).toEqual([
+      "tmdb:42",
+    ])
+    expect(
+      urls.filter(url => url.pathname === "/api/requests/search").map(url => url.searchParams.get("connectionId"))
+    ).toEqual(["movies"])
+  }
+)
+
+test.each(["requestId=release", "connectionId=albums"])(
+  "artist bookmark reads only the artist and its releases with %s",
+  async search => {
+    const mbid = "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
+    const record = {
+      ...saved,
+      movie: undefined,
+      tmdbId: undefined,
+      connectionId: "albums",
+      kind: "release",
+      artistMbid: mbid.toUpperCase(),
+      id: "release",
+      releaseGroupId: "group",
+    }
+    const reads = open(
+      `/artist/${mbid}?${search}`,
+      { requests: { ...requests, connections: { albums: true } } },
+      {
+        "/api/requests": [record],
+        "/api/requests/search": { artists: [] },
+        "/api/requests/release": record,
+      }
+    )
+    await screen.findByText(/albums lookup has no match/)
+    expect(reads.filter(path => path.split("?")[0] === "/api/requests")).toEqual([
+      `/api/requests?identity=artist%3A${mbid}`,
+    ])
+  }
+)
+
+test.each([
+  ["/movie/42", "tmdb:42", "Movie · TMDB 42"],
+  ["/tv/7", "tvdb:7", "TV · TVDB 7"],
+  ["/artist/abc", "artist:abc", "Artist · MusicBrainz abc"],
+])("paused %s has no cached request error or retry", async (path, identity, name) => {
+  const client = new QueryClient()
+  for (const queryKey of [requestList(identity).queryKey, connectionOptions.queryKey]) {
+    await client.prefetchQuery({ queryKey, queryFn: () => Promise.reject(new Error("Unavailable")), retry: false })
+    expect(client.getQueryState(queryKey)?.status).toBe("error")
+  }
+  const reads = open(path, { playback: { state: "ready", connections: { server: true }, options: {} } }, {}, {}, client)
+  await screen.findByRole("heading", { name })
+  expect(screen.queryByRole("alert")).toBeNull()
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
+  expect(reads).toEqual([])
 })

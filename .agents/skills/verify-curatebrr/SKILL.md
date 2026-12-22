@@ -191,6 +191,8 @@ If an earlier `start` or instance died (crash, killed terminal, interrupted seed
 - `journeys/recently-added.mjs`: Home additions from four libraries, type filters, title links, a failed read and Retry at both widths. On a fresh `start --tmdb`, run `fixture watching` then `fixture managed-title` first.
 - `journeys/smoke.mjs`: every screen at 390px, 768px and 1440px on the seed.
 - `journeys/phone-first.mjs`: 390px text floor, 16px form fields, no overflow, editor footers in view, the More drawer's attention counts and Sign out, skip link, and the desktop sidebar’s top collapse and expand controls, focus and tablet resize on the seed.
+- `journeys/owner-live.mjs` checks terminal and native reconnects, a live Activity update, saved movie bookmarks and Back across two tabs at four widths. Follow [Group settings](features/groups.md) for the seed.
+- `journeys/routing.mjs` checks saved routes and collection previews. Use a fresh `start --tmdb` for each run. Repeat with `MISSING_SEQUEL_POSTER=1 node "$V" drive routing` to exercise the poster fallback.
 - `journeys/runtime.mjs` checks group and option gates, per-connection choices and a clean restart after a mid-call pause.
 - `journeys/mismatches-refresh.mjs`: rejected refresh, one targeted Silo scan, read-only Check now.
 - `journeys/libraries.mjs` checks selected library counts, Retry, Unknown, cache reuse and an empty selection. Run `fixture libraries` first on a fresh seed. It connects Plex music and TV beside Silo movies and TV. The stub answers Plex section totals only for the matching type, start 0 and size 0. Silo catalog totals require the matching library and type, `limit=1` and `skip_total=false`.

@@ -61,10 +61,23 @@ function serve(extra: (path: string, init?: RequestInit) => unknown = () => unde
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
       requests.push({ path, method: init?.method || "GET", body: init?.body ? JSON.parse(String(init.body)) : null })
-      const result = (await extra(path, init)) ?? (path === "/api/requests/approvals" ? [] : undefined)
+      const scoped = path.startsWith("/api/requests?identity=")
+      const result =
+        (await extra(scoped ? "/api/requests" : path, init)) ?? (path === "/api/requests/approvals" ? [] : undefined)
       if (path === "/api/groups" && result === undefined)
         return Response.json(workspaceGroups, { headers: { "Curatebrr-Sources": browserSources } })
       if (result instanceof Response) return result
+      if (scoped && Array.isArray(result)) {
+        const identity = new URLSearchParams(path.split("?")[1]).get("identity")
+        return Response.json(
+          result.filter(
+            row =>
+              identity === `tmdb:${row.tmdbId}` ||
+              identity === `tvdb:${row.tvdbId}` ||
+              identity === `artist:${row.artistMbid?.toLowerCase()}`
+          )
+        )
+      }
       const data =
         result !== undefined
           ? result
@@ -296,19 +309,22 @@ test("library counts refresh after a connection edit keeps the same library name
 })
 
 function mockLiveUpdates() {
-  const sources: { onopen?: () => void; onmessage?: () => void }[] = []
-  vi.stubGlobal(
-    "EventSource",
-    class extends EventTarget {
-      onopen?: () => void
-      onmessage?: () => void
-      constructor() {
-        super()
-        sources.push(this)
-      }
-      close() {}
+  const sources: FakeSource[] = []
+  class FakeSource extends EventTarget {
+    static CLOSED = 2
+    readyState = 0
+    onerror?: () => void
+    onopen?: () => void
+    onmessage?: () => void
+    constructor() {
+      super()
+      sources.push(this)
     }
-  )
+    close() {
+      this.readyState = 2
+    }
+  }
+  vi.stubGlobal("EventSource", FakeSource)
   return sources
 }
 
@@ -838,7 +854,7 @@ test("live events refresh a saved request's title page without repeating its tit
   await router.load()
   await screen.findByRole("article", { name: "Moon" })
   const count = (prefix: string) => requests.filter(request => request.path.startsWith(prefix)).length
-  const listReads = () => requests.filter(request => request.path === "/api/requests").length
+  const listReads = () => count("/api/requests?identity=tmdb%3A17431")
   await waitFor(() => expect(count("/api/requests/saved")).toBe(1))
   await waitFor(() => expect(count("/api/requests/options?")).toBe(1))
   const lookups = count("/api/requests/search?")
@@ -1927,7 +1943,7 @@ test.each([false, true])("the title page describes All seasons with Specials=%s"
     allSeasons: true,
     progress: { total: 3, current: 1, downloading: 0 },
   }
-  const { router } = serve(path =>
+  const { router, requests } = serve(path =>
     path === "/api/connections"
       ? [{ ...savedConnection, kind: "sonarr" }]
       : path === "/api/requests"
@@ -1949,6 +1965,9 @@ test.each([false, true])("the title page describes All seasons with Specials=%s"
   router.history.push("/tv/1234")
   await router.load()
   const block = await screen.findByRole("region", { name: "Request" })
+  expect(requests.filter(r => r.path.split("?")[0] === "/api/requests").map(r => r.path)).toEqual([
+    "/api/requests?identity=tvdb%3A1234",
+  ])
   expect(within(block).getByText(/All current and future seasons/).textContent).toContain(
     specials ? "All current and future seasons, including Specials" : "All current and future seasons"
   )
@@ -2590,7 +2609,8 @@ test.each(["monitored", "pending", "failed"] as const)(
       list.getByText(`${connection.name} already monitors this collection and adds future movies automatically.`)
     ).toBeTruthy()
     const listReads = () =>
-      requests.filter(request => request.path === "/api/requests" && request.method === "GET").length
+      requests.filter(request => request.path === "/api/requests?identity=tmdb%3A17431" && request.method === "GET")
+        .length
     const readsBefore = listReads()
     fireEvent.click(await dialog.findByRole("button", { name: "Request 2 movies and monitor collection" }))
     const results = within(await dialog.findByRole("region", { name: "Collection request results" }))
@@ -3074,4 +3094,379 @@ test("Search cannot reuse a pending status to reopen Discover after TMDB is remo
   expect(discoverReads()).toHaveLength(1)
   expect(screen.queryByRole("link", { name: "Discover" })).toBeNull()
   expect(outsideSources().image("https://image.tmdb.org/t/p/w500/old.jpg")).toBeUndefined()
+})
+
+test("Activity recovers a terminal stream on return, leaves native reconnect alone and suspends on pagehide", async () => {
+  const sources = mockLiveUpdates()
+  let groups = workspaceGroups
+  let title = "Arrival"
+  const { requests } = serve(path => {
+    if (path === "/api/groups") return Response.json(groups, { headers: { "Curatebrr-Sources": browserSources } })
+    if (path.startsWith("/api/ui/activity?")) return { ...activity, items: [{ ...activity.items[0], title }] }
+  })
+  const groupReads = () => requests.filter(r => r.path === "/api/groups").length
+  await screen.findByRole("heading", { name: "Activity" })
+  await act(async () => {
+    sources[0].close()
+    sources[0].onerror?.()
+  })
+  expect(sources).toHaveLength(1)
+  groups = { ...workspaceGroups, version: "saved-again" }
+  fireEvent(document, new Event("visibilitychange"))
+  await waitFor(() => expect(sources).toHaveLength(2))
+  const recovered = sources[1]
+  await act(async () => {
+    recovered.onopen?.()
+    recovered.onmessage?.()
+  })
+  await screen.findByText("Arrival")
+  title = "Moon"
+  await act(async () => recovered.onmessage?.())
+  await screen.findByText("Moon")
+  await act(async () => {
+    recovered.onerror?.()
+    window.dispatchEvent(new Event("online"))
+  })
+  await act(async () => {
+    recovered.onopen?.()
+    recovered.onmessage?.()
+    document.dispatchEvent(new Event("visibilitychange"))
+  })
+  expect(sources).toHaveLength(2)
+  const before = groupReads()
+  fireEvent(window, new PageTransitionEvent("pagehide", { persisted: true }))
+  expect(recovered.readyState).toBe(2)
+  recovered.onerror?.()
+  expect(groupReads()).toBe(before)
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }))
+  await waitFor(() => expect(sources).toHaveLength(3))
+  expect(sources.filter(s => s.readyState !== 2)).toHaveLength(1)
+})
+
+test("a settings change cannot restart the paused movie list while replacing source permissions", async () => {
+  const paused = radarr(false)
+  paused.resolved.groups.requests.state = "off"
+  paused.resolved.groups.playback.state = "ready"
+  paused.resolved.groups.playback.options.recording = "off"
+  const { requests } = serve(path => {
+    if (path === "/auth/status") return { authenticated: true, setupRequired: false, groups: radarr(true) }
+    if (path === "/api/groups") return Response.json(paused, { headers: { "Curatebrr-Sources": "selected" } })
+    if (path === "/api/requests" || path === "/api/connections") return []
+    if (path.startsWith("/api/requests/details")) return { status: "available", title: "Moon", tmdbId: 42, genres: [] }
+  }, "/movie/42")
+  await screen.findByRole("heading", { name: "Moon" })
+  const lists = () => requests.filter(r => r.path === "/api/requests?identity=tmdb%3A42")
+  expect(lists()).toHaveLength(1)
+  fireEvent(document, new Event("visibilitychange"))
+  await screen.findByRole("heading", { name: "Movie · TMDB 42" })
+  expect(lists()).toHaveLength(1)
+})
+
+test("navigation during a return check still replaces a terminal stream", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let checks = 0
+  const { router, requests } = serve(async path => {
+    if (path !== "/api/groups") return
+    if (++checks === 2) await delayed
+    return Response.json(workspaceGroups, { headers: { "Curatebrr-Sources": browserSources } })
+  })
+  await screen.findByRole("heading", { name: "Activity" })
+  await act(async () => {
+    sources[0].close()
+    sources[0].onerror?.()
+  })
+  fireEvent(document, new Event("visibilitychange"))
+  expect(checks).toBe(2)
+  await act(async () => router.navigate({ to: "/mismatches" }))
+  await screen.findByRole("heading", { name: "Mismatches" })
+  await act(async () => release())
+  expect(sources.filter(feed => feed.readyState !== 2)).toHaveLength(1)
+  await act(async () => {
+    sources[1].onopen?.()
+    sources[1].onmessage?.()
+  })
+  const reads = () => requests.filter(r => r.path === "/api/mismatches").length
+  const before = reads()
+  await act(async () => sources[1].onmessage?.())
+  expect(reads()).toBe(before + 1)
+})
+
+test.each([
+  { name: "navigation alone", order: [0], afterFirst: 1 },
+  { name: "reconnect answers first", order: [0, 1], afterFirst: 0 },
+  { name: "groups answers first", order: [1, 0], afterFirst: 1 },
+])("native reconnect catches up once after navigation ($name)", async ({ order, afterFirst }) => {
+  const sources = mockLiveUpdates()
+  const checks: (() => void)[] = []
+  const { router, requests } = serve(path => {
+    if (path === "/api/groups") return new Promise<void>(resolve => checks.push(resolve))
+  })
+  await screen.findByRole("heading", { name: "Activity" })
+  const feed = sources[0]
+  await act(async () => {
+    feed.onopen?.()
+    feed.onmessage?.()
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  expect(checks).toHaveLength(1)
+  await act(async () => router.navigate({ to: "/mismatches" }))
+  await screen.findByRole("heading", { name: "Mismatches" })
+  if (order.length === 2) feed.dispatchEvent(new Event("groups"))
+  expect(checks).toHaveLength(order.length)
+  const reads = () => requests.filter(r => r.path === "/api/mismatches").length
+  const before = reads()
+  await act(async () => feed.onmessage?.())
+  expect(reads()).toBe(before)
+  await act(async () => checks[order[0]]())
+  expect(reads()).toBe(before + afterFirst)
+  if (order.length === 2) await act(async () => checks[order[1]]())
+  expect(reads()).toBe(before + 1)
+  expect(sources).toHaveLength(1)
+})
+
+test.each([false, true])(
+  "a remote save refreshes Connections once and preserves a draft (editing: %s)",
+  async editing => {
+    const sources = mockLiveUpdates()
+    let broadcast!: () => void
+    vi.stubGlobal(
+      "BroadcastChannel",
+      class {
+        onmessage?: () => void
+        constructor(channel: string) {
+          if (channel.startsWith("curatebrr-groups-")) broadcast = () => this.onmessage?.()
+        }
+        close() {}
+      }
+    )
+    let name = "Radarr"
+    const { requests } = serve(path => {
+      const groups = { ...workspaceGroups, version: name }
+      if (path === "/auth/status") return { authenticated: true, setupRequired: false, groups }
+      if (path === "/api/connections") return [{ ...savedConnection, name }]
+      if (path.startsWith("/api/requests/options?")) return arrOptions
+      if (path === "/api/groups") return Response.json(groups, { headers: { "Curatebrr-Sources": browserSources } })
+    }, "/connections")
+    await screen.findByRole("button", { name: "Edit Radarr" })
+    const feed = sources[0]
+    await act(async () => {
+      feed.onopen?.()
+      feed.onmessage?.()
+    })
+    if (editing) {
+      fireEvent.click(screen.getByRole("button", { name: "Edit Radarr" }))
+      const editor = within(await screen.findByRole("dialog", { name: "Edit Radarr" }))
+      fireEvent.change(editor.getByLabelText("Name"), { target: { value: "Unfinished" } })
+    }
+    const reads = () => requests.filter(r => r.path === "/api/connections").length
+    const before = reads()
+    name = "Cinema"
+    await act(async () => {
+      feed.dispatchEvent(new Event("groups"))
+    })
+    expect(reads()).toBe(before + 1)
+    if (editing) {
+      const editor = within(screen.getByRole("dialog", { name: "Edit Radarr" }))
+      expect(editor.getByLabelText("Name")).toHaveProperty("value", "Unfinished")
+      fireEvent.click(editor.getByRole("button", { name: "Cancel" }))
+    }
+    await screen.findByRole("button", { name: "Edit Cinema" })
+    await act(async () => broadcast())
+    expect(reads()).toBe(before + 1)
+    fireEvent(document, new Event("visibilitychange"))
+    await waitFor(() => expect(reads()).toBe(before + 2))
+  }
+)
+
+test("an initial Connections response cannot undo a newer settings event", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const initial = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let reads = 0
+  serve(async path => {
+    if (path === "/api/groups")
+      return Response.json(
+        { ...workspaceGroups, version: "renamed" },
+        { headers: { "Curatebrr-Sources": browserSources } }
+      )
+    if (path !== "/api/connections") return
+    if (++reads > 1) return [{ ...savedConnection, name: "Cinema" }]
+    await initial
+    return [savedConnection]
+  }, "/connections")
+  await screen.findByRole("heading", { name: "Connections" })
+  expect(reads).toBe(1)
+  await act(async () => {
+    sources[0].dispatchEvent(new Event("groups"))
+  })
+  await act(async () => release())
+  expect(reads).toBe(2)
+  await screen.findByRole("button", { name: "Edit Cinema" })
+  expect(screen.queryByRole("button", { name: "Edit Radarr" })).toBeNull()
+})
+
+test.each(["none", "settings", "list"])(
+  "saving waits for the renamed row before another edit (interrupted read: %s)",
+  async interrupted => {
+    const sources = mockLiveUpdates()
+    let settings = 0
+    let version = "before"
+    let name = "Radarr"
+    let reads = 0
+    let release!: () => void
+    const list = new Promise<void>(resolve => {
+      release = resolve
+    })
+    serve(async (path, init) => {
+      if (path === "/auth/status")
+        return { authenticated: true, setupRequired: false, groups: { ...workspaceGroups, version } }
+      if (path.startsWith("/api/requests/options?")) return arrOptions
+      if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+        name = JSON.parse(String(init.body)).name
+        version = "saved"
+        return { ...savedConnection, name }
+      }
+      if (path === "/api/groups") {
+        if (interrupted === "settings") {
+          if (++settings === 1) sources[0].dispatchEvent(new Event("groups"))
+          else if (settings === 2) await list
+        }
+        return Response.json({ ...workspaceGroups, version }, { headers: { "Curatebrr-Sources": browserSources } })
+      }
+      if (path === "/api/connections") {
+        if (++reads > 1) await list
+        return [{ ...savedConnection, name }]
+      }
+    }, "/connections")
+    fireEvent.click(await screen.findByRole("button", { name: "Edit Radarr" }))
+    const dialog = await screen.findByRole("dialog")
+    fireEvent.change(within(dialog).getByLabelText("Name"), { target: { value: "Cinema" } })
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save connection" }))
+    await waitFor(() => expect(reads).toBe(2))
+    if (interrupted === "list") {
+      version = "newer"
+      await act(async () => {
+        sources[0].dispatchEvent(new Event("groups"))
+      })
+    }
+    expect(screen.getByRole("dialog")).toBe(dialog)
+    expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveProperty("disabled", true)
+    await act(async () => release())
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    fireEvent.click(screen.getByRole("button", { name: "Edit Cinema" }))
+    expect(within(await screen.findByRole("dialog")).getByLabelText("Name")).toHaveProperty("value", "Cinema")
+    expect(reads).toBe(interrupted === "list" ? 3 : 2)
+  }
+)
+
+test("a remote rename cannot open a stale row with the new settings version", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let name = "Radarr"
+  const { requests } = serve(async (path, init) => {
+    if (path === "/auth/status")
+      return { authenticated: true, setupRequired: false, groups: { ...workspaceGroups, version: name } }
+    if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+      name = JSON.parse(String(init.body)).name
+      return { ...savedConnection, name }
+    }
+    if (path === "/api/groups")
+      return Response.json({ ...workspaceGroups, version: name }, { headers: { "Curatebrr-Sources": browserSources } })
+    if (path === "/api/connections") {
+      if (name === "Cinema") await delayed
+      return [{ ...savedConnection, name }]
+    }
+    if (path.startsWith("/api/requests/options?")) return arrOptions
+  }, "/connections")
+  await screen.findByRole("button", { name: "Edit Radarr" })
+  name = "Cinema"
+  await act(async () => {
+    sources[0].dispatchEvent(new Event("groups"))
+  })
+  expect(requests.filter(r => r.path === "/api/connections")).toHaveLength(2)
+  const old = screen.queryByRole("button", { name: "Edit Radarr" })
+  if (old) fireEvent.click(old)
+  expect(screen.queryByRole("dialog")).toBeNull()
+  await act(async () => release())
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Cinema" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByLabelText("Name")).toHaveProperty("value", "Cinema")
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Cinema edited" } })
+  fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+  await screen.findByRole("button", { name: "Edit Cinema edited" })
+  expect(requests.filter(r => r.method === "PUT").map(r => r.body)).toEqual([
+    expect.objectContaining({ groupVersion: "Cinema", name: "Cinema edited" }),
+  ])
+  expect(requests.filter(r => r.path === "/api/connections")).toHaveLength(3)
+})
+
+test.each([true, false])("reconnect catches up on streams across a save (save checks first: %s)", async saveFirst => {
+  const sources = mockLiveUpdates()
+  let name = "Radarr"
+  let written!: () => void
+  const write = new Promise<void>(resolve => {
+    written = resolve
+  })
+  const checks: (() => void)[] = []
+  let hold = false
+  const { requests } = serve(async (path, init) => {
+    if (path === "/auth/status")
+      return { authenticated: true, setupRequired: false, groups: { ...workspaceGroups, version: name } }
+    if (path.startsWith("/api/requests/options?")) return arrOptions
+    if (path === "/api/connections") return [{ ...savedConnection, name }]
+    if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+      name = "Cinema"
+      sources[0].dispatchEvent(new Event("groups"))
+      await write
+      return { ...savedConnection, name }
+    }
+    if (path === "/api/groups") {
+      if (hold) await new Promise<void>(resolve => checks.push(resolve))
+      return Response.json({ ...workspaceGroups, version: name }, { headers: { "Curatebrr-Sources": browserSources } })
+    }
+  }, "/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Radarr" }))
+  const feed = sources[0]
+  await act(async () => {
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  const dialog = within(await screen.findByRole("dialog"))
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Cinema" } })
+  fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+  await screen.findByLabelText("Edit Cinema")
+  hold = true
+  if (saveFirst) await act(async () => written())
+  await act(async () => {
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  if (!saveFirst) await act(async () => written())
+  expect(checks).toHaveLength(2)
+  const reads = () => requests.filter(r => r.path === "/api/streams").length
+  const before = reads()
+  await act(async () => {
+    feed.dispatchEvent(new Event("streams"))
+    checks[0]()
+  })
+  expect(reads()).toBe(before)
+  hold = false
+  await act(async () => {
+    for (const done of checks.slice(1)) done()
+  })
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(reads()).toBe(before + 1)
+  expect(sources).toHaveLength(1)
 })

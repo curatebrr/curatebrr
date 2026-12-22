@@ -97,7 +97,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   const arrHref = managed && connection ? arrTitleHref(connection.url, kind, data.titleSlug) : undefined
   const knownName = info?.title || status.data?.title || data?.title || record?.title || listed?.title
   const loading =
-    registry.isLoading ||
+    registry?.isLoading ||
     (!connection && status.isLoading) ||
     lookup.isLoading ||
     details.isLoading ||
@@ -263,7 +263,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
           {info?.tagline && <p className="title-tagline">{info.tagline}</p>}
           {overview && <p className="overview">{overview}</p>}
           {info?.collection && <p className="small muted">Part of {info.collection.name}</p>}
-          <QueryStatus pending={registry.isLoading} error={registry.error} retry={registry.refetch} />
+          {registry && <QueryStatus pending={registry.isLoading} error={registry.error} retry={registry.refetch} />}
           <QueryStatus pending={false} error={status.error} retry={status.refetch} />
           {tmdb && details.data?.status === "unavailable" && (
             <p className="small muted">

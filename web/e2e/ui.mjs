@@ -1249,6 +1249,20 @@ async function exercise() {
       artistVariant = status
     },
   })
+  const handoff = requests.length
+  await page.reload({ waitUntil: "domcontentloaded" })
+  await page.getByLabel("Search titles", { exact: true }).waitFor()
+  const returned = page.waitForResponse(response => new URL(response.url()).pathname === "/api/groups")
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+  assert.equal((await returned).status(), 200)
+  await page.getByRole("heading", { name: "Search", exact: true }).waitFor()
+  assert.deepEqual(
+    requests
+      .slice(handoff)
+      .filter(request => request.path.startsWith("/lidarr/"))
+      .map(r => r.path),
+    []
+  )
   passed("Complete request journeys in the existing workspace")
   await fixture("managed-title")
   for (const width of [390, 1440]) {
@@ -1662,16 +1676,14 @@ async function exercise() {
     { width: 1440, height: 900 },
   ]) {
     await step(`accepted TV: viewport ${viewport.width}`, () => page.setViewportSize(viewport))
-    assert.equal(
-      await titleRequest().getByRole("switch", { name: "Season 2", exact: true }).isEnabled(),
-      true,
-      "Other seasons remain usable after acceptance"
+    const season = titleRequest().getByRole("switch", { name: "Season 2", exact: true })
+    const all = titleRequest().getByRole("switch", { name: "All seasons", exact: true })
+    await until(
+      async () => (await season.isEnabled()) && (await all.isEnabled()),
+      "Season choices usable after preview"
     )
-    assert.equal(
-      await titleRequest().getByRole("switch", { name: "All seasons", exact: true }).isEnabled(),
-      true,
-      "All seasons remains usable after acceptance"
-    )
+    assert.equal(await season.isEnabled(), true, "Other seasons remain usable after acceptance")
+    assert.equal(await all.isEnabled(), true, "All seasons remains usable after acceptance")
     await step("accepted TV: switch to All seasons", () =>
       titleRequest().getByRole("switch", { name: "All seasons", exact: true }).click()
     )

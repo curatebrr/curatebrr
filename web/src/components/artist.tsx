@@ -1,4 +1,4 @@
-import { useTitleSources } from "@/lib/request-title"
+import { useTitleConnections, useTitleRequests, useTitleSources } from "@/lib/request-title"
 import { useFeatures } from "@/lib/groups"
 import { useOutsideSources } from "@/lib/outside-sources"
 import { Poster } from "@/components/poster"
@@ -407,25 +407,19 @@ export function ArtistPage() {
   const { allows } = useOutsideSources()
   const { foreignArtistId = "" } = useParams({ strict: false })
   const search = useSearch({ strict: false })
-  const registry = useQuery({ ...connectionOptions, enabled: features.artist })
-  const list = useQuery({ ...requestList(), enabled: features.artist })
-  const records =
-    list.data?.filter(
-      record =>
-        features.allows("requests", record.connectionId) &&
-        (record.kind === "artist" || record.kind === "release") &&
-        record.artistMbid.toLowerCase() === foreignArtistId.toLowerCase()
-    ) ?? []
-  const lidarrs = registry.data?.filter(c => c.kind === "lidarr" && features.allows("requests", c.id)) ?? []
+  const registry = useTitleConnections(features.artist)
+  const list = useTitleRequests(`artist:${foreignArtistId.toLowerCase()}`, features.artist && !!foreignArtistId)
+  const { records } = list
+  const lidarrs = registry?.data?.filter(c => c.kind === "lidarr" && features.allows("requests", c.id)) ?? []
   const record = shownRequest(records, search.requestId, search.connectionId)
   const [monitorSource, setMonitorSource] = useState<string>()
   const connection =
     lidarrs.find(c => c.id === (monitorSource ?? search.connectionId)) ??
     lidarrs.find(c => c.id === record?.connectionId) ??
-    lidarrs[0]
+    (list.isLoading && lidarrs.length > 1 ? undefined : lidarrs[0])
   const lookup = useQuery(artistSearch(connection?.id ?? "", foreignArtistId ? `lidarr:${foreignArtistId}` : ""))
   const artist = lookup.data?.find(item => item.foreignArtistId.toLowerCase() === foreignArtistId.toLowerCase())
-  useSessionGuard(registry.error || list.error || lookup.error)
+  useSessionGuard(registry?.error || list.error || lookup.error)
   const savedArtist = record?.kind === "artist" || record?.kind === "release" ? record.artist : undefined
   const artistName =
     artist?.artistName || savedArtist?.artistName || (record?.kind === "artist" ? record.title : undefined)
@@ -471,7 +465,7 @@ export function ArtistPage() {
           )}
         </header>
         <div className="title-body">
-          <QueryStatus pending={registry.isLoading} error={registry.error} retry={registry.refetch} />
+          {registry && <QueryStatus pending={registry.isLoading} error={registry.error} retry={registry.refetch} />}
           <QueryStatus pending={lookup.isFetching && !lookup.data} error={lookup.error} retry={lookup.refetch} />
           {lookup.data && !artist && (
             <p className="notice neutral" role="status">

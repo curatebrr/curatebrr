@@ -49,7 +49,7 @@ export function useFeatures() {
 export function features(data?: GroupResponse) {
   const resolved = data?.resolved
   const ready = (g: Group) => resolved?.groups[g].state === "ready"
-  const option = (g: Group, name: string) => resolved?.groups[g].options[name] === "ready"
+  const option = (g: Group, name: string) => ready(g) && resolved?.groups[g].options[name] === "ready"
   const allows = (g: Group, id: string) => ready(g) && !!resolved?.groups[g].connections[id]
   const requests = ready("requests"),
     playback = ready("playback"),
@@ -65,6 +65,8 @@ export function features(data?: GroupResponse) {
   const confirmation = option("refreshes", "confirmation"),
     comparison = option("refreshes", "comparison")
   const availability = option("requests", "availability")
+  const servers = playback || refreshes || availability || recentlyAdded
+  const mismatches = confirmation || comparison
   const shared = requests || playback || refreshes || recentlyAdded
   const home = recentlyAdded || discover || playback
   const multiple = [requests, playback, refreshes].filter(Boolean).length > 1
@@ -99,8 +101,26 @@ export function features(data?: GroupResponse) {
     discover,
     availability,
     recentlyAdded,
-    servers: playback || refreshes || availability || recentlyAdded,
-    mismatches: confirmation || comparison,
+    servers,
+    mismatches,
+    screens: {
+      home,
+      discover,
+      search: requests,
+      requests,
+      watching: playback,
+      stats: recording,
+      viewers: recording,
+      activity: refreshes,
+      mismatches,
+      servers,
+      connections: true,
+      account: true,
+      movie: shared,
+      tv: shared,
+      artist: shared,
+      missing: true,
+    },
     confirmation,
     comparison,
     tautulli: option("playback", "tautulli"),
@@ -116,11 +136,37 @@ export function features(data?: GroupResponse) {
   }
 }
 
+export type WorkspaceScreen = keyof ReturnType<typeof features>["screens"]
+
+export function liveQueries(data: GroupResponse, event: "message" | "streams") {
+  const f = features(data)
+  return ([area, key]: readonly unknown[]) => {
+    if (!f.shared || data.setupPending) return false
+    if (event === "streams") {
+      if (area === "streams") return f.playback
+      return f.recording && (area === "plays" || area === "stats" || (area === "ui" && key === "title-watch"))
+    }
+    if (area === "discover") return f.screens.discover
+    if (area === "requests") {
+      if (key === "title") return f.requests || f.refreshes
+      if (key === "artists") return f.artist
+      if (key === "approvals") return f.household
+      return f.requests && (key === "list" || key === "record")
+    }
+    if (area !== "ui") return false
+    if (key === "servers") return f.screens.servers
+    if (key === "mismatches") return f.screens.mismatches
+    if (key === "activity" || key === "events" || key === "title-refresh") return f.refreshes
+    if (key === "people" || key === "title-watch") return f.recording
+    return true
+  }
+}
+
 export const groupKey = ["groups"] as const
 const channelName = `curatebrr-groups-${appBase}`
-export function watchGroups(update: () => void) {
+export function watchGroups(update: () => void, onSave = update) {
   const channel = window.BroadcastChannel && new BroadcastChannel(channelName)
-  if (channel) channel.onmessage = update
+  if (channel) channel.onmessage = onSave
   const visible = () => {
     if (!document.hidden) update()
   }
@@ -142,11 +188,33 @@ export function readinessKey(data: GroupResponse) {
 }
 
 let sequence = 0
+let installed = 0
 export function groupSequence() {
   return sequence
 }
 
-export async function readGroups(client: QueryClient, body?: string): Promise<"changed" | "unchanged" | undefined> {
+let latestRead: ReturnType<typeof fetchGroups>
+function startRead(client: QueryClient, body?: string) {
+  latestRead = fetchGroups(client, body)
+  return latestRead
+}
+
+export async function readGroups(client: QueryClient, body?: string) {
+  // A reconnect can lose its turn to a save. Wait for the newer result
+  // before releasing held events, without starting a competing read.
+  let check = startRead(client, body)
+  let result = await check
+  while (!result && check !== latestRead) {
+    check = latestRead
+    result = await check.catch(() => undefined)
+  }
+  return result
+}
+
+async function fetchGroups(
+  client: QueryClient,
+  body?: string
+): Promise<"changed" | "unchanged" | "superseded" | undefined> {
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -157,16 +225,21 @@ export async function readGroups(client: QueryClient, body?: string): Promise<"c
     if (response.status === 409) throw new Error("Settings changed elsewhere. Reopen settings before saving.")
     if (!response.ok) throw new Error("Could not load group settings.")
     const data = groupSchema.parse(await response.json())
-    if (started !== sequence) return body ? readGroups(client) : undefined
-    if (!update(response.headers.get("Curatebrr-Sources") ?? "")) return readGroups(client)
-    return installGroups(client, data)
+    if (started === sequence) {
+      if (!update(response.headers.get("Curatebrr-Sources") ?? "")) return readGroups(client)
+      return installGroups(client, data)
+    }
+    if (body) return readGroups(client)
   } catch (error) {
     if (body || started === sequence) throw error
   }
+  // Navigation can install newer settings during a tab return. Resume only
+  // once the latest settings are known, never on a still-pending read.
+  if (installed === sequence) return "superseded"
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
-  sequence++
+  installed = ++sequence
   const old = client.getQueryData<GroupResponse>(groupKey)
   if (old && readinessKey(old) === readinessKey(data)) return "unchanged"
   if (old)
@@ -177,9 +250,12 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
   return "changed"
 }
 
-export async function refreshGroups(client: QueryClient) {
-  await readGroups(client)
+export async function refreshGroups(client: QueryClient): Promise<string | undefined> {
+  // A concurrent event can supersede the read after a connection write.
+  // Recheck if its settings are still pending. Never repeat the write.
+  if (!(await startRead(client))) return refreshGroups(client)
   notify()
+  return client.getQueryData<GroupResponse>(groupKey)?.version
 }
 export async function saveGroups(settings: Settings, version: string, client: QueryClient) {
   await readGroups(client, JSON.stringify({ settings, version }))

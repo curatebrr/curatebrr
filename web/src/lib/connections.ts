@@ -1,6 +1,6 @@
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
-import type { Group, Settings, Uses } from "@/lib/groups"
+import { groupKey, type GroupResponse, type Group, type Settings, type Uses } from "@/lib/groups"
 import { apiRequest } from "@/lib/ui-api"
 
 export const connectionKinds = [
@@ -75,9 +75,19 @@ export type ConnectionInput = {
   uses?: Uses
   groupVersion?: string
 }
-export const connectionOptions = queryOptions({
+export const connectionRegistry = queryOptions({
   queryKey: ["ui", "connections"],
-  queryFn: async () => z.array(connectionSchema).parse(await (await apiRequest("/api/connections")).json()),
+  queryFn: async ({ client }) => {
+    // Pair rows with the settings used to request them, even if a newer
+    // settings event arrives while the list is in flight.
+    const version = client.getQueryData<GroupResponse>(groupKey)?.version
+    const rows = z.array(connectionSchema).parse(await (await apiRequest("/api/connections")).json())
+    return { version, rows }
+  },
+})
+export const connectionOptions = queryOptions({
+  ...connectionRegistry,
+  select: data => data.rows,
 })
 
 export const groupNames = { requests: "Requests", playback: "Playback", refreshes: "Refreshes" }

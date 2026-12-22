@@ -6,7 +6,7 @@ Open Search with the single field focused. Match any request status by connectio
 
 ## Saved title reads
 
-Save one movie on two Radarr connections and another movie on one. As the owner, compare `GET /api/requests?identity=tmdb:42` (using the saved TMDB ID) with the matching rows of `GET /api/requests`. Check both request IDs, connection IDs, order, playback and file evidence. Open both IDs with `GET /api/requests/{id}`. Repeat with `tvdb:` for a series. Run `go test ./internal/api ./internal/requests -run 'Bookmark|SavedRequestDuringAtomicComparison|FreshCatalogResolvesEachSeasonReceipt|HouseholdLegacy|RequestWatchedProgress'`. Verify New downloads separately with the household journey below.
+Save one movie on two Radarr connections and another movie on one. As the owner, compare `GET /api/requests?identity=tmdb:42` (using the saved TMDB ID) with the matching rows of `GET /api/requests`. Check both request IDs, connection IDs, order, playback and file evidence. Open both IDs with `GET /api/requests/{id}`. Repeat with `tvdb:` for a series and `artist:<MusicBrainz ID>` for an artist with releases on two Lidarr connections. Check upper and lower case and verify that each bookmark uses only its scoped list. The artist list makes no live library reads. Run `go test ./internal/api ./internal/requests -run 'Bookmark|SavedRequestDuringAtomicComparison|FreshCatalogResolvesEachSeasonReceipt|HouseholdLegacy|RequestWatchedProgress'`. Verify New downloads separately with the household journey below.
 
 ## Approval storage
 

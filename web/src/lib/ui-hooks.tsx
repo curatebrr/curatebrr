@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query"
+import { type InvalidateQueryFilters, useQueryClient } from "@tanstack/react-query"
 import { useNavigate } from "@tanstack/react-router"
 import { useEffect, useRef, useState } from "react"
 import { AuthRequestError, isUnauthorized } from "@/lib/auth"
@@ -14,7 +14,7 @@ export function useSessionGuard(error: unknown) {
     }
   }, [error, navigate, client])
 }
-export function useAction() {
+export function useAction(invalidate: InvalidateQueryFilters = { queryKey: ["ui"] }) {
   const [pending, setPending] = useState(false)
   const [message, setMessage] = useState("")
   const [error, setError] = useState<unknown>(null)
@@ -31,7 +31,7 @@ export function useAction() {
       await action()
       setMessage(success)
       after?.()
-      await client.invalidateQueries({ queryKey: ["ui"] })
+      await client.invalidateQueries(invalidate)
     } catch (cause) {
       setError(cause)
     } finally {

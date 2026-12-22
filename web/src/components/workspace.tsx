@@ -1,4 +1,4 @@
-import { useFeatures, useGroups, readinessKey } from "@/lib/groups"
+import { useFeatures, useGroups, readinessKey, type WorkspaceScreen } from "@/lib/groups"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useLocation, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router"
@@ -25,11 +25,10 @@ import {
 import { type ReactNode, type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { HomeScreen } from "@/components/home"
 import { TMDBAttribution } from "@/components/tmdb-attribution"
-import { setLive, resetLive, streamsOptions } from "@/lib/watch"
+import { streamsOptions } from "@/lib/watch"
 import { mismatchOptions, serverOptions } from "@/lib/ui-api"
 import { ownerOptions, signOut } from "@/lib/auth"
 import { useQueryClient } from "@tanstack/react-query"
-import { appPath } from "@/lib/app-path"
 
 type Period = "7d" | "30d"
 const periodKey = "curatebrr.home.period"
@@ -65,23 +64,6 @@ const destinations = [
   { path: "/account", name: "Account", icon: User },
 ] as const
 
-export type WorkspaceScreen =
-  | "home"
-  | "activity"
-  | "discover"
-  | "search"
-  | "requests"
-  | "watching"
-  | "stats"
-  | "viewers"
-  | "mismatches"
-  | "servers"
-  | "connections"
-  | "account"
-  | "movie"
-  | "tv"
-  | "artist"
-  | "missing"
 const names = {
   home: "Home",
   discover: "Discover",
@@ -100,84 +82,7 @@ const names = {
   artist: "Artist",
   missing: "Page not found",
 }
-function LiveUpdates({ setReady, sync }: { setReady: (ready: boolean) => void; sync: () => Promise<boolean> }) {
-  const client = useQueryClient()
-  const [live, setConnected] = useState<boolean>()
-  useEffect(() => {
-    if (typeof EventSource === "undefined") return
-    const source = new EventSource(appPath("/api/events"))
-    const fallback = window.setTimeout(() => setReady(true), 400)
-    const refresh = (first: boolean) => {
-      for (const queryKey of [
-        ["ui"],
-        ["requests", "record"],
-        ["requests", "title"],
-        ["requests", "list"],
-        ["requests", "approvals"],
-        ["requests", "artists"],
-        ["discover"],
-      ]) {
-        if (first) {
-          void client.resetQueries({
-            queryKey,
-            fetchStatus: "fetching",
-            predicate: query => query.state.status === "pending",
-          })
-        }
-        void client.invalidateQueries({ queryKey, predicate: query => !first || query.state.data !== undefined })
-      }
-    }
-    let opened = false
-    let initialMessage = false
-    let checking = false
-    const streams = () => {
-      void client.invalidateQueries({ queryKey: ["streams"] })
-      void client.invalidateQueries({ queryKey: ["plays"] })
-      void client.invalidateQueries({ queryKey: ["stats"] })
-    }
-    const reconnect = async () => {
-      checking = true
-      if (await sync()) {
-        streams()
-        refresh(false)
-      }
-      checking = false
-    }
-    source.onopen = () => {
-      initialMessage = true
-      if (!opened) refresh(true)
-      window.clearTimeout(fallback)
-      setReady(true)
-      setLive(true)
-      setConnected(true)
-      if (opened) void reconnect()
-      opened = true
-    }
-    source.onerror = () => {
-      opened = true
-      window.clearTimeout(fallback)
-      setReady(true)
-      setLive(false)
-      setConnected(false)
-      if (source.readyState === EventSource.CLOSED) void sync()
-    }
-    source.addEventListener("streams", () => {
-      if (!checking) streams()
-    })
-    source.addEventListener("groups", () => void sync())
-    source.onmessage = () => {
-      if (initialMessage) {
-        initialMessage = false
-        return
-      }
-      if (!checking) refresh(false)
-    }
-    return () => {
-      window.clearTimeout(fallback)
-      source.close()
-      resetLive()
-    }
-  }, [client, setReady, sync])
+function LiveUpdates({ live }: { live: boolean | undefined }) {
   return (
     <span className="live-status" data-live={live} role="status">
       <span className="live-label">
@@ -254,11 +159,13 @@ function useReturnFocus() {
 export function Workspace({
   screen,
   children,
-  sync,
+  live,
+  ready,
 }: {
   screen: WorkspaceScreen
   children?: ReactNode
-  sync: () => Promise<boolean>
+  live: boolean | undefined
+  ready: boolean
 }) {
   const router = useRouter()
   const rememberLink = useReturnFocus()
@@ -267,28 +174,10 @@ export function Workspace({
   const destination = useRouterState({ select: state => state.location.pathname })
   const f = useFeatures()
   const groups = useGroups()
-  const visible = {
-    home: f.home,
-    discover: f.discover,
-    search: f.requests,
-    requests: f.requests,
-    watching: f.playback,
-    stats: f.recording,
-    viewers: f.recording,
-    activity: f.refreshes,
-    mismatches: f.mismatches,
-    servers: f.servers,
-    connections: true,
-    account: true,
-    movie: f.shared,
-    tv: f.shared,
-    artist: f.shared,
-    missing: true,
-  }
   const pages = destinations.filter(page =>
     page.path === "/"
       ? f.home && (f.landing === "/" || f.recentlyAdded)
-      : visible[page.path.slice(1) as WorkspaceScreen]
+      : f.screens[page.path.slice(1) as WorkspaceScreen]
   )
   const tabs = pages.filter(
     page => "tab" in page || (page.path === "/watching" && !f.recording) || (page.path === "/connections" && !f.shared)
@@ -297,10 +186,9 @@ export function Workspace({
   const watching = useSearch({ from: "/watching", shouldThrow: false })
   const statsSearch = screen === "home" && period === "7d" ? { period } : {}
   const owner = useQuery(ownerOptions)
-  const [ready, setReady] = useState(() => screen !== "home" || typeof EventSource === "undefined")
-  const mismatches = useQuery({ ...mismatchOptions, enabled: ready && f.mismatches })
-  const servers = useQuery({ ...serverOptions, enabled: ready && f.refreshes })
-  const streams = useQuery({ ...streamsOptions, enabled: f.playback })
+  const mismatches = useQuery({ ...mismatchOptions, enabled: ready && f.screens.mismatches })
+  const servers = useQuery({ ...serverOptions, enabled: ready && f.screens.activity })
+  const streams = useQuery({ ...streamsOptions, enabled: f.screens.watching })
   const streamCount = streams.data ? streams.data.count : streams.error ? null : undefined
   const mismatchCount = f.mismatches ? (mismatches.data?.items.length ?? 0) : 0
   const heldCount = f.refreshes
@@ -586,7 +474,7 @@ export function Workspace({
             </Link>
           )}
           <div className="right">
-            {f.shared && <LiveUpdates setReady={setReady} sync={sync} />}
+            {f.shared && <LiveUpdates live={live} />}
             {f.recording && (
               <Link
                 className="history-link"
@@ -625,7 +513,7 @@ export function Workspace({
             )}
           </div>
         </header>
-        <div className="reading-pane" data-scroll-restoration-id="workspace">
+        <div className="reading-pane" data-scroll-restoration-id="workspace" inert={menuOpen}>
           <main className="content" id="content" tabIndex={-1} onClickCapture={rememberLink}>
             {loading && (
               <div className="route-loading" role="status">
@@ -637,7 +525,7 @@ export function Workspace({
               </div>
             )}
             {action.feedback}
-            {!visible[screen] ? (
+            {!f.screens[screen] ? (
               <section className="search-intro">
                 <h1>Turned off</h1>
                 <p>This page is unavailable with your current settings.</p>

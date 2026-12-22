@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, expect, test, vi } from "vitest"
 import { ConnectionsScreen } from "@/components/connections"
 import { GroupChooser, ManageGroups } from "@/components/groups"
-import { GroupContext, type GroupResponse } from "@/lib/groups"
+import { GroupContext, groupKey, type GroupResponse } from "@/lib/groups"
 
 vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn(), useSearch: () => ({}) }))
 
@@ -57,6 +57,7 @@ function fixture(): GroupResponse {
 function show(data: GroupResponse, children: React.ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   function view(value: GroupResponse) {
+    client.setQueryData(groupKey, value)
     return (
       <QueryClientProvider client={client}>
         <GroupContext.Provider value={value}>{children}</GroupContext.Provider>

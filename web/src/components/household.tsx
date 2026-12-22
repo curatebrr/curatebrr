@@ -230,9 +230,10 @@ export function Household({ requester }: { requester: RequesterSession }) {
     queryFn: async ({ signal }) => {
       const next = await householdScreens(signal)
       const previous = client.getQueryData<HouseholdScreens>(queryKey)
-      if (!signal.aborted && previous && JSON.stringify(previous) !== JSON.stringify(next)) {
-        client.removeQueries({ queryKey: ["household", requester.username] })
-      }
+      if (signal.aborted || !previous) return next
+      const scope = { queryKey: ["household", requester.username] }
+      if (JSON.stringify(previous) !== JSON.stringify(next)) client.removeQueries(scope)
+      else if (!next.paused) void client.refetchQueries({ ...scope, type: "active", stale: true })
       return next
     },
     retry: false,

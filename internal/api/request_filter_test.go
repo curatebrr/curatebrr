@@ -5,6 +5,7 @@ package api_test
 import (
 	"database/sql"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,4 +85,42 @@ func TestBookmarkSkipsUnrelatedCatalogFiles(t *testing.T) {
 	require.Equal(t, "confirmed", rows[0].ProgressStatus)
 	require.Len(t, rows[0].MediaServers, 1)
 	require.True(t, rows[0].MediaServers[0].InLibrary)
+}
+
+func TestOwnerArtistBookmarkIncludesReleasesAcrossLidarrConnections(t *testing.T) {
+	f := confirmationAPI(t)
+	ctx := t.Context()
+	const artist = "5b11f4ce-a62d-471e-81fc-a69a8278c7da"
+	const other = "a74b1b7f-71a5-4011-9441-d0b5e4122711"
+	for _, name := range []string{"Music", "Archive"} {
+		c, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: name, URL: "http://" + name + ".invalid"}, "fixture")
+		require.NoError(t, err)
+		for _, item := range []struct{ artist, release string }{{artist, ""}, {strings.ToUpper(artist), other}, {other, ""}} {
+			_, err := f.db.BeginMusicRequest(ctx, store.MusicRequest{OwnerID: "owner", ConnectionID: c.ID, ArrGeneration: c.ArrGeneration, ArtistMbid: item.artist, ReleaseGroupID: item.release})
+			require.NoError(t, err)
+		}
+	}
+	list := func(query string) []map[string]any {
+		w := f.call("GET", "/api/requests"+query, nil, true)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &rows))
+		return rows
+	}
+	all := list("")
+	require.Len(t, all, 6)
+	var want []map[string]any
+	for _, row := range all {
+		if strings.EqualFold(row["artistMbid"].(string), artist) {
+			require.NotContains(t, row, "libraryStatus")
+			want = append(want, row)
+		}
+	}
+	require.Len(t, want, 4)
+	for _, id := range []string{artist, strings.ToUpper(artist)} {
+		require.Equal(t, want, list("?identity=artist:"+id))
+	}
+	for _, bad := range []string{"artist:", "artist:42", "artist:" + artist + "x", "artist:" + artist + "&identity=tvdb:42", "artist:" + artist + "&identity=%zz"} {
+		require.Equal(t, 400, f.call("GET", "/api/requests?identity="+bad, nil, true).Code, bad)
+	}
 }

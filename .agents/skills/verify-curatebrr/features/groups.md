@@ -11,6 +11,21 @@ Owners choose groups after setup and revise them in Connections.
 - `groups-preview` checks all eight combinations against the local connections. Reloading the settings shows no saved changes.
 - `groups-home` checks only the enabled landing reads at 1440 and 390 pixels for no connections, Radarr, Silo and both.
 
+## Owner bookmarks and live updates
+
+Run on a fresh seeded instance. Only the first event connection receives a proxy 502. Check that Activity recovers after a settings save in another tab, receives a real refresh, and keeps one stream across returns and a native reconnect. At 1440, 1280, 768 and 390 pixels check that Back preserves Interstellar and its source, that Requests makes no disabled reads and that every list read on the movie has its TMDB identity.
+
+```sh
+V=.agents/skills/verify-curatebrr/scripts/verify.mjs
+node "$V" start --tmdb
+node "$V" doctor
+python3 .agents/skills/verify-curatebrr/scripts/request-watch-seed.py seed
+python3 .agents/skills/verify-curatebrr/scripts/request-watch-seed.py repair-confirmed
+node "$V" drive owner-live
+node "$V" doctor
+node "$V" stop
+```
+
 ## How to get to it (user POV)
 
 Set up the owner and add connections in Connections on the old binary. Sign in on the upgraded binary. With no connections expect Connections, with Radarr expect Discover, with Silo expect Playing and with both expect Home. The preview is available only through the owner API.
