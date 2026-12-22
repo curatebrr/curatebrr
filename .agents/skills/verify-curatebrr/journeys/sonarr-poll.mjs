@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 import { execFileSync } from "node:child_process"
+import { readFileSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 export default async function ({ page, appURL, api, upstream, restart, capture, until, assert }) {
@@ -26,16 +28,40 @@ export default async function ({ page, appURL, api, upstream, restart, capture, 
 
   upstream.route("GET /sonarr/api/v3/series/lookup", 200, [{ tvdbId: 393189, title: "Andor", year: 2022, seasons: [] }])
   upstream.route("GET /sonarr/api/v3/series", 200, [])
-  upstream.route("GET " + series, 404, {})
+  const progress = page.locator('section[aria-labelledby="request-heading"]')
+  const showRequest = async () => {
+    await page.goto(appURL + "/requests")
+    await page.getByRole("link", { name: "View request: Andor", exact: true }).click()
+    await progress.waitFor()
+  }
+  await showRequest()
+  await page.locator('.live-status[data-live="true"]').first().waitFor({ state: "attached" })
+  await capture("open-request", "The requested show has no error before the poll", progress)
+  const { scratch } = JSON.parse(readFileSync(".evidence/verify/instance.json", "utf8"))
+  const routes = join(scratch, "routes.json")
+  const overrides = JSON.parse(readFileSync(routes, "utf8"))
+  overrides["GET " + series] = { status: 404, body: {}, delayMs: 1500 }
+  writeFileSync(routes, JSON.stringify(overrides))
   for (const [phase, status] of [["removed", 200], ["offline", 503], ["recovered", 200]]) {
     upstream.route("GET " + history, status, [])
+    const previous = await request()
     const start = upstream.requests().length
-    await restart()
+    if (phase === "removed") {
+      const response = await fetch(appURL + "/webhooks/arr/" + (await sonarr()).id, {
+        method: "POST",
+        headers: { Authorization: "Basic " + Buffer.from("fixture-webhook-user:fixture-webhook-password").toString("base64") },
+        body: JSON.stringify({ eventType: "Download" }),
+      })
+      assert.equal(response.status, 204)
+    } else {
+      upstream.route("GET " + series, 404, {})
+      await restart()
+    }
     const failed = status === 503
     const reads = () => upstream.requests().slice(start).filter(r => r.path.startsWith("/sonarr/"))
     await until(async () => {
       if (failed) return (await sonarr()).health.lastError?.includes("503")
-      return reads().some(r => r.path === series) && (await request()).problem.includes("404")
+      return (await request()).updatedAt !== previous.updatedAt
     }, phase)
     const expected = [["GET", history, status]]
     if (!failed) expected.push(["GET", series, 404])
@@ -48,13 +74,11 @@ export default async function ({ page, appURL, api, upstream, restart, capture, 
     if (failed) assert.match(connection.health.lastError, /503/)
     else assert.ok(!connection.health.lastError)
 
+    if (phase !== "removed") await showRequest()
+    await progress.getByText(saved.problem, { exact: true }).waitFor()
+    await capture(phase + "-request", "Andor shows the series 404", progress)
     await page.goto(appURL + "/connections")
     await row.getByText(failed ? "Poll failed" : "Poll healthy", { exact: true }).waitFor()
     await capture(phase + "-connection", "Sonarr history returned " + status, row)
-    await page.goto(appURL + "/requests")
-    await page.getByRole("link", { name: "View request: Andor", exact: true }).click()
-    const progress = page.locator('section[aria-labelledby="request-heading"]')
-    await progress.getByText(saved.problem, { exact: true }).waitFor()
-    await capture(phase + "-request", "Andor still shows the series 404", progress)
   }
 }

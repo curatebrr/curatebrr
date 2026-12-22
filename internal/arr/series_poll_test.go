@@ -47,12 +47,14 @@ func TestMissingSeriesDoesNotFailSonarrHistoryPoll(t *testing.T) {
 	const history = "/api/v3/history/since"
 	const series = "/api/v3/series/42"
 	var reads []string
+	var requestChanges <-chan struct{}
 	var historyStatus, runs int
 	remote := reviewTransport(func(r *http.Request) (*http.Response, error) {
 		require.Equal(t, http.MethodGet, r.Method)
 		reads = append(reads, r.URL.Path)
 		status := historyStatus
 		if r.URL.Path == series {
+			requestChanges = db.UIChanges()
 			status = http.StatusNotFound
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("[]"))}, nil
@@ -80,6 +82,11 @@ func TestMissingSeriesDoesNotFailSonarrHistoryPoll(t *testing.T) {
 			require.Contains(t, connection.Health.LastError, "503")
 		} else {
 			require.Equal(t, []string{history, series}, reads)
+			select {
+			case <-requestChanges:
+			default:
+				t.Fatal("no UI notification after the missing series was saved")
+			}
 			require.Equal(t, 1, runs)
 			require.NoError(t, pollErr)
 			require.False(t, connection.Health.Unhealthy)
