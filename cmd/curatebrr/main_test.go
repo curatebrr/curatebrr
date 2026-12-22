@@ -70,6 +70,12 @@ func TestServeDrainsBeforeReturning(t *testing.T) {
 			a, err := newApp(db, cfg, schedule, zerolog.Nop())
 			require.NoError(t, err)
 
+			cleanupStopped := make(chan struct{})
+			stopCleanup := a.cancelCleanup
+			a.cancelCleanup = func() { stopCleanup(); close(cleanupStopped) }
+			joined := make(chan struct{})
+			wait := a.waitForBackground
+			a.waitForBackground = func() { wait(); close(joined) }
 			started := make(chan string, len(a.workers))
 			var running atomic.Int32
 			for i, w := range a.workers {
@@ -141,6 +147,11 @@ func TestServeDrainsBeforeReturning(t *testing.T) {
 				t.Fatalf("returned before handler finished: %v", err)
 			case <-time.After(20 * time.Millisecond):
 			}
+			select {
+			case <-cleanupStopped:
+			case <-deadline.Done():
+				t.Fatal("cleanup was not cancelled before draining handlers")
+			}
 			allowReturn()
 			require.NoError(t, <-response)
 			select {
@@ -154,6 +165,11 @@ func TestServeDrainsBeforeReturning(t *testing.T) {
 				t.Fatal("shutdown stalled")
 			}
 			require.Zero(t, running.Load())
+			select {
+			case <-joined:
+			default:
+				t.Fatal("returned without joining background work")
+			}
 		})
 	}
 }
@@ -170,7 +186,7 @@ func TestWorkerErrorDoesNotStopSiblings(t *testing.T) {
 	a := app{router: chi.NewRouter(), workers: []worker{
 		{"failed", func(context.Context) error { return errors.New("worker failed") }},
 		{"sibling", func(ctx context.Context) error { <-ctx.Done(); <-release; return ctx.Err() }},
-	}, waitForBackground: func() {}}
+	}, cancelCleanup: func() {}, waitForBackground: func() {}}
 	done := make(chan error, 1)
 	logger := zerolog.New(zerolog.SyncWriter(&log)).Hook(zerolog.HookFunc(func(_ *zerolog.Event, level zerolog.Level, _ string) {
 		if level == zerolog.ErrorLevel {

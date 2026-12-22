@@ -175,6 +175,7 @@ func periodic(name string, interval time.Duration, run func(context.Context, <-c
 type app struct {
 	router            chi.Router
 	workers           []worker
+	cancelCleanup     func()
 	waitForBackground func()
 }
 
@@ -196,6 +197,7 @@ func (a *app) serve(parent context.Context, listener net.Listener, logger zerolo
 	stopped := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
+		a.cancelCleanup()
 		logger.Info().Msg("HTTP server stopping")
 		stopped <- server.Shutdown(context.WithoutCancel(ctx))
 	}()
@@ -272,6 +274,7 @@ func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logge
 			{"Confirmation passes", refreshes.RunPasses},
 			{"Album confirmations", refreshes.RunAlbumChecks},
 		},
+		cancelCleanup: signIn.CancelCleanup,
 		waitForBackground: func() {
 			watchService.WaitForStreams()
 			art.WaitForImages()
