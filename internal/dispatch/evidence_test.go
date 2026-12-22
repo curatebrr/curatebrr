@@ -822,7 +822,7 @@ func TestReplacementPreservesSiblingReceipt(t *testing.T) {
 					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
 				}), dispatch.WithAnchorPath(f.anchor), dispatch.WithClock(f.db.RequestTime))
 				f.now = f.now.Add(2 * time.Minute)
-				require.Error(t, deny.Dispatch(ctx, f.now))
+				require.ErrorContains(t, deny.Dispatch(ctx, f.now), "HTTP 403")
 				require.NoError(t, f.db.Close())
 				f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
 				require.NoError(t, err)
@@ -837,7 +837,7 @@ func TestReplacementPreservesSiblingReceipt(t *testing.T) {
 			for _, row := range f.records(t) {
 				if row.ServerID == plex.ID {
 					require.Equal(t, store.ConfirmationConfirmed, row.State)
-					require.Equal(t, title.Files, row.Expected)
+					require.Equal(t, []store.ArrFile{first, second}, row.Expected)
 					require.Equal(t, firstAt, row.ConfirmedAt(first))
 					require.Equal(t, f.now, row.ConfirmedAt(second))
 					return
