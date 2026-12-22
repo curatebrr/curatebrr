@@ -26,7 +26,7 @@ func TestGroupPreviewIsLocalAndReadOnly(t *testing.T) {
 	arr, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "https://example.invalid/private"}, "never-public")
 	require.NoError(t, err)
 	var router routerOptions
-	WithGroups(db, groups.Providers{})(&router)
+	WithGroups(db)(&router)
 	send := func(method, path string, body any, status int) store.GroupView {
 		t.Helper()
 		data, err := json.Marshal(body)
@@ -80,7 +80,7 @@ func TestOwnerGroupActivation(t *testing.T) {
 	require.NoError(t, db.RotateAPIKey(ctx, "owner", hex.EncodeToString(digest[:])))
 	var wakes []string
 	registry := connections.New(db, nil, zerolog.Nop(), connections.WithArrAdded(func(id string) { wakes = append(wakes, id) }))
-	router, err := NewRouter(auth.New(db, false), registry, WithGroups(db, providers))
+	router, err := NewRouter(auth.New(db, false), registry, WithGroups(db))
 	require.NoError(t, err)
 	send := func(method, path string, body any, status int) *httptest.ResponseRecorder {
 		t.Helper()

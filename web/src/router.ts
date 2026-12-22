@@ -1,5 +1,7 @@
 import {
   installGroups,
+  groupSequence,
+  readinessKey,
   features,
   groupKey,
   GroupContext,
@@ -14,11 +16,12 @@ import {
   lazyRouteComponent,
   Outlet,
   useMatches,
+  useRouter,
   createRouter,
   redirect,
   type RouterHistory,
 } from "@tanstack/react-router"
-import { createElement, lazy, Suspense, useLayoutEffect, useState, type ReactNode } from "react"
+import { createElement, lazy, Suspense, useCallback, useLayoutEffect, useState, type ReactNode } from "react"
 import { flushSync } from "react-dom"
 import { Workspace, type WorkspaceScreen } from "@/components/workspace"
 import { AuthLayout } from "@/components/auth-layout"
@@ -39,7 +42,6 @@ const rootRoute = createRootRouteWithContext<{
 }>()({
   component: AppLayout,
   beforeLoad: async ({ context, location }) => {
-    const previous = context.queryClient.getQueryData<GroupResponse>(groupKey)
     const read = context.readStatus()
     const status = await read.status
     if (status.authenticated && status.requester) {
@@ -56,9 +58,9 @@ const rootRoute = createRootRouteWithContext<{
       throw redirect({ href: signInReturnTo(new URLSearchParams(location.searchStr).get("returnTo")), replace: true })
     }
     const current = context.queryClient.getQueryData<GroupResponse>(groupKey)
-    const groups = current !== previous ? current : status.groups
-    if (status.authenticated && !groups) throw missingGroups
-    if (groups) installGroups(context.queryClient, groups)
+    const groups = status.groups && status.groupSequence !== groupSequence() && current ? current : status.groups
+    if (status.authenticated && !status.groups) throw missingGroups
+    if (groups && groups !== current) installGroups(context.queryClient, groups)
     const access = features(groups)
     if (groups && !groups.setupPending && location.pathname === "/" && !location.searchStr && access.landing !== "/")
       throw redirect({ to: access.landing, replace: true })
@@ -67,7 +69,7 @@ const rootRoute = createRootRouteWithContext<{
   pendingComponent: () => createElement(AuthLayout, { title: "Checking sign-in", description: "Please wait." }),
   errorComponent: ({ error }) =>
     error === missingGroups
-      ? createElement(SettingsUnavailable)
+      ? createElement(SettingsUnavailable, { startup: true })
       : createElement(AuthLayout, {
           title: "Unable to check sign-in",
           description: "Sign-in is currently unavailable.",
@@ -102,7 +104,20 @@ function HouseholdPage() {
 }
 
 const GroupChooser = lazy(async () => ({ default: (await import("@/components/groups")).GroupChooser }))
-function SettingsUnavailable() {
+function watchOwnerGroups(update: () => void) {
+  const stop = watchGroups(update)
+  window.addEventListener("online", update)
+  return () => {
+    window.removeEventListener("online", update)
+    stop()
+  }
+}
+
+function SettingsUnavailable({ startup = false }: { startup?: boolean }) {
+  const router = useRouter()
+  useLayoutEffect(() => {
+    if (startup) return watchOwnerGroups(() => void router.invalidate())
+  }, [router, startup])
   return createElement(
     "button",
     { type: "button", className: "btn", onClick: () => window.location.reload() },
@@ -114,15 +129,33 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
   const client = useQueryClient()
   const { data } = useQuery<GroupResponse>({ queryKey: groupKey, queryFn: skipToken })
   const [failed, setFailed] = useState(false)
+  const router = useRouter()
+  const sync = useCallback(async () => {
+    const before = client.getQueryData<GroupResponse>(groupKey)
+    try {
+      const result = await readGroups(client)
+      if (!result) return false
+      setFailed(false)
+      const after = client.getQueryData<GroupResponse>(groupKey)
+      if (
+        router.state.location.pathname === "/discover" &&
+        features(before).discover &&
+        features(after).landing === "/search"
+      ) {
+        void router.navigate({ to: "/search", replace: true })
+      }
+      return result === "unchanged"
+    } catch {
+      setFailed(true)
+      return false
+    }
+  }, [client, router])
   useLayoutEffect(() => {
     if (!data) return
-    const sync = () =>
-      void readGroups(client).then(
-        () => setFailed(false),
-        () => setFailed(true)
-      )
-    return watchGroups(sync)
-  }, [client, data])
+    return watchOwnerGroups(async () => {
+      if (await sync()) void client.refetchQueries({ type: "active", stale: true })
+    })
+  }, [client, data, sync])
   return createElement(
     GroupContext.Provider,
     { value: data },
@@ -132,10 +165,10 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
         ? createElement(Suspense, null, createElement(GroupChooser))
         : createElement(
             Workspace,
-            { screen },
+            { screen, sync },
             screen === "home"
               ? undefined
-              : createElement(Outlet, { key: screen === "connections" ? screen : data.version })
+              : createElement(Outlet, { key: screen === "connections" ? screen : readinessKey(data) })
           )
   )
 }
@@ -397,6 +430,12 @@ const routeTree = rootRoute.addChildren([
 ])
 
 export function createAppRouter(history?: RouterHistory, queryClient = new QueryClient(), initial?: InitialStatus) {
+  const defaults = queryClient.getDefaultOptions()
+  const automatic = () => !queryClient.getQueryData(groupKey)
+  queryClient.setDefaultOptions({
+    ...defaults,
+    queries: { refetchOnWindowFocus: automatic, refetchOnReconnect: automatic, ...defaults.queries },
+  })
   return createRouter({
     routeTree,
     basepath: appBase,

@@ -53,7 +53,7 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	anchor := &uiAnchor{present: true}
 	ui := webui.New(db, commands, anchor, "/test/anchor", 2*time.Minute, time.Hour).WithWatch(watch.New(db, zerolog.Nop(), nil))
 	requestService := requests.New(db, zerolog.Nop(), nil)
-	router, err := api.NewRouter(auth.New(db, false), nil, api.WithGroups(db, groups.Providers{}), api.WithWebUI(ui.Routes()), api.WithActivity(http.HandlerFunc(requestService.Activity)))
+	router, err := api.NewRouter(auth.New(db, false), nil, api.WithGroups(db), api.WithWebUI(ui.Routes()), api.WithActivity(http.HandlerFunc(requestService.Activity)))
 	require.NoError(t, err)
 	request := func(method, path string) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), method, path, nil)

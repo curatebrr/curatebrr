@@ -18,7 +18,7 @@ type groupUpdate struct {
 }
 
 // WithGroups mounts owner settings, including a local preview that never saves.
-func WithGroups(db *store.Store, providers groups.Providers) Option {
+func WithGroups(db *store.Store) Option {
 	return func(options *routerOptions) {
 		r := chi.NewRouter()
 		handle := func(w http.ResponseWriter, r *http.Request) {
@@ -30,7 +30,7 @@ func WithGroups(db *store.Store, providers groups.Providers) Option {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Group settings unavailable"})
 				return
 			}
-			view := snapshot.View(providers)
+			view := db.GroupView(snapshot)
 			if value := view.BrowserSources(); value != "" {
 				w.Header().Set("Curatebrr-Sources", value)
 			}
@@ -44,7 +44,7 @@ func WithGroups(db *store.Store, providers groups.Providers) Option {
 					return
 				}
 				snapshot.Settings = preview
-				view = snapshot.View(providers)
+				view = db.GroupView(snapshot)
 				view.Active = false
 			}
 			writeJSON(w, http.StatusOK, view)

@@ -271,15 +271,15 @@ type GroupView struct {
 	Kinds        map[string]string      `json:"kinds"`
 }
 
-// View resolves the selection and its prerequisites from the same read.
-func (snap GroupSnapshot) View(p groups.Providers) GroupView {
+// GroupView resolves the selection and its prerequisites from the same read.
+func (s *Store) GroupView(snap GroupSnapshot) GroupView {
 	kinds := make(map[string]string, len(snap.Connections))
 	for id, c := range snap.Connections {
 		kinds[id] = c.Kind
 	}
 	return GroupView{
 		Active: true, Chosen: true, Origin: snap.Origin,
-		Settings: snap.Settings, Revisions: snap.Revisions, Resolved: snap.Settings.Resolve(snap.Connections, p),
+		Settings: snap.Settings, Revisions: snap.Revisions, Resolved: s.resolve(snap),
 		SetupPending: snap.SetupPending, Version: snap.Version, Kinds: kinds,
 	}
 }
@@ -290,7 +290,7 @@ func (s *Store) OwnerGroups(ctx context.Context) (GroupView, error) {
 	if err != nil {
 		return GroupView{}, err
 	}
-	return snap.View(s.providers), nil
+	return s.GroupView(snap), nil
 }
 
 // BrowserSources returns the permissions in this view without a second settings read.

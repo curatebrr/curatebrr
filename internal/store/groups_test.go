@@ -62,7 +62,7 @@ func TestGroupInstallOrigin(t *testing.T) {
 				snap, err := db.GroupSettings(ctx)
 				require.NoError(t, err)
 				require.Equal(t, tc.origin, snap.Origin)
-				require.True(t, snap.View(providers).Chosen)
+				require.True(t, db.GroupView(snap).Chosen)
 				require.False(t, snap.SetupPending)
 				require.True(t, snap.Settings.Groups[groups.Playback].Enabled)
 				require.Len(t, snap.Revisions, 3)
@@ -117,7 +117,7 @@ func TestGroupSettingsRetainWorkAndFenceChanges(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	after, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
-	require.True(t, after.View(groups.Providers{}).Chosen)
+	require.True(t, db.GroupView(after).Chosen)
 	require.Equal(t, next, after.Settings)
 	require.Equal(t, map[groups.Group]int64{groups.Requests: before.Revisions[groups.Requests] + 2, groups.Playback: before.Revisions[groups.Playback] + 1, groups.Refreshes: before.Revisions[groups.Refreshes] + 1}, after.Revisions)
 	require.NoError(t, db.SaveGroupSettings(ctx, after, next))
@@ -317,5 +317,41 @@ func TestSavedGroupCombinationsOnRestart(t *testing.T) {
 		require.Equal(t, tc.playback, rt.Allows(groups.Playback, server.ID))
 		require.Equal(t, tc.refreshes, rt.Allows(groups.Refreshes, source.ID))
 		require.Equal(t, tc.refreshes, rt.Allows(groups.Refreshes, server.ID))
+	}
+}
+
+func TestProviderRestartKeepsEditVersion(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "groups.db")
+	db, err := Open(ctx, path, WithProviders(groups.Providers{TMDB: true}))
+	require.NoError(t, err)
+	uses := groups.Uses{Requests: true}
+	arr, err := db.CreateConnection(ctx, Connection{Kind: "radarr", Name: "Movies", URL: "http://movies.invalid", Uses: &uses}, "fixture")
+	require.NoError(t, err)
+	before, err := db.GroupSettings(ctx)
+	require.NoError(t, err)
+	settings := groups.Defaults(groups.Requests)
+	settings.Sources[groups.TMDBAPI] = true
+	settings.Connections[arr.ID] = uses
+	require.NoError(t, db.SaveGroupSettings(ctx, before, settings))
+	saved, err := db.OwnerGroups(ctx)
+	require.NoError(t, err)
+	require.True(t, saved.Resolved.VideoDiscovery)
+	require.NoError(t, db.SaveTMDBKey(ctx, "fixture"))
+	require.NoError(t, db.Close())
+
+	for _, configured := range []bool{false, true} {
+		db, err = Open(ctx, path, WithProviders(groups.Providers{TMDB: configured}))
+		require.NoError(t, err)
+		view, err := db.OwnerGroups(ctx)
+		require.NoError(t, err)
+		require.Equal(t, saved.Version, view.Version)
+		require.Equal(t, configured, view.Resolved.VideoDiscovery)
+		rt, err := db.Runtime(ctx)
+		require.NoError(t, err)
+		require.Equal(t, view.Resolved, rt.Resolution)
+		require.ErrorIs(t, db.SaveGroupSettings(ctx, before, settings), ErrGroupsChanged)
+		require.NoError(t, db.DeleteTMDBKey(ctx))
+		require.NoError(t, db.Close())
 	}
 }

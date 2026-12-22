@@ -1,4 +1,4 @@
-import { groupSchema } from "@/lib/groups"
+import { groupSchema, groupSequence } from "@/lib/groups"
 import { fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
@@ -54,7 +54,12 @@ async function request(path: string, init?: RequestInit, failureMessage?: string
 
 export const authStatusOptions = queryOptions({
   queryKey: ["auth", "status"],
-  queryFn: async () => statusSchema.parse(await (await request("/auth/status")).json()),
+  queryFn: async () => {
+    // Several route loads can share one request, including loads after a groups refresh.
+    const started = groupSequence()
+    const status = statusSchema.parse(await (await request("/auth/status")).json())
+    return { ...status, groupSequence: started }
+  },
   staleTime: 0,
   retry: false,
 })
