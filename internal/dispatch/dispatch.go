@@ -29,8 +29,8 @@ type Store interface {
 	health.Store
 	RecordPlexGUIDs(context.Context, string, []store.PlexGUID, time.Time) error
 	LidarrActivities(context.Context, string) ([]store.LidarrActivity, error)
-	LidarrDelivery(context.Context, store.Connection, string) (map[string]string, error)
-	RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool, ...store.PendingRefresh) error
+	PendingReceipt(context.Context, store.Connection, []store.PendingRefresh) (*store.RefreshReceipt, error)
+	RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool) error
 	PendingRefreshes(context.Context) ([]store.PendingRefresh, error)
 	PendingRefreshFolder(context.Context, string) ([]store.PendingRefresh, error)
 	CompleteRefresh(context.Context, []store.PendingRefresh, []store.Connection) error
@@ -43,7 +43,7 @@ type Store interface {
 	ClaimHeldRefresh(context.Context, store.HeldRefresh) (*store.HeldRefresh, error)
 	RefreshTargets(context.Context, store.Connection, string, []store.PendingRefresh) ([]store.RefreshConfirmation, error)
 	RecordFileDelivery(context.Context, store.Connection, []store.FileChange) error
-	RecordRefreshSent(context.Context, store.Connection, []store.RefreshConfirmation, time.Time, bool) error
+	RecordRefreshSent(context.Context, store.Connection, []store.RefreshConfirmation, time.Time, bool, ...store.RefreshWork) error
 	RecordRetrySent(context.Context, store.Connection, store.HeldRefresh, time.Time, bool, map[string]store.RetryDelivery) error
 	PendingConfirmations(context.Context) ([]store.RefreshConfirmation, error)
 	RetryConfirmations(context.Context, store.Connection, string) ([]store.RefreshConfirmation, error)
@@ -477,12 +477,9 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var confirmationErr error
 	if ctx.Err() == nil && (err == nil || ordinaryGone) {
-		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone)
+		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone, store.RefreshWork{Pending: group.rows, Held: held})
 		if confirmationErr == nil {
-			confirmationErr = s.recordAlbumsSent(ctx, connection, group.folder, sentAt)
-		}
-		if confirmationErr == nil {
-			confirmationErr = s.db.RecordUIRefreshSent(ctx, connection, group.folder, sentAt, ordinaryGone, group.rows...)
+			confirmationErr = s.finishDelivery(ctx, connection, group.folder, sentAt, ordinaryGone)
 		}
 	}
 	// This physical refresh also covers an older held retry in the folder.
@@ -533,13 +530,20 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 }
 
 // A delivery receipt belongs to the core refresh, even without a confirmation worker.
-func (s *Service) recordDelivery(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, sentAt time.Time, gone bool) error {
+func (s *Service) recordDelivery(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, sentAt time.Time, gone bool, work store.RefreshWork) error {
 	if !rt.Option(groups.Refreshes, groups.Confirmation) {
 		for i := range targets {
 			targets[i].State = store.ConfirmationSent
 		}
 	}
-	return s.db.RecordRefreshSent(ctx, server, targets, sentAt, gone)
+	return s.db.RecordRefreshSent(ctx, server, targets, sentAt, gone, work)
+}
+
+func (s *Service) finishDelivery(ctx context.Context, server store.Connection, folder string, at time.Time, gone bool) error {
+	if err := s.db.RecordUIRefreshSent(ctx, server, folder, at, gone); err != nil {
+		return err
+	}
+	return s.recordAlbumsSent(ctx, server, folder, at)
 }
 
 func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time.Time) (error, error) {
@@ -579,6 +583,19 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		return nil, err
 	}
 	h = *claimed
+	if receipt := h.Receipt; receipt != nil {
+		if c.Kind == "plex" {
+			h.MappedFolder = mapped
+			h.RetryReceipt, err = s.db.RetryReceipt(ctx, c, mapped)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if receipt.Gone {
+			err = silo.ErrPathNotFound
+		}
+		return s.finishHeld(ctx, rt.Runtime, c, credential, h, receipt.SentAt, now, err)
+	}
 	targets, err := s.db.RefreshTargets(ctx, c, h.Folder, nil)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return nil, nil
@@ -646,22 +663,25 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	// New compare targets and an older retry can share this hold.
 	// Save both receipts before retiring the claimed delivery.
+	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
+		if recordErr := s.recordDelivery(ctx, rt.Runtime, c, targets, sentAt, ordinaryGone, store.RefreshWork{Held: &h}); recordErr != nil {
+			return err, recordErr
+		}
+	}
+	return s.finishHeld(ctx, rt.Runtime, c, credential, h, sentAt, now, err)
+}
+
+func (s *Service) finishHeld(ctx context.Context, rt store.Runtime, c store.Connection, credential string, h store.HeldRefresh, sentAt, now time.Time, err error) (error, error) {
+	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var completeErr error
 	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
-		completeErr = s.recordDelivery(ctx, rt.Runtime, c, targets, sentAt, ordinaryGone)
-		if completeErr == nil {
-			completeErr = s.db.RecordUIRefreshSent(ctx, c, h.Folder, sentAt, ordinaryGone)
-		}
-		if completeErr == nil {
-			completeErr = s.recordAlbumsSent(ctx, c, h.Folder, sentAt)
-		}
-		if completeErr != nil {
+		if completeErr = s.finishDelivery(ctx, c, h.Folder, sentAt, ordinaryGone); completeErr != nil {
 			return err, completeErr
 		}
 	}
 	var fallbacks map[string]store.RetryDelivery
 	if ordinaryGone && rt.Option(groups.Refreshes, groups.Retries) {
-		fallbacks, err = d.retryFallback(ctx, c, credential, h, now, err)
+		fallbacks, err = s.delivery(rt).retryFallback(ctx, c, credential, h, now, err)
 	}
 
 	if ctx.Err() != nil {
@@ -689,6 +709,10 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		if completeErr == nil && !restored {
 			completeErr = s.db.CompleteHeldRefresh(ctx, c, h)
 		}
+	}
+	if h.Receipt != nil {
+		// Settling a saved answer is not a fresh health observation.
+		return err, completeErr
 	}
 	s.log.Info().Str("connectionId", c.ID).Str("folder", h.Folder).Bool("ok", err == nil).Msg("Held targeted refresh")
 	healthErr := s.gate.RecordRefresh(ctx, c, err)

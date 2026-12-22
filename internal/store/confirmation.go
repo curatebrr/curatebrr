@@ -417,7 +417,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 
 // RecordRefreshSent commits only the target revisions captured before HTTP.
 // New activity cannot inherit an older refresh, even with an identical clock.
-func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, records []RefreshConfirmation, sentAt time.Time, gone bool) (err error) {
+func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, records []RefreshConfirmation, sentAt time.Time, gone bool, work ...RefreshWork) (err error) {
 	defer func() {
 		if err == nil {
 			s.NotifyUI()
@@ -498,6 +498,11 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id, connection_id, folder, title_id, target_revision, server_revision, record, state)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision, string(data), r.State); err != nil {
+			return err
+		}
+	}
+	for _, w := range work {
+		if err := w.record(ctx, tx, server, sentAt, gone); err != nil {
 			return err
 		}
 	}

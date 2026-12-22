@@ -374,25 +374,10 @@ func (s *Store) lidarrSent(ctx context.Context, where string, args ...any) ([]Li
 	return result, rows.Err()
 }
 
-// LidarrDelivery covers only the source revisions captured before the server call.
-func (s *Store) LidarrDelivery(ctx context.Context, server Connection, folder string) (map[string]string, error) {
-	var data string
-	err := s.db.QueryRowContext(ctx, `SELECT r.pending_revisions FROM lidarr_refresh_receipts r
-	 JOIN connections c ON c.id = r.server_id AND c.revision = ?
-	 WHERE r.server_id = ? AND r.folder = ?`, server.Revision, server.ID, folder).Scan(&data)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var revisions map[string]string
-	err = json.Unmarshal([]byte(data), &revisions)
-	return revisions, err
-}
-
-// RecordUIRefreshSent settles manual attempts and saves the captured Lidarr delivery.
-func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, folder string, at time.Time, gone bool, observed ...PendingRefresh) (err error) {
+// RecordUIRefreshSent runs before a held delivery can retire. Only manually
+// queued pending rows retain FinishedAt; normal receipts never reset.
+// Lidarr gets a delivery receipt only, with no confirmation state.
+func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, folder string, at time.Time, gone bool) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -458,16 +443,8 @@ func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, fold
 		return err
 	}
 	if lidarr && !gone {
-		revisions := make(map[string]string, len(observed))
-		for _, row := range observed {
-			revisions[row.ConnectionID] = row.Revision
-		}
-		data, err := json.Marshal(revisions)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO lidarr_refresh_receipts (server_id, folder, sent_at, pending_revisions) VALUES (?, ?, ?, ?)
-		 ON CONFLICT(server_id, folder) DO UPDATE SET sent_at = excluded.sent_at, pending_revisions = excluded.pending_revisions`, server.ID, folder, at.UTC().Format(time.RFC3339Nano), string(data)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO lidarr_refresh_receipts (server_id, folder, sent_at) VALUES (?, ?, ?)
+		 ON CONFLICT(server_id, folder) DO UPDATE SET sent_at = excluded.sent_at`, server.ID, folder, at.UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
 	}

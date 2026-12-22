@@ -20,8 +20,9 @@ type HeldRefresh struct {
 	Retry       bool
 	CompareOnly bool
 	// Captured for a shared delivery only. Never persisted with the hold.
-	MappedFolder string    `json:"-"`
-	RetryReceipt time.Time `json:"-"`
+	Receipt      *RefreshReceipt `json:"-"`
+	MappedFolder string          `json:"-"`
+	RetryReceipt time.Time       `json:"-"`
 }
 
 // CoversRetry distinguishes an accepted automatic retry awaiting a pass from
@@ -203,7 +204,12 @@ func (s *Store) ClaimHeldRefresh(ctx context.Context, h HeldRefresh) (_ *HeldRef
 	}
 	defer rollbackConnection(tx, &err)
 	var revision string
-	err = tx.QueryRowContext(ctx, "SELECT revision FROM refresh_held WHERE server_id = ? AND folder = ?", h.ServerID, h.Folder).Scan(&revision)
+	var sent sql.NullString
+	var gone sql.NullBool
+	err = tx.QueryRowContext(ctx, `SELECT h.revision, r.sent_at, r.gone FROM refresh_held h
+        JOIN connections c ON c.id = h.server_id
+        LEFT JOIN held_delivery_receipts r ON r.server_id = h.server_id AND r.folder = h.folder AND r.server_revision = c.revision
+        WHERE h.server_id = ? AND h.folder = ?`, h.ServerID, h.Folder).Scan(&revision, &sent, &gone)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -234,6 +240,16 @@ func (s *Store) ClaimHeldRefresh(ctx context.Context, h HeldRefresh) (_ *HeldRef
 	}
 	if pending != 0 {
 		return nil, nil
+	}
+	// A claim rotates the fence in place. Only replacement work deletes the
+	// row and its receipt, so a second interruption can resume settlement too.
+	h.Receipt = nil
+	if sent.Valid {
+		at, err := time.Parse(time.RFC3339Nano, sent.String)
+		if err != nil {
+			return nil, err
+		}
+		h.Receipt = &RefreshReceipt{SentAt: at, Gone: gone.Bool}
 	}
 	h.Revision = rand.Text()
 	if _, err := tx.ExecContext(ctx, "UPDATE refresh_held SET revision = ? WHERE server_id = ? AND folder = ? AND revision = ?", h.Revision, h.ServerID, h.Folder, revision); err != nil {

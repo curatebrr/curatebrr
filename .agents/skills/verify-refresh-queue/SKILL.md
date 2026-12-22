@@ -34,7 +34,7 @@ Exit 0 means nothing covered changed. Exit 1 means read each listed change again
 
 ### Coverage: code to model
 
-The separate `model/Destinations.tla` checks which servers a coalesced folder still owes. It takes the underlying worker and completion fences from `RefreshQueue.tla`. It folds a successful reply and its committed receipt into one step, and projects holds and completion onto the current pending vector after workers join.
+The separate `model/Destinations.tla` checks which servers a coalesced folder still owes. It takes the underlying worker and completion fences from `RefreshQueue.tla`. It represents one source revision per destination. A mixed folder needs coverage for every source. `RecordRefreshSent` saves receipts for the captured pending and held revisions with the title evidence. Replacing or retiring a row deletes its receipt. Claiming a hold rotates the worker fence in place and preserves the receipt. A resumed worker finishes local bookkeeping without repeating the accepted send. The model folds a successful reply and its committed receipt into one step, and projects holds and completion onto the current pending vector after workers join.
 
 | Code | Destinations action |
 | --- | --- |
@@ -42,6 +42,7 @@ The separate `model/Destinations.tla` checks which servers a coalesced folder st
 | `queueFolder`, `retainedServers`, `queueArrEvent` | `Import`, `latest`, `retained` |
 | `RuntimeHistory.Owed`, `lockDelivery`, `recheck`, `RefreshStillDue` | `Pending`, `Due`, `Start` |
 | `AdvanceConfirmation` or `ResetMismatch` queues a separate retry of the current target | `ReserveRetry` |
+| `pendingTargets` checks `PendingReceipt` and older video target receipts before holding or sending. `ClaimHeldRefresh` recovers a saved answer for the current server | `Due`, `Restart` |
 | `RefreshTargets` identifies a held retry and `recheck` distinguishes it from the original receipt | `RetryDue`, `Due` |
 | `catalogMismatch` rechecks a manual attempt based on the catalog. `retireUnsentHeld` restores the receipt if no other delivery is due | `CatalogResolved`, `Complete` |
 | `RecordRefreshSent`, `RecordRetrySent` and `RecordUIRefreshSent` credit the observed destination and attempt | `Accept` |
@@ -71,7 +72,7 @@ Each model action is one indivisible step in the code: one SQLite transaction, o
 | `refreshHeld`: `PendingRefreshFolder`, `s.gate.Available` | `HeldPendingCheck`, `HeldGateCheck` |
 | `store.ClaimHeldRefresh` (`internal/store/held.go`), including inactive retry deletion | `ClaimHeld` |
 | `refreshHeld`: `delivery.refresh` or `refreshFiles`, accepted, transient or old-credential rejection | `HeldSend`, `HeldAccepted`, `HeldFailed`, `HeldRejected` |
-| `refreshHeld`: `RecordRetrySent(c, h)` then `CompleteHeldRefresh(c, h)`, with the captured connection fence | `HeldRecordSent` |
+| `finishHeld`: `RecordRetrySent(c, h)` then `CompleteHeldRefresh(c, h)`, with the captured connection fence | `HeldRecordSent` |
 | `store.HoldPendingRefresh` + `mergeHeldRefresh` | `HoldIfObserved` |
 | `Service.Pass`: `PendingConfirmations` read (`internal/dispatch/passes.go`) | `ReadConfirmations` |
 | `passFolder`: acquire `heldFlight` before slow title reads | `BeginPass` |
@@ -110,7 +111,8 @@ Callers of the write helpers:
 | `passFolder` | `AdvanceConfirmation` | `AdvanceRetry` |
 | `refreshServer` | `HoldPendingRefresh` (unavailable, transient failure, unavailable retry fallback, two eligibility checks, two inventory checks and the transport gate) | `HoldUnavailable`, `HoldFailed` |
 | `refreshServer` | `RecordRetrySent`, `CompleteHeldRefresh` | `RecordSent` |
-| `refreshHeld` | `ClaimHeldRefresh`, `RecordRetrySent`, `CompleteHeldRefresh` | `ClaimHeld`, `HeldRecordSent` |
+| `refreshHeld` | `ClaimHeldRefresh` | `ClaimHeld` |
+| `finishHeld` | `RecordRetrySent`, `CompleteHeldRefresh` | `HeldRecordSent` |
 | `HoldPendingRefresh` | `mergeHeldRefresh` | `HoldIfObserved` |
 | `retireUnsentHeld` (ineligible folder, compare-only hold with no targets) | `CompleteHeldRefresh` | not modelled |
 | `AdvanceConfirmation` | `mergeHeldRefresh` (retry hold, preserving ordinary work) | `AdvanceRetry` |
@@ -130,7 +132,7 @@ python3 -I $Q/scripts/mutants.py      # each property still fails on a known bre
 
 `check.sh` fetches tla2tools 1.7.4 into `~/.cache/curatebrr-formal` and checks its SHA-256. It uses a local Java 11 or later, or else the pinned `eclipse-temurin:17-jre-jammy` image through Docker. It prints one block per config and exits 0 only if every config reports `Model checking completed. No error has been found.` On failure it keeps the full TLC output and prints its path.
 
-Run `mutants.py` after any change to the model. The destination mutants drop earlier work on requeue, send a superseded file, ignore an accepted receipt or apply it to a reserved retry. The first must violate `NoLostRefresh`, the next two must violate `OnlyOwed` and the last must violate `RetryHeld`. Sending after a catalog difference resolves must violate `OnlyOwed`. Dropping the other title’s reserved attempt when one difference resolves must violate `RetryHeld`. Letting a catalog change cancel an ordinary retry must violate the action property `CatalogOnly`. The three pause mutants send pending work, send held work or discard an obligation during a pause. The first two must violate `NoPausedSend` and the last must violate `NoLostRefresh`. `complete-ignores-connection-fence` removes the combined stale-activity and connection-fence guard on pending completion. `held-complete-ignores-connection-fence` removes the captured connection guard on held completion and must lose held work after an old-credential rejection. The pending mutant's counterexample rotates a captured credential, receives a rejection that covers no activity, and consumes the pending rows. `internal/store/health.go`, which owns `currentConnection`, is in the drift fingerprint. Each mutant applies one code break to a copy of the model and must be caught; a mutant that is not caught means the model lost the ability to fail. A mutant whose text is gone from the model must be rewritten to break the same thing in the new model. `retry-merge-overwrites-ordinary` restores the old unconditional retry flag. Its counterexample reads confirmations, holds new arr activity during folder dispatch, completes the pending rows, merges the retry, invalidates it, and deletes the mixed hold without sending. An invalidated retry has no arr obligation. A valid retry is still owed.
+Run `mutants.py` after any change to the model. The destination mutants drop earlier work on requeue, send a superseded file, ignore a receipt across pause or restart, or apply it to a reserved retry. Losing work must violate `NoLostRefresh`, sending twice or sending a superseded file must violate `OnlyOwed` and dropping a retry must violate `RetryHeld`. Sending after a catalog difference resolves must violate `OnlyOwed`. Dropping the other title’s reserved attempt when one difference resolves must violate `RetryHeld`. Letting a catalog change cancel an ordinary retry must violate the action property `CatalogOnly`. The three pause mutants send pending work, send held work or discard an obligation during a pause. The first two must violate `NoPausedSend` and the last must violate `NoLostRefresh`. `complete-ignores-connection-fence` removes the combined stale-activity and connection-fence guard on pending completion. `held-complete-ignores-connection-fence` removes the captured connection guard on held completion and must lose held work after an old-credential rejection. The pending mutant's counterexample rotates a captured credential, receives a rejection that covers no activity, and consumes the pending rows. `internal/store/health.go`, which owns `currentConnection`, is in the drift fingerprint. Each mutant applies one code break to a copy of the model and must be caught; a mutant that is not caught means the model lost the ability to fail. A mutant whose text is gone from the model must be rewritten to break the same thing in the new model. `retry-merge-overwrites-ordinary` restores the old unconditional retry flag. Its counterexample reads confirmations, holds new arr activity during folder dispatch, completes the pending rows, merges the retry, invalidates it, and deletes the mixed hold without sending. An invalidated retry has no arr obligation. A valid retry is still owed.
 
 Run the model checks on a development machine or in CI.
 
@@ -191,7 +193,7 @@ The models include pauses before a send, during an outstanding call and across a
 
 Sync commit: `root`
 
-Sync fingerprint: d00c7c3622df11641c77be874d5e0abbf7a6a934186a5f004208e340fc093e15
+Sync fingerprint: 1ec0aae038c90d1455e955a24ba5a0bcef3f211ec8b8b5f1b94f79a8c1bdfdb0
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 

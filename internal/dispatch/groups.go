@@ -18,28 +18,24 @@ func (s *Service) pendingTargets(ctx context.Context, server store.Connection, g
 	if err != nil {
 		return nil, false, err
 	}
+	receipt, err := s.db.PendingReceipt(ctx, server, group.rows)
+	if err != nil {
+		return nil, false, err
+	}
+	if receipt != nil {
+		return nil, true, s.finishDelivery(ctx, server, group.folder, receipt.SentAt, receipt.Gone)
+	}
+	// An upgrade can leave older video confirmations without a queue
+	// receipt. Require an exact target for every source, including mixed folders.
 	for _, target := range targets {
 		if !target.Delivered || target.Redelivery {
 			return targets, false, nil
 		}
 	}
-	var music map[string]string
 	for _, row := range group.rows {
-		if row.CompareOnly {
-			return targets, false, nil
-		}
-		if slices.ContainsFunc(targets, func(target store.RefreshConfirmation) bool {
+		if row.CompareOnly || !slices.ContainsFunc(targets, func(target store.RefreshConfirmation) bool {
 			return target.ConnectionID == row.ConnectionID
 		}) {
-			continue
-		}
-		if music == nil {
-			music, err = s.db.LidarrDelivery(ctx, server, group.folder)
-			if err != nil {
-				return nil, false, err
-			}
-		}
-		if music[row.ConnectionID] != row.Revision {
 			return targets, false, nil
 		}
 	}

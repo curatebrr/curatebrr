@@ -3,7 +3,9 @@
 package dispatch_test
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"testing"
 	"time"
@@ -32,14 +34,7 @@ func TestRestartWithRecordedDestination(t *testing.T) {
 			f := newPassFixture(t)
 			ctx := t.Context()
 			f.importTitle(t)
-			servers, err := f.db.Connections(ctx)
-			require.NoError(t, err)
-			var server store.Connection
-			for _, c := range servers {
-				if c.Kind == "silo" {
-					server = c
-				}
-			}
+			server := f.siloServer(t)
 			title := f.title()
 			pending, err := f.db.PendingRefreshFolder(ctx, title.Path)
 			require.NoError(t, err)
@@ -70,51 +65,105 @@ func TestRestartWithRecordedDestination(t *testing.T) {
 	}
 }
 
-func TestInterruptedLidarrDelivery(t *testing.T) {
+type stopAfterReceipt struct{ *store.Store }
+
+func (s stopAfterReceipt) RecordRefreshSent(ctx context.Context, server store.Connection, targets []store.RefreshConfirmation, at time.Time, gone bool, work ...store.RefreshWork) error {
+	if err := s.Store.RecordRefreshSent(ctx, server, targets, at, gone, work...); err != nil {
+		return err
+	}
+	return errors.New("stopped after receipt")
+}
+
+func TestInterruptedDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name                     string
-		mixed, replaceDuringSend bool
-		want                     int
+		name                                           string
+		video, music, hold, pending, newMusic, newHold bool
+		want                                           int
 	}{
-		{"album", false, false, 1},
-		{"album and movie", true, false, 1},
-		{"same clock, new activity during HTTP", true, true, 2},
+		{name: "album", music: true, pending: true, want: 1},
+		{name: "album and movie", music: true, video: true, pending: true, want: 1},
+		{name: "same clock new activity during HTTP", video: true, music: true, pending: true, newMusic: true, want: 2},
+		{name: "held movie", video: true, hold: true, want: 1},
+		{name: "held album", music: true, hold: true, want: 1},
+		{name: "held album and movie", video: true, music: true, hold: true, want: 1},
+		{name: "pending also covers hold", video: true, music: true, hold: true, pending: true, want: 1},
+		{name: "same clock new hold", video: true, hold: true, newHold: true, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			f := newPassFixture(t)
-			music, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://music.invalid", Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
-			require.NoError(t, err)
+			server := f.siloServer(t)
+			var music store.Connection
+			var err error
 			save := func() error {
-				return f.db.SaveLidarrWebhook(ctx, music, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{}`)}, []string{f.title().Path})
+				return f.db.SaveLidarrWebhook(ctx, music, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage("{}")}, []string{f.title().Path})
 			}
-			require.NoError(t, save())
-			if tc.mixed {
+			if tc.music {
+				music, err = f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://music.invalid", Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
+				require.NoError(t, err)
+				require.NoError(t, save())
+			}
+			if tc.video {
 				f.importTitle(t)
+			}
+			if tc.hold {
+				rows, err := f.db.PendingRefreshes(ctx)
+				require.NoError(t, err)
+				require.NoError(t, f.db.HoldPendingRefresh(ctx, server, rows))
+				if !tc.pending {
+					require.NoError(t, f.db.CompleteRefresh(ctx, rows, []store.Connection{server}))
+				}
 			}
 			calls := 0
 			transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
 				calls++
-				if calls == 1 && tc.replaceDuringSend {
+				if calls == 1 && tc.newMusic {
 					if err := save(); err != nil {
 						return nil, err
 					}
 				}
 				return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
 			})
-			interrupted := &failingRefreshStore{Store: f.db, operation: "complete", failures: 1}
-			first := newDispatcher(t, interrupted, 0, zerolog.Nop(), transport)
-			require.ErrorContains(t, first.Dispatch(ctx, f.now), "complete refresh failed")
+			first := newDispatcher(t, stopAfterReceipt{f.db}, 0, zerolog.Nop(), transport)
+			require.ErrorContains(t, first.Dispatch(ctx, f.now), "stopped after receipt")
 			require.Equal(t, 1, calls)
-			require.NoError(t, f.db.Close())
-			f.db, err = storetest.Open(ctx, f.dbPath)
-			require.NoError(t, err)
-			resumed := newDispatcher(t, f.db, 0, zerolog.Nop(), transport)
-			require.NoError(t, resumed.Dispatch(ctx, f.now))
-			require.Equal(t, tc.want, calls)
+			if tc.newHold {
+				require.NoError(t, f.db.HoldRefresh(ctx, server, f.title().Path, f.now))
+			}
+			// A pending delivery can also have a hold. The scheduler won't
+			// claim that hold until the pending row has been retired.
+			for range 2 {
+				require.NoError(t, f.db.Close())
+				f.db, err = storetest.Open(ctx, f.dbPath)
+				require.NoError(t, err)
+				resumed := newDispatcher(t, f.db, 0, zerolog.Nop(), transport)
+				require.NoError(t, resumed.Dispatch(ctx, f.now))
+				require.Equal(t, tc.want, calls)
+			}
 			rows, err := f.db.PendingRefreshes(ctx)
 			require.NoError(t, err)
 			require.Empty(t, rows)
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+			if tc.music {
+				receipts, err := f.db.LidarrSent(ctx)
+				require.NoError(t, err)
+				require.Len(t, receipts, 1)
+			}
 		})
 	}
+}
+
+func (f *passFixture) siloServer(t *testing.T) store.Connection {
+	t.Helper()
+	servers, err := f.db.Connections(t.Context())
+	require.NoError(t, err)
+	for _, c := range servers {
+		if c.Kind == "silo" {
+			return c
+		}
+	}
+	t.Fatal("missing Silo fixture")
+	return store.Connection{}
 }
