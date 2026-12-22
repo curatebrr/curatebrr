@@ -235,6 +235,11 @@ func seriesAPI(t *testing.T, upstream *sonarrFixture) *movieAPI {
 	api.connection = c
 	return api
 }
+
+func (f *movieAPI) poller() *arr.Service {
+	return arr.New(f.db, zerolog.Nop(), f.transport, arr.WithSeriesReconciler(f.requests.Reconcile))
+}
+
 func seriesInput(f *movieAPI, all bool) map[string]any {
 	input := map[string]any{"connectionId": f.connection.ID, "tvdbId": 1234, "qualityProfileId": 4, "rootFolderPath": "/tv"}
 	if all {
@@ -479,7 +484,7 @@ func TestMaintainAllSeasonsAsSeasonsArrive(t *testing.T) {
 			upstream.series.Seasons = append(upstream.series.Seasons, sonarrSeason{row.later, false})
 			upstream.episodes = append(upstream.episodes, sonarrEpisode{401, 31, row.later, false, false})
 			beforeSearch := len(upstream.searches)
-			poller := arr.New(f.db, zerolog.Nop(), f.transport)
+			poller := f.poller()
 			require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 			read := f.call("GET", "/api/requests/"+record.ID, nil, true)
 			require.Equal(t, 200, read.Code, read.Body.String())
@@ -613,7 +618,7 @@ func TestPollPreservesConcurrentTVRequest(t *testing.T) {
 	records, err := f.db.AcceptedSeriesRequests(t.Context(), f.connection)
 	require.NoError(t, err)
 	require.Len(t, records, 3)
-	poller := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+	poller := f.poller()
 	pollDone, pollStopped := make(chan error, 1), make(chan struct{})
 	go func() {
 		defer close(pollStopped)
@@ -754,7 +759,7 @@ func TestAllSeasonsWithSpecials(t *testing.T) {
 			require.True(t, record.AllSeasons)
 			require.Equal(t, []int{0, 1, 2, 3}, record.Seasons)
 
-			poller := arr.New(f.db, zerolog.Nop(), f.transport)
+			poller := f.poller()
 			before := len(upstream.searches)
 			require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 			require.Len(t, upstream.searches, before, "the first poll does not repeat the add or submission search")
@@ -806,7 +811,7 @@ func TestAllSeasonsSpecialsLostSearchResponse(t *testing.T) {
 	require.Equal(t, 502, response.Code, response.Body.String())
 	before := len(upstream.searches)
 	require.Contains(t, upstream.searches[before-1], int64(1))
-	poller := arr.New(f.db, zerolog.Nop(), f.transport)
+	poller := f.poller()
 	require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 	require.Len(t, upstream.searches, before, "polling does not repeat an accepted command whose reply was lost")
 }
@@ -826,7 +831,7 @@ func TestAllSeasonsSpecialsValidation(t *testing.T) {
 	}
 }
 
-func TestAllSeasonsSpecialsArrivalRetriesAfterFailedPoll(t *testing.T) {
+func TestAllSeasonsSpecialsArrivalRetriesAfterFailedReconciliation(t *testing.T) {
 	upstream := newSonarrFixture(t, true, "standard")
 	upstream.series.Seasons = upstream.series.Seasons[1:]
 	f := seriesAPI(t, upstream)
@@ -838,8 +843,13 @@ func TestAllSeasonsSpecialsArrivalRetriesAfterFailedPoll(t *testing.T) {
 	upstream.series.Seasons = append(upstream.series.Seasons, sonarrSeason{0, false})
 	upstream.episodes = append(upstream.episodes, sonarrEpisode{1, 31, 0, false, false})
 	upstream.lostSearch = true
-	poller := arr.New(f.db, zerolog.Nop(), f.transport)
-	require.Error(t, poller.Poll(t.Context(), f.connection.ID))
+	poller := f.poller()
+	require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
+	var record store.SeriesRequest
+	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &record))
+	saved, err := f.db.SeriesRequest(t.Context(), record.ID, "owner")
+	require.NoError(t, err)
+	require.NotEmpty(t, saved.Problem)
 	before := len(upstream.searches)
 	require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 	require.Equal(t, [][]int64{{1}}, upstream.searches[before:], "a failed arrival step is retried on the next poll")
@@ -864,7 +874,7 @@ func TestAllSeasonsSpecialsArriveLater(t *testing.T) {
 			upstream.series.Seasons = append(upstream.series.Seasons, sonarrSeason{0, false})
 			upstream.episodes = append(upstream.episodes, sonarrEpisode{1, 31, 0, false, false})
 			before := len(upstream.searches)
-			poller := arr.New(f.db, zerolog.Nop(), f.transport)
+			poller := f.poller()
 			require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 			require.True(t, seasonFlags(upstream.series)[0])
 			require.True(t, upstream.episodes[len(upstream.episodes)-1].Monitored)
@@ -968,7 +978,7 @@ func TestAllSeasonsSpecialsArrivalDuringRerequest(t *testing.T) {
 			require.Equal(t, []int{0, 1, 2, 3}, record.Seasons)
 
 			before = len(upstream.searches)
-			poller := arr.New(f.db, zerolog.Nop(), f.transport)
+			poller := f.poller()
 			require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 			require.Len(t, upstream.searches, before, "the next poll does not repeat the arrival search")
 		})
@@ -1006,7 +1016,7 @@ func TestAllSeasonsSpecialsArrivalAfterFailedRerequest(t *testing.T) {
 
 			upstream.reject, upstream.unavailable = false, false
 			before := len(upstream.searches)
-			poller := arr.New(f.db, zerolog.Nop(), f.transport)
+			poller := f.poller()
 			require.NoError(t, poller.Poll(t.Context(), f.connection.ID))
 			require.True(t, seasonFlags(upstream.series)[0])
 			require.True(t, upstream.episodes[len(upstream.episodes)-1].Monitored)

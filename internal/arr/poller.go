@@ -16,7 +16,6 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/groups"
-	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -33,15 +32,15 @@ type Service struct {
 	pendingMu         sync.Mutex
 	pending           map[string]struct{}
 	wake              chan struct{}
-	requests          *requests.Service
+	reconcileSeries   func(context.Context, string) error
 }
 
 // Option configures an arr service before it starts processing events.
 type Option func(*Service)
 
-// WithRequests shares request serialization between submissions and polling.
-func WithRequests(service *requests.Service) Option {
-	return func(s *Service) { s.requests = service }
+// WithSeriesReconciler runs after a successful Sonarr poll under the connection lock.
+func WithSeriesReconciler(reconcile func(context.Context, string) error) Option {
+	return func(s *Service) { s.reconcileSeries = reconcile }
 }
 
 // New constructs an arr service, using the default HTTP transport when transport is nil.
@@ -54,7 +53,6 @@ func New(db *store.Store, log zerolog.Logger, transport http.RoundTripper, optio
 		verifyPassword: auth.VerifyPassword, dummyPasswordHash: auth.DummyPasswordHash(),
 		polling: make(map[string]chan struct{}),
 		pending: make(map[string]struct{}), wake: make(chan struct{}, 1),
-		requests: requests.New(db, log, transport),
 	}
 	for _, option := range options {
 		option(s)
@@ -64,7 +62,8 @@ func New(db *store.Store, log zerolog.Logger, transport http.RoundTripper, optio
 
 // Poll imports a new connection's current library before polling its history.
 // Each connection serializes its own timer, webhook and connection-add work.
-func (s *Service) Poll(ctx context.Context, id string) (err error) {
+// Poll reports inventory errors. Series problems belong to individual requests.
+func (s *Service) Poll(ctx context.Context, id string) error {
 	if err := s.lockPoll(ctx, id); err != nil {
 		return err
 	}
@@ -81,63 +80,67 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 	if connection.Kind != "radarr" && connection.Kind != "sonarr" {
 		return nil
 	}
-	defer func() {
-		// Shutdown and replaced sources do not describe this connection's health.
-		if ctx.Err() != nil || errors.Is(err, store.ErrConnectionChanged) || errors.Is(err, store.ErrPaused) {
-			return
-		}
-		health := store.ServerHealth{Unhealthy: err != nil, RefreshStatus: "unproven", ItemFilesStatus: "unproven"}
-		if err != nil {
-			health.LastError = "arr poll failed"
-			var upstream *Error
-			if errors.As(err, &upstream) {
-				health.LastError = upstream.Error()
-			}
-		}
-		err = errors.Join(err, s.db.SaveServerHealth(ctx, connection, health))
-	}()
 	c := client{connection: connection, credential: credential, transport: store.Guard(s.db, s.transport, inventory), log: s.log, requestTimeout: s.requestTimeout, retainActivity: true}
+	err = s.pollInventory(ctx, c, rt)
+	if ctx.Err() != nil || errors.Is(err, store.ErrConnectionChanged) || errors.Is(err, store.ErrPaused) {
+		return err
+	}
+	health := store.ServerHealth{Unhealthy: err != nil, RefreshStatus: "unproven", ItemFilesStatus: "unproven"}
+	if err != nil {
+		health.LastError = "arr poll failed"
+		var upstream *Error
+		if errors.As(err, &upstream) {
+			health.LastError = upstream.Error()
+		}
+	}
+	if err = errors.Join(err, s.db.SaveServerHealth(ctx, connection, health)); err != nil {
+		return err
+	}
+	if connection.Kind != "sonarr" || s.reconcileSeries == nil {
+		return nil
+	}
+	rt, err = s.db.Runtime(ctx)
+	if err == nil && rt.Allows(groups.Requests, id) {
+		err = s.reconcileSeries(ctx, id)
+	}
+	if err != nil {
+		s.log.Error().Str("connectionId", id).Err(err).Msg("Sonarr request reconciliation failed")
+	}
+	return nil
+}
+
+func (s *Service) pollInventory(ctx context.Context, c client, rt store.Runtime) error {
+	id := c.connection.ID
 	cursor, ready, err := s.db.ArrCursor(ctx, id)
 	if err != nil {
 		return err
 	}
-	if ready {
-		due, readErr := s.db.InventoryDue(ctx, id)
-		if readErr != nil {
-			return readErr
-		}
-		if due {
-			observed, err := s.db.RuntimeHistory(ctx)
-			if err != nil {
-				return err
-			}
-			if observed.Revisions[groups.Requests] != rt.Revisions[groups.Requests] || observed.Revisions[groups.Refreshes] != rt.Revisions[groups.Refreshes] {
-				return store.ErrArrPollStale
-			}
-			titles, err := c.currentTitles(ctx)
-			if err != nil {
-				return err
-			}
-			if err := s.db.RestoreInventory(ctx, connection, titles, observed); err != nil {
-				return err
-			}
-		}
-		err = s.pollSince(ctx, c, cursor)
-	} else {
-		err = s.initialImport(ctx, c)
+	if !ready {
+		return s.initialImport(ctx, c)
 	}
+	due, err := s.db.InventoryDue(ctx, id)
 	if err != nil {
 		return err
 	}
-	rt, err = s.db.Runtime(ctx)
-	if err != nil || !rt.Allows(groups.Requests, id) {
-		return err
+	if due {
+		observed, err := s.db.RuntimeHistory(ctx)
+		if err != nil {
+			return err
+		}
+		if observed.Revisions[groups.Requests] != rt.Revisions[groups.Requests] || observed.Revisions[groups.Refreshes] != rt.Revisions[groups.Refreshes] {
+			return store.ErrArrPollStale
+		}
+		titles, err := c.currentTitles(ctx)
+		if err != nil {
+			return err
+		}
+		if err := s.db.RestoreInventory(ctx, c.connection, titles, observed); err != nil {
+			return err
+		}
 	}
-	return s.requests.Reconcile(ctx, id)
+	return s.pollSince(ctx, c, cursor)
 }
 
-// Waiting callers release the registry lock so an HTTP read only holds up its
-// own connection. Entries live until that poll completes, including on failure.
 func (s *Service) lockPoll(ctx context.Context, id string) error {
 	for {
 		if err := ctx.Err(); err != nil {

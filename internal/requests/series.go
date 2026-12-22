@@ -640,15 +640,20 @@ func (s *Service) Reconcile(ctx context.Context, id string) error {
 		}
 	}
 	var failures error
+	reconciled := false
 	for _, record := range records {
 		if owner != "" && record.OwnerID != owner {
 			continue
 		}
+		reconciled = true
 		err := s.reconcileSeriesRequest(ctx, c, key, record)
 		if errors.Is(err, store.ErrPaused) {
 			break
 		}
 		failures = errors.Join(failures, err)
+	}
+	if reconciled {
+		s.db.NotifyUI()
 	}
 	return failures
 }

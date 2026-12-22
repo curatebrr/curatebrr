@@ -259,7 +259,7 @@ type app struct {
 func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logger zerolog.Logger) (*app, error) {
 	requestService := requests.New(db, logger, nil, requests.WithBaseURL(cfg.BaseURL))
 	appURL := cfg.AppURL()
-	arrs := arr.New(db, logger, nil, arr.WithRequests(requestService))
+	arrs := arr.New(db, logger, nil, arr.WithSeriesReconciler(requestService.Reconcile))
 	compares := compare.New(db, schedule, logger, nil, compare.WithPublicURL(appURL))
 	availability := health.New(db, cfg.AnchorPath, logger, nil)
 	refreshes := dispatch.New(db, cfg.RefreshQuietPeriod, logger, nil, dispatch.WithAvailability(availability), dispatch.WithPassInterval(cfg.PassInterval), dispatch.WithPublicURL(appURL), dispatch.WithAlbumReader(requestService))
