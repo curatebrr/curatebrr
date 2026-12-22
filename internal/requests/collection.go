@@ -52,7 +52,7 @@ func (s *Service) tmdbCollection(w http.ResponseWriter, r *http.Request, id int6
 
 func (s *Service) managedMovies(ctx context.Context, c store.Connection, key string) (map[int64]bool, error) {
 	var movies []Movie
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/movie", nil, nil, &movies); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v3/movie", nil, &movies); err != nil {
 		return nil, err
 	}
 	if movies == nil {
@@ -69,7 +69,7 @@ func (s *Service) managedMovies(ctx context.Context, c store.Connection, key str
 
 func (s *Service) radarrCollection(ctx context.Context, c store.Connection, key string, id int64) (radarrCollection, error) {
 	var collections []radarrCollection
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/collection", url.Values{"tmdbId": {strconv.FormatInt(id, 10)}}, nil, &collections); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v3/collection", url.Values{"tmdbId": {strconv.FormatInt(id, 10)}}, &collections); err != nil {
 		return radarrCollection{}, err
 	}
 	if collections == nil {
@@ -141,6 +141,7 @@ type collectionMonitoring struct {
 }
 
 func (s *Service) submitCollection(w http.ResponseWriter, r *http.Request, c store.Connection, key string, input submission, collection tmdb.Collection, managed map[int64]bool) {
+	op := s.direct(c, key)
 	if collection.ID == 0 {
 		var ok bool
 		collection, _, ok = s.tmdbCollection(w, r, input.CollectionID)
@@ -184,7 +185,7 @@ func (s *Service) submitCollection(w http.ResponseWriter, r *http.Request, c sto
 		if len(input.tagIDs) > 0 && (skip || record.State == "accepted") {
 			movie, err := s.managedMovie(r.Context(), c, key, id)
 			if err == nil && movie.ID > 0 {
-				err = s.appendTags(r.Context(), c, key, movie.ID, movie.Tags, input.tagIDs)
+				err = op.appendTags(r.Context(), movie.ID, movie.Tags, input.tagIDs)
 			}
 			if err != nil || movie.ID == 0 {
 				s.log.Warn().Err(err).Int64("tmdbId", id).Msg("Collection movie tags unavailable")
@@ -198,7 +199,7 @@ func (s *Service) submitCollection(w http.ResponseWriter, r *http.Request, c sto
 			partInput := input
 			partInput.TMDBID = id
 			partInput.attachOnly = managed[id]
-			record, _, err = s.requestMovie(r.Context(), c, key, owner, partInput)
+			record, _, err = op.requestMovie(r.Context(), owner, partInput)
 			if err != nil {
 				fail(w, 500, err)
 				return
@@ -210,10 +211,10 @@ func (s *Service) submitCollection(w http.ResponseWriter, r *http.Request, c sto
 	switch {
 	case err != nil:
 	case upstream.ID > 0:
-		err = s.exchange(r.Context(), c, key, "PUT", "/api/v3/collection", nil, map[string]any{
+		err = op.write(r.Context(), arrWrite{method: "PUT", endpoint: "/api/v3/collection", body: map[string]any{
 			"collectionIds": []int64{upstream.ID}, "monitored": true, "qualityProfileId": input.QualityProfileID,
 			"rootFolderPath": input.RootFolderPath, "minimumAvailability": input.minimumAvailability, "searchOnAdd": true,
-		}, nil)
+		}})
 	default:
 		managed, err = s.managedMovies(r.Context(), c, key)
 		if err == nil {

@@ -324,7 +324,7 @@ func (a artworkLookup) lidarrAlbum(ctx context.Context) Album {
 			query = url.Values{"artistId": {strconv.FormatInt(artist.ID, 10)}}
 		}
 		var albums []Album
-		if err := a.exchange(ctx, c, key, "GET", "/api/v1/album", query, nil, &albums); err != nil {
+		if err := a.readArr(ctx, c, key, "/api/v1/album", query, &albums); err != nil {
 			continue
 		}
 		var match *Album

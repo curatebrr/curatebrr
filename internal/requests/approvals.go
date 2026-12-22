@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"reflect"
 	"slices"
 	"strconv"
@@ -247,13 +246,13 @@ func (s *Service) runApproval(ctx context.Context, owner, id string, revision in
 			return a, err
 		}
 	}
-	worker := New(s.db, s.log, s.transport)
-	worker.approval = &a
+	writer := &approvedWriter{approval: a}
 	if input.attachOnly && !d.Managed {
-		worker.recoveredAdd = input.recoverAdd
+		writer.recoveredAdd = input.recoverAdd
 	}
+	op := requestOperation{arrClient{s, c, key}, writer}
 	if a.Kind == "movie" {
-		record, _, err := worker.requestMovie(ctx, c, key, a.RequesterID, input)
+		record, _, err := op.requestMovie(ctx, a.RequesterID, input)
 		if err != nil {
 			return a, err
 		}
@@ -264,7 +263,7 @@ func (s *Service) runApproval(ctx context.Context, owner, id string, revision in
 	}
 	s.seriesWriteMu.Lock()
 	defer s.seriesWriteMu.Unlock()
-	record, _, err := worker.requestSeries(ctx, c, key, a.RequesterID, input)
+	record, _, err := op.requestSeries(ctx, a.RequesterID, input)
 	if err != nil {
 		return a, err
 	}
@@ -278,12 +277,17 @@ func approvalEffect(kind string, id int64) string {
 	return kind + "/" + strconv.FormatInt(id, 10)
 }
 
-func (s *Service) completedEffect(done map[string]bool, kind string, id int64) bool {
-	return s.approval != nil && done[s.approval.ID+"/"+approvalEffect(kind, id)]
+func (op requestOperation) approval() *approvedWriter {
+	w, _ := op.writer.(*approvedWriter)
+	return w
 }
 
-func (s *Service) approvalEffects(kind string, ids []int64) []string {
-	if s.approval == nil {
+func (w *approvedWriter) completedEffect(done map[string]bool, kind string, id int64) bool {
+	return w != nil && done[w.approval.ID+"/"+approvalEffect(kind, id)]
+}
+
+func (op requestOperation) approvalEffects(kind string, ids []int64) []string {
+	if op.approval() == nil {
 		return nil
 	}
 	actions := make([]string, 0, len(ids))
@@ -293,8 +297,15 @@ func (s *Service) approvalEffects(kind string, ids []int64) []string {
 	return actions
 }
 
-func (s *Service) dispatchApproval(ctx context.Context, c store.Connection, key, method, endpoint string, query url.Values, input, target any, effects []string) error {
-	a := *s.approval
+type approvedWriter struct {
+	approval     store.Approval
+	recoveredAdd *store.ReservedAdd
+}
+
+func (w *approvedWriter) write(ctx context.Context, client arrClient, change arrWrite) error {
+	a := w.approval
+	endpoint, effects := change.endpoint, change.effects
+	s := client.Service
 	live, d, err := s.previewApproval(ctx, a)
 	if err != nil {
 		return err
@@ -314,7 +325,7 @@ func (s *Service) dispatchApproval(ctx context.Context, c store.Connection, key,
 			actions[i] = a.ID + "/" + effect
 		}
 	}
-	send, err := s.db.ReserveApprovalActions(ctx, a, actions, s.addSeasons)
+	send, err := s.db.ReserveApprovalActions(ctx, a, actions, change.addSeasons)
 	if err != nil {
 		return err
 	}
@@ -324,7 +335,7 @@ func (s *Service) dispatchApproval(ctx context.Context, c store.Connection, key,
 		}
 		return store.ErrActionUncertain
 	}
-	err = s.exchangeArr(ctx, c, key, method, endpoint, query, input, target)
+	err = client.send(ctx, change.request(), change.target)
 	unsent := errors.Is(err, store.ErrPaused)
 	if err != nil && !rejected(err) && !unsent {
 		return err

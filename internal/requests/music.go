@@ -94,11 +94,11 @@ func (s *Service) musicOptions(w http.ResponseWriter, r *http.Request, c store.C
 		Name string `json:"name"`
 	}{}
 	roots := []musicRoot{}
-	if err := s.exchange(r.Context(), c, key, "GET", "/api/v1/qualityprofile", nil, nil, &profiles); err != nil {
+	if err := s.readArr(r.Context(), c, key, "/api/v1/qualityprofile", nil, &profiles); err != nil {
 		fail(w, 502, err)
 		return
 	}
-	if err := s.exchange(r.Context(), c, key, "GET", "/api/v1/rootfolder", nil, nil, &roots); err != nil {
+	if err := s.readArr(r.Context(), c, key, "/api/v1/rootfolder", nil, &roots); err != nil {
 		fail(w, 502, err)
 		return
 	}
@@ -111,7 +111,7 @@ func (s *Service) musicOptions(w http.ResponseWriter, r *http.Request, c store.C
 }
 func (s *Service) lookupArtists(ctx context.Context, c store.Connection, key, term string) ([]Artist, error) {
 	artists := []Artist{}
-	err := s.exchange(ctx, c, key, "GET", "/api/v1/artist/lookup", url.Values{"term": {term}}, nil, &artists)
+	err := s.readArr(ctx, c, key, "/api/v1/artist/lookup", url.Values{"term": {term}}, &artists)
 	if err == nil && artists == nil {
 		err = errors.New("invalid Lidarr artist lookup response")
 	}
@@ -119,7 +119,7 @@ func (s *Service) lookupArtists(ctx context.Context, c store.Connection, key, te
 }
 func (s *Service) lookupAlbums(ctx context.Context, c store.Connection, key, term string) ([]Album, error) {
 	albums := []Album{}
-	err := s.exchange(ctx, c, key, "GET", "/api/v1/album/lookup", url.Values{"term": {term}}, nil, &albums)
+	err := s.readArr(ctx, c, key, "/api/v1/album/lookup", url.Values{"term": {term}}, &albums)
 	if err == nil && albums == nil {
 		err = errors.New("invalid Lidarr album lookup response")
 	}
@@ -265,7 +265,7 @@ func (s *Service) artistCoverage(ctx context.Context, c store.Connection, key st
 		return MusicCoverage{}, nil
 	}
 	var albums []Album
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/album", url.Values{"artistId": {strconv.FormatInt(artist.ID, 10)}}, nil, &albums); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/album", url.Values{"artistId": {strconv.FormatInt(artist.ID, 10)}}, &albums); err != nil {
 		return MusicCoverage{}, err
 	}
 	if len(albums) == 0 {
@@ -284,7 +284,7 @@ func (s *Service) artistCoverage(ctx context.Context, c store.Connection, key st
 }
 func (s *Service) musicRoot(ctx context.Context, c store.Connection, key, path string) (musicRoot, error) {
 	var roots []musicRoot
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/rootfolder", nil, nil, &roots); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/rootfolder", nil, &roots); err != nil {
 		return musicRoot{}, err
 	}
 	for _, root := range roots {
@@ -302,7 +302,7 @@ func (s *Service) managedArtist(ctx context.Context, c store.Connection, key, id
 		return Artist{}, json.RawMessage("null"), nil
 	}
 	var resources []json.RawMessage
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/artist", url.Values{"mbId": {id}}, nil, &resources); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/artist", url.Values{"mbId": {id}}, &resources); err != nil {
 		return Artist{}, nil, err
 	}
 	if resources == nil {
@@ -466,6 +466,7 @@ func (s *Service) newArtist(ctx context.Context, c store.Connection, key string,
 	return body, nil
 }
 func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key string, record store.MusicRequest, tags []int64) (store.MusicRequest, int, error) {
+	op := s.direct(c, key)
 	expectedArtistID, err := waitingMusicArtistID(record)
 	if err != nil {
 		return record, 0, err
@@ -484,13 +485,13 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 		record.Artist = raw
 		record.QualityProfileID, record.RootFolderPath = artist.QualityProfileID, artist.RootFolderPath
 		if artist.addPending() {
-			if err := s.appendTags(ctx, c, key, artist.ID, artist.Tags, tags); err != nil {
+			if err := op.appendTags(ctx, artist.ID, artist.Tags, tags); err != nil {
 				return record, 0, err
 			}
 			return waitForMusicArtist(record), 202, nil
 		}
 		var albums []Album
-		if err := s.exchange(ctx, c, key, "GET", "/api/v1/album", url.Values{"artistId": {strconv.FormatInt(artist.ID, 10)}}, nil, &albums); err != nil {
+		if err := s.readArr(ctx, c, key, "/api/v1/album", url.Values{"artistId": {strconv.FormatInt(artist.ID, 10)}}, &albums); err != nil {
 			return record, 0, err
 		}
 		if albums == nil {
@@ -514,7 +515,7 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 			allMonitored = allMonitored && album.Monitored
 		}
 		if record.State == "accepted" && record.Problem == "" && artist.Monitored && artist.MonitorNewItems == "all" && allMonitored {
-			return record, 200, s.appendTags(ctx, c, key, artist.ID, artist.Tags, tags)
+			return record, 200, op.appendTags(ctx, artist.ID, artist.Tags, tags)
 		}
 		var resource map[string]any
 		if err := json.Unmarshal(raw, &resource); err != nil {
@@ -531,12 +532,12 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 		}
 		if !resuming || !artist.Monitored || artist.MonitorNewItems != "all" || len(missing) > 0 {
 			var updated Artist
-			if err := s.exchange(ctx, c, key, "PUT", "/api/v1/artist/"+strconv.FormatInt(artist.ID, 10), nil, resource, &updated); err != nil {
+			if err := op.write(ctx, arrWrite{method: "PUT", endpoint: "/api/v1/artist/" + strconv.FormatInt(artist.ID, 10), body: resource, target: &updated}); err != nil {
 				return record, 0, err
 			}
 		}
 		if len(ids) > 0 {
-			if err := s.exchange(ctx, c, key, "PUT", "/api/v1/album/monitor", nil, map[string]any{"albumIds": ids, "monitored": true}, nil); err != nil {
+			if err := op.write(ctx, arrWrite{method: "PUT", endpoint: "/api/v1/album/monitor", body: map[string]any{"albumIds": ids, "monitored": true}}); err != nil {
 				return record, 0, err
 			}
 		}
@@ -544,7 +545,7 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 		if err != nil {
 			return record, 0, err
 		}
-		if err := s.exchange(ctx, c, key, "POST", "/api/v1/command", nil, map[string]any{"name": "MissingAlbumSearch", "artistId": artist.ID}, nil); err != nil {
+		if err := op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v1/command", body: map[string]any{"name": "MissingAlbumSearch", "artistId": artist.ID}}); err != nil {
 			return record, 0, err
 		}
 		record.State = "accepted"
@@ -572,7 +573,7 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 		return record, 0, err
 	}
 	var added json.RawMessage
-	if err := s.exchange(ctx, c, key, "POST", "/api/v1/artist", nil, body, &added); err != nil {
+	if err := op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v1/artist", body: body, target: &added}); err != nil {
 		return record, 0, err
 	}
 	if err := json.Unmarshal(added, &artist); err != nil || artist.ID <= 0 || !strings.EqualFold(artist.ForeignArtistID, record.ArtistMbid) {
@@ -582,6 +583,7 @@ func (s *Service) fulfillArtist(ctx context.Context, c store.Connection, key str
 	return waitForMusicArtist(record), 201, nil
 }
 func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key string, record store.MusicRequest, tags []int64) (store.MusicRequest, int, error) {
+	op := s.direct(c, key)
 	expectedArtistID, err := waitingMusicArtistID(record)
 	if err != nil {
 		return record, 0, err
@@ -621,7 +623,7 @@ func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key st
 		}
 		record.QualityProfileID, record.RootFolderPath = artist.QualityProfileID, artist.RootFolderPath
 		if artist.addPending() {
-			if err := s.appendTags(ctx, c, key, artist.ID, artist.Tags, tags); err != nil {
+			if err := op.appendTags(ctx, artist.ID, artist.Tags, tags); err != nil {
 				return record, 0, err
 			}
 			return waitForMusicArtist(record), 202, nil
@@ -634,7 +636,7 @@ func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key st
 		artist.MetadataProfileID = artistBody["metadataProfileId"].(int)
 	}
 	var managed []Album
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/album", url.Values{"foreignAlbumId": {record.ReleaseGroupID}}, nil, &managed); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/album", url.Values{"foreignAlbumId": {record.ReleaseGroupID}}, &managed); err != nil {
 		return record, 0, err
 	}
 	if managed == nil {
@@ -662,7 +664,7 @@ func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key st
 		return record, 0, err
 	}
 	if artist.ID > 0 {
-		if err := s.appendTags(ctx, c, key, artist.ID, artist.Tags, tags); err != nil {
+		if err := op.appendTags(ctx, artist.ID, artist.Tags, tags); err != nil {
 			return record, 0, err
 		}
 		if len(tags) > 0 {
@@ -676,7 +678,7 @@ func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key st
 			return record, 0, err
 		}
 		body := map[string]any{"foreignAlbumId": record.ReleaseGroupID, "title": album.Title, "artist": artistBody, "monitored": false, "anyReleaseOk": true, "addOptions": map[string]any{"searchForNewAlbum": false}}
-		if err := s.exchange(ctx, c, key, "POST", "/api/v1/album", nil, body, &target); err != nil {
+		if err := op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v1/album", body: body, target: &target}); err != nil {
 			return record, 0, err
 		}
 		if target.ID <= 0 || !strings.EqualFold(target.ForeignAlbumID, record.ReleaseGroupID) {
@@ -714,7 +716,7 @@ func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key st
 	}
 	// Never invoke broad artist/album monitoring options for a release request.
 	if !target.Monitored {
-		if err := s.exchange(ctx, c, key, "PUT", "/api/v1/album/monitor", nil, map[string]any{"albumIds": []int64{target.ID}, "monitored": true}, nil); err != nil {
+		if err := op.write(ctx, arrWrite{method: "PUT", endpoint: "/api/v1/album/monitor", body: map[string]any{"albumIds": []int64{target.ID}, "monitored": true}}); err != nil {
 			return record, 0, err
 		}
 	}
@@ -727,7 +729,7 @@ func (s *Service) fulfillRelease(ctx context.Context, c store.Connection, key st
 	if err != nil {
 		return record, 0, err
 	}
-	if err := s.exchange(ctx, c, key, "POST", "/api/v1/command", nil, map[string]any{"name": "AlbumSearch", "albumIds": []int64{target.ID}}, nil); err != nil {
+	if err := op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v1/command", body: map[string]any{"name": "AlbumSearch", "albumIds": []int64{target.ID}}}); err != nil {
 		return record, 0, err
 	}
 	record.State = "accepted"
@@ -789,7 +791,7 @@ type musicMetadataProfile struct {
 
 func (s *Service) musicMetadataProfile(ctx context.Context, c store.Connection, key string, id int) (musicMetadataProfile, error) {
 	var profiles []musicMetadataProfile
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/metadataprofile", nil, nil, &profiles); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/metadataprofile", nil, &profiles); err != nil {
 		return musicMetadataProfile{}, err
 	}
 	for _, profile := range profiles {
@@ -912,7 +914,7 @@ func (s *Service) getMusic(w http.ResponseWriter, r *http.Request) {
 		}
 		if record.ReleaseGroupID != "" && libraryErr == nil {
 			var albums []Album
-			libraryErr = s.exchange(r.Context(), c, key, "GET", "/api/v1/album", url.Values{"foreignAlbumId": {record.ReleaseGroupID}}, nil, &albums)
+			libraryErr = s.readArr(r.Context(), c, key, "/api/v1/album", url.Values{"foreignAlbumId": {record.ReleaseGroupID}}, &albums)
 			for _, current := range albums {
 				if current.ID > 0 && current.ForeignAlbumID == record.ReleaseGroupID {
 					album = current

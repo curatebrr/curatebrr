@@ -45,7 +45,7 @@ func (s *Service) householdLookup(ctx context.Context, kind, term string) ([]hou
 	query := url.Values{"term": {term}}
 	if kind == "movie" {
 		var results []Movie
-		if err := s.exchange(ctx, c, key, "GET", "/api/v3/movie/lookup", query, nil, &results); err != nil {
+		if err := s.readArr(ctx, c, key, "/api/v3/movie/lookup", query, &results); err != nil {
 			return nil, source, err
 		}
 		for _, m := range results {
@@ -55,7 +55,7 @@ func (s *Service) householdLookup(ctx context.Context, kind, term string) ([]hou
 		}
 	} else {
 		var results []Series
-		if err := s.exchange(ctx, c, key, "GET", "/api/v3/series/lookup", query, nil, &results); err != nil {
+		if err := s.readArr(ctx, c, key, "/api/v3/series/lookup", query, &results); err != nil {
 			return nil, source, err
 		}
 		for _, tv := range results {

@@ -44,7 +44,7 @@ func (s *Service) arrTags(ctx context.Context, c store.Connection, key string) (
 		path = "/api/v1/tag"
 	}
 	var tags []store.RequestTag
-	if err := s.exchange(ctx, c, key, "GET", path, nil, nil, &tags); err != nil {
+	if err := s.readArr(ctx, c, key, path, nil, &tags); err != nil {
 		return nil, err
 	}
 	if tags == nil {
@@ -122,7 +122,8 @@ func missingTags(existing, wanted []int64) []int64 {
 
 var errTagUpdate = errors.New("could not apply tags")
 
-func (s *Service) appendTags(ctx context.Context, c store.Connection, key string, id int64, existing, wanted []int64) error {
+func (op requestOperation) appendTags(ctx context.Context, id int64, existing, wanted []int64) error {
+	c := op.connection
 	missing := missingTags(existing, wanted)
 	if len(missing) == 0 {
 		return nil
@@ -134,7 +135,7 @@ func (s *Service) appendTags(ctx context.Context, c store.Connection, key string
 	if c.Kind == "lidarr" {
 		path, field = "/api/v1/artist/editor", "artistIds"
 	}
-	if err := s.exchange(ctx, c, key, "PUT", path, nil, map[string]any{field: []int64{id}, "tags": missing, "applyTags": "add"}, nil, s.approvalEffects("tag", missing)...); err != nil {
+	if err := op.write(ctx, arrWrite{method: "PUT", endpoint: path, body: map[string]any{field: []int64{id}, "tags": missing, "applyTags": "add"}, effects: op.approvalEffects("tag", missing)}); err != nil {
 		return fmt.Errorf("%w: %w", errTagUpdate, err)
 	}
 	return nil

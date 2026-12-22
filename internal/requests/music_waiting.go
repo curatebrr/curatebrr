@@ -137,7 +137,7 @@ func (s *Service) applyWaitingMusic(ctx context.Context, record store.MusicReque
 		}
 	}
 	if artist.addPending() {
-		return waitForMusicArtist(record), s.appendTags(ctx, c, key, artist.ID, artist.Tags, tags)
+		return waitForMusicArtist(record), s.direct(c, key).appendTags(ctx, artist.ID, artist.Tags, tags)
 	}
 	var status int
 	if record.ReleaseGroupID != "" {

@@ -25,7 +25,6 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/auth"
-	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/redact"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/tmdb"
@@ -33,9 +32,6 @@ import (
 
 // Service handles owner-scoped movie, TV and music requests through arr connections.
 type Service struct {
-	approval      *store.Approval
-	recoveredAdd  *store.ReservedAdd
-	addSeasons    []int
 	basePath      string
 	db            *store.Store
 	log           zerolog.Logger
@@ -148,21 +144,6 @@ func (s *Service) connection(w http.ResponseWriter, r *http.Request, id string) 
 		return c, "", false
 	}
 	return c, key, true
-}
-
-func (s *Service) exchange(ctx context.Context, c store.Connection, key, method, endpoint string, query url.Values, input, target any, effects ...string) error {
-	if s.approval != nil && method != http.MethodGet {
-		return s.dispatchApproval(ctx, c, key, method, endpoint, query, input, target, effects)
-	}
-	return s.exchangeArr(ctx, c, key, method, endpoint, query, input, target)
-}
-
-func (s *Service) exchangeArr(ctx context.Context, c store.Connection, key, method, endpoint string, query url.Values, input, target any) error {
-	transport := store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
-		return rt.Allows(groups.Requests, c.ID) && currentRequest(ctx, rt)
-	})
-	request := arr.Request{Method: method, Endpoint: endpoint, Query: query, Body: input}
-	return sendArr(ctx, transport, c, key, request, target)
 }
 
 func sendArr(ctx context.Context, transport http.RoundTripper, c store.Connection, key string, request arr.Request, target any) error {
@@ -290,10 +271,10 @@ func (s *Service) destinationOptions(ctx context.Context, c store.Connection, ke
 		api = "/api/v1/"
 	}
 	options := destinationOptions{Profiles: []qualityProfile{}, Roots: []rootFolder{}}
-	if err := s.exchange(ctx, c, key, "GET", api+"qualityprofile", nil, nil, &options.Profiles); err != nil {
+	if err := s.readArr(ctx, c, key, api+"qualityprofile", nil, &options.Profiles); err != nil {
 		return options, err
 	}
-	if err := s.exchange(ctx, c, key, "GET", api+"rootfolder", nil, nil, &options.Roots); err != nil {
+	if err := s.readArr(ctx, c, key, api+"rootfolder", nil, &options.Roots); err != nil {
 		return options, err
 	}
 	defaults, err := s.defaults(ctx, c)
@@ -377,7 +358,7 @@ func (s *Service) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	movies := []Movie{}
-	if err := s.exchange(r.Context(), c, key, "GET", "/api/v3/movie/lookup", url.Values{"term": {term}}, nil, &movies); err != nil {
+	if err := s.readArr(r.Context(), c, key, "/api/v3/movie/lookup", url.Values{"term": {term}}, &movies); err != nil {
 		fail(w, http.StatusBadGateway, err)
 		return
 	}
@@ -557,7 +538,7 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		s.submitCollection(w, r, c, key, input, collection, managed)
 		return
 	}
-	record, status, err := s.requestMovie(r.Context(), c, key, auth.CurrentUserID(r.Context()), input)
+	record, status, err := s.direct(c, key).requestMovie(r.Context(), auth.CurrentUserID(r.Context()), input)
 	if err != nil {
 		fail(w, 500, err)
 		return
@@ -569,21 +550,22 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 	respond(w, status, value)
 }
 
-func (s *Service) requestMovie(ctx context.Context, c store.Connection, key, ownerID string, input submission) (store.MovieRequest, int, error) {
-	record, _, err := s.db.BeginMovieRequest(ctx, store.MovieRequest{OwnerID: ownerID, ConnectionID: c.ID, ArrGeneration: c.ArrGeneration, TMDBID: input.TMDBID, QualityProfileID: input.QualityProfileID, RootFolderPath: input.RootFolderPath})
+func (op requestOperation) requestMovie(ctx context.Context, ownerID string, input submission) (store.MovieRequest, int, error) {
+	c := op.connection
+	record, _, err := op.db.BeginMovieRequest(ctx, store.MovieRequest{OwnerID: ownerID, ConnectionID: c.ID, ArrGeneration: c.ArrGeneration, TMDBID: input.TMDBID, QualityProfileID: input.QualityProfileID, RootFolderPath: input.RootFolderPath})
 	if err != nil {
 		return store.MovieRequest{}, 0, errors.New("could not retain movie request")
 	}
-	record, status, err := s.fulfill(ctx, c, key, record, input)
+	record, status, err := op.fulfill(ctx, record, input)
 	if err != nil {
 		record.State, record.Problem, status = "failed", err.Error(), failureStatus(err)
 	} else {
 		record.State, record.Problem = "accepted", ""
-		if s.approval != nil {
+		if op.approval() != nil {
 			return record, status, nil
 		}
 	}
-	record, err = s.db.SaveMovieRequest(ctx, record)
+	record, err = op.db.SaveMovieRequest(ctx, record)
 	if err != nil {
 		return store.MovieRequest{}, 0, errors.New("could not retain Radarr result")
 	}
@@ -592,7 +574,7 @@ func (s *Service) requestMovie(ctx context.Context, c store.Connection, key, own
 
 func (s *Service) managedMovie(ctx context.Context, c store.Connection, key string, tmdbID int64) (Movie, error) {
 	movies := []Movie{}
-	err := s.exchange(ctx, c, key, "GET", "/api/v3/movie", url.Values{"tmdbId": {strconv.FormatInt(tmdbID, 10)}}, nil, &movies)
+	err := s.readArr(ctx, c, key, "/api/v3/movie", url.Values{"tmdbId": {strconv.FormatInt(tmdbID, 10)}}, &movies)
 	if err != nil {
 		return Movie{}, err
 	}
@@ -611,22 +593,23 @@ func (s *Service) managedMovie(ctx context.Context, c store.Connection, key stri
 	return Movie{}, nil
 }
 
-func (s *Service) fulfill(ctx context.Context, c store.Connection, key string, record store.MovieRequest, input submission) (store.MovieRequest, int, error) {
+func (op requestOperation) fulfill(ctx context.Context, record store.MovieRequest, input submission) (store.MovieRequest, int, error) {
+	c, key := op.connection, op.key
 	if record.State == "accepted" {
 		record.Action = ""
 	}
-	movie, err := s.managedMovie(ctx, c, key, record.TMDBID)
+	movie, err := op.managedMovie(ctx, c, key, record.TMDBID)
 	if err != nil {
 		return record, 0, err
 	}
 	if movie.ID > 0 {
-		return s.attachMovie(ctx, c, key, record, movie, input.tagIDs)
+		return op.attachMovie(ctx, record, movie, input.tagIDs)
 	}
 	if input.attachOnly {
 		return record, 0, errors.New("movie is no longer managed. Review the destination again")
 	}
 	var lookup []Movie
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/movie/lookup", url.Values{"term": {"tmdb:" + strconv.FormatInt(record.TMDBID, 10)}}, nil, &lookup); err != nil {
+	if err := op.readArr(ctx, c, key, "/api/v3/movie/lookup", url.Values{"term": {"tmdb:" + strconv.FormatInt(record.TMDBID, 10)}}, &lookup); err != nil {
 		return record, 0, err
 	}
 	var resolved Movie
@@ -641,7 +624,7 @@ func (s *Service) fulfill(ctx context.Context, c store.Connection, key string, r
 	}
 	record.QualityProfileID, record.RootFolderPath = input.QualityProfileID, input.RootFolderPath
 	record.Action = "add"
-	saved, err := s.db.SaveMovieRequest(ctx, record)
+	saved, err := op.db.SaveMovieRequest(ctx, record)
 	if err != nil {
 		return record, 0, err
 	}
@@ -654,16 +637,16 @@ func (s *Service) fulfill(ctx context.Context, c store.Connection, key string, r
 	if len(input.tagIDs) > 0 {
 		body["tags"] = input.tagIDs
 	}
-	err = s.exchange(ctx, c, key, "POST", "/api/v3/movie", nil, body, &movie)
+	err = op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v3/movie", body: body, target: &movie})
 	if err != nil {
 		if rejected(err) {
 			if input.CollectionID > 0 {
-				existing, readErr := s.managedMovie(ctx, c, key, record.TMDBID)
+				existing, readErr := op.managedMovie(ctx, c, key, record.TMDBID)
 				if readErr != nil {
 					return record, 0, readErr
 				}
 				if existing.ID > 0 {
-					return s.attachMovie(ctx, c, key, record, existing, input.tagIDs)
+					return op.attachMovie(ctx, record, existing, input.tagIDs)
 				}
 			}
 			record.Action = ""
@@ -677,8 +660,9 @@ func (s *Service) fulfill(ctx context.Context, c store.Connection, key string, r
 	return record, 201, err
 }
 
-func (s *Service) attachMovie(ctx context.Context, c store.Connection, key string, record store.MovieRequest, movie Movie, tags []int64) (store.MovieRequest, int, error) {
-	if err := s.appendTags(ctx, c, key, movie.ID, movie.Tags, tags); err != nil {
+func (op requestOperation) attachMovie(ctx context.Context, record store.MovieRequest, movie Movie, tags []int64) (store.MovieRequest, int, error) {
+	c, key := op.connection, op.key
+	if err := op.appendTags(ctx, movie.ID, movie.Tags, tags); err != nil {
 		return record, 0, err
 	}
 	movie.Tags = append(movie.Tags, missingTags(movie.Tags, tags)...)
@@ -693,8 +677,8 @@ func (s *Service) attachMovie(ctx context.Context, c store.Connection, key strin
 	if movie.HasFile || record.Action == "add" {
 		return record, 200, nil
 	}
-	if s.recoveredAdd != nil && movie.Monitored {
-		restoring, err := s.db.ApprovalActionStarted(ctx, *s.approval, s.approval.ID+movieEditorPath)
+	if w := op.approval(); w != nil && w.recoveredAdd != nil && movie.Monitored {
+		restoring, err := op.db.ApprovalActionStarted(ctx, w.approval, w.approval.ID+movieEditorPath)
 		if err != nil || !restoring {
 			return record, 200, err
 		}
@@ -702,7 +686,7 @@ func (s *Service) attachMovie(ctx context.Context, c store.Connection, key strin
 	queue := []struct {
 		MovieID int64 `json:"movieId"`
 	}{}
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/queue/details", url.Values{"movieId": {strconv.FormatInt(movie.ID, 10)}}, nil, &queue); err != nil {
+	if err := op.readArr(ctx, c, key, "/api/v3/queue/details", url.Values{"movieId": {strconv.FormatInt(movie.ID, 10)}}, &queue); err != nil {
 		return record, 0, err
 	}
 	if queue == nil {
@@ -714,7 +698,7 @@ func (s *Service) attachMovie(ctx context.Context, c store.Connection, key strin
 		}
 	}
 	if !movie.Monitored {
-		if err := s.exchange(ctx, c, key, "PUT", movieEditorPath, nil, map[string]any{"movieIds": []int64{movie.ID}, "monitored": true}, nil); err != nil {
+		if err := op.write(ctx, arrWrite{method: "PUT", endpoint: movieEditorPath, body: map[string]any{"movieIds": []int64{movie.ID}, "monitored": true}}); err != nil {
 			return record, 0, err
 		}
 		movie.Monitored = true
@@ -724,12 +708,12 @@ func (s *Service) attachMovie(ctx context.Context, c store.Connection, key strin
 		}
 	}
 	record.Action = "search"
-	saved, err := s.db.SaveMovieRequest(ctx, record)
+	saved, err := op.db.SaveMovieRequest(ctx, record)
 	if err != nil {
 		return record, 0, err
 	}
 	record = saved
-	err = s.exchange(ctx, c, key, "POST", "/api/v3/command", nil, map[string]any{"name": "MoviesSearch", "movieIds": []int64{movie.ID}}, nil)
+	err = op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v3/command", body: map[string]any{"name": "MoviesSearch", "movieIds": []int64{movie.ID}}})
 	if rejected(err) {
 		record.Action = ""
 	}
