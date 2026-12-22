@@ -20,13 +20,14 @@ type HeldRefresh struct {
 	Retry       bool
 	CompareOnly bool
 	// Captured for a shared delivery only. Never persisted with the hold.
+	MappedFolder string    `json:"-"`
 	RetryReceipt time.Time `json:"-"`
 }
 
 // CoversRetry distinguishes an accepted automatic retry awaiting a pass from
 // one that still needs delivery. A zero timestamp is never proof of acceptance.
 func (h HeldRefresh) CoversRetry(at time.Time) bool {
-	return !at.IsZero() && h.RetryReceipt.Equal(at)
+	return !at.IsZero() && !h.RetryReceipt.Before(at)
 }
 
 // HoldRefresh queues a held folder refresh without requiring pending activity.

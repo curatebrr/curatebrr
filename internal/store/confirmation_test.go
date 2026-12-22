@@ -77,11 +77,10 @@ func TestRefreshTargetsLookUpOneFolder(t *testing.T) {
 	}
 }
 
-// A replacement can keep every SQL key and timestamp while an earlier
-// pass is reading the server. Neither answer can consume the other pass.
-func TestLatePassCannotConsumeReplacement(t *testing.T) {
+func newPlexPass(t *testing.T) (*Store, Connection, RefreshConfirmation) {
+	t.Helper()
 	ctx := t.Context()
-	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "late.db"))
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "receipt.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	uses := &groups.Uses{Refreshes: true}
@@ -90,7 +89,15 @@ func TestLatePassCannotConsumeReplacement(t *testing.T) {
 	arr, err := db.CreateConnection(ctx, Connection{Kind: "radarr", Uses: uses, URL: "http://arr.invalid"}, "fixture")
 	require.NoError(t, err)
 	at := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
-	old := sendImportRefresh(t, db, plex, "/movies/one", at, arr)[0]
+	return db, plex, sendImportRefresh(t, db, plex, "/movies/one", at, arr)[0]
+}
+
+// A replacement can keep every SQL key and timestamp while an earlier
+// pass is reading the server. Neither answer can consume the other pass.
+func TestLatePassCannotConsumeReplacement(t *testing.T) {
+	ctx := t.Context()
+	db, plex, old := newPlexPass(t)
+	at := old.FirstSentAt
 	replacement := old
 	replacement.Expected = []ArrFile{{Path: "/movies/one/new.mkv", Size: 210}}
 	replacement.Title.Files = replacement.Expected
@@ -116,4 +123,40 @@ func TestLatePassCannotConsumeReplacement(t *testing.T) {
 	changed, err = db.AdvanceConfirmation(ctx, due[0], confirmed)
 	require.NoError(t, err)
 	require.True(t, changed)
+}
+
+func TestMixedRetryReceiptRequiresCurrentDelivery(t *testing.T) {
+	for _, outcome := range []string{"accepted", "gone", "hold retired", "target replaced"} {
+		t.Run(outcome, func(t *testing.T) {
+			ctx := t.Context()
+			db, plex, row := newPlexPass(t)
+			retry := row
+			retry.State, retry.RetryAt = ConfirmationRetry, row.FirstSentAt.Add(time.Hour)
+			changed, err := db.AdvanceConfirmation(ctx, row, retry)
+			require.NoError(t, err)
+			require.True(t, changed)
+			require.NoError(t, db.HoldRefresh(ctx, plex, row.Folder, retry.RetryAt))
+			held, err := db.HeldRefresh(ctx, plex.ID, row.Folder)
+			require.NoError(t, err)
+			require.NotNil(t, held)
+			require.False(t, held.Retry)
+			held.MappedFolder = "/media/one"
+			switch outcome {
+			case "hold retired":
+				require.NoError(t, db.CompleteHeldRefresh(ctx, plex, *held))
+			case "target replaced":
+				_, err = db.db.ExecContext(ctx, "UPDATE refresh_targets SET revision = ? WHERE connection_id = ?", "new", row.ConnectionID)
+				require.NoError(t, err)
+			}
+			at := retry.RetryAt.Add(time.Minute)
+			require.NoError(t, db.RecordRetrySent(ctx, plex, *held, at, outcome == "gone", nil))
+			receipt, err := db.RetryReceipt(ctx, plex, held.MappedFolder)
+			require.NoError(t, err)
+			if outcome == "accepted" {
+				require.Equal(t, at, receipt)
+			} else {
+				require.Zero(t, receipt)
+			}
+		})
+	}
 }

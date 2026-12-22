@@ -360,7 +360,9 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		for _, r := range records {
 			// An owner reservation needs its own evidence check before
 			// delivery. Its earlier pass cannot cover the new attempt.
-			if hasCatalogRetry && r.Redelivery {
+			// A shared Plex delivery needs the automatic reservation too,
+			// so dispatch can check and credit its mapped receipt.
+			if hasCatalogRetry && r.Redelivery || server.Kind == "plex" && !r.AutomaticRetryAt.IsZero() {
 				filtered = append(filtered, r)
 				continue
 			}
@@ -643,7 +645,9 @@ func (s *Store) RecordRetrySent(ctx context.Context, server Connection, held Hel
 	if err := currentConnection(ctx, tx, server); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT record FROM refresh_confirmations WHERE server_id = ? AND folder = ? AND state = 'retry'", server.ID, held.Folder)
+	rows, err := tx.QueryContext(ctx, `SELECT r.record FROM refresh_confirmations r
+	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
+	 WHERE r.server_id = ? AND r.folder = ? AND r.state = 'retry' AND r.server_revision = ?`, server.ID, held.Folder, server.Revision)
 	if err != nil {
 		return err
 	}
@@ -662,6 +666,7 @@ func (s *Store) RecordRetrySent(ctx context.Context, server Connection, held Hel
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return err
 	}
+	credited := false
 	for _, r := range records {
 		// Do not re-date a retry already accepted before a sibling's send.
 		if held.CoversRetry(r.RetryAt) {
@@ -679,8 +684,21 @@ func (s *Store) RecordRetrySent(ctx context.Context, server Connection, held Hel
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = 'retry'
-		 AND EXISTS (SELECT 1 FROM refresh_held h WHERE h.server_id = ? AND h.folder = ? AND h.revision = ?)`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, held.ServerID, held.Folder, held.Revision); err != nil {
+		result, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = 'retry'
+		 AND EXISTS (SELECT 1 FROM refresh_held h WHERE h.server_id = ? AND h.folder = ? AND h.revision = ?)`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, held.ServerID, held.Folder, held.Revision)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		credited = credited || n > 0
+	}
+	// A mixed send bypasses retryRefresh. Give its accepted retry the
+	// same mapped receipt, atomically with the claimed hold's settlement.
+	if credited && !gone && held.MappedFolder != "" {
+		if err := saveRetryReceipt(ctx, tx, server, held.MappedFolder, sentAt); err != nil {
 			return err
 		}
 	}

@@ -26,13 +26,12 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 	// A retry remains in state retry until its next pass. When an owner
 	// reservation shares that folder, only an undelivered retry can keep
 	// the send alive if the owner's difference resolves.
-	if held != nil && slices.ContainsFunc(targets, func(r store.RefreshConfirmation) bool { return r.CatalogRetry != nil }) &&
-		slices.ContainsFunc(targets, func(r store.RefreshConfirmation) bool { return !r.AutomaticRetryAt.IsZero() }) {
+	if held != nil && server.Kind == "plex" && slices.ContainsFunc(targets, func(r store.RefreshConfirmation) bool { return !r.AutomaticRetryAt.IsZero() }) {
 		receipt, err := s.db.RetryReceipt(ctx, server, mapped)
 		if err != nil {
 			return nil, err
 		}
-		held.RetryReceipt = receipt
+		held.MappedFolder, held.RetryReceipt = mapped, receipt
 	}
 	valid := targets[:0]
 	for _, row := range targets {

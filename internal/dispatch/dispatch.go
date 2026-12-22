@@ -590,7 +590,13 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt.Runtime, c, targets, &h, mapped)
+	// Only a pure held retry uses retryRefresh and its own receipt.
+	// A pending import can also deliver a retry, regardless of h.Retry.
+	var shared *store.HeldRefresh
+	if !h.Retry {
+		shared = &h
+	}
+	targets, err = s.recheck(ctx, rt.Runtime, c, targets, shared, mapped)
 	if err != nil {
 		return err, nil
 	}
