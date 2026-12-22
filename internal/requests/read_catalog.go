@@ -138,7 +138,9 @@ func (catalog *requestCatalog) loadVideos(ctx context.Context, snapshot videoRea
 	requested := map[string]map[string]int64{}
 	for _, key := range lookups {
 		source, ok := catalog.connections[key.source]
-		if !ok || source.ArrGeneration != key.generation || !(source.Kind == "radarr" && strings.HasPrefix(key.identity, "tmdb:") || source.Kind == "sonarr" && strings.HasPrefix(key.identity, "tvdb:")) {
+		movie := source.Kind == "radarr" && strings.HasPrefix(key.identity, "tmdb:")
+		series := source.Kind == "sonarr" && strings.HasPrefix(key.identity, "tvdb:")
+		if !ok || source.ArrGeneration != key.generation || !movie && !series {
 			continue
 		}
 		if requested[key.source] == nil {

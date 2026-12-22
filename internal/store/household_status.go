@@ -28,7 +28,8 @@ type HouseholdEvidence struct {
 func (s *RequestSnapshot) HouseholdEvidence(ctx context.Context, requester string, ids []string) (map[HouseholdReceipt]*HouseholdEvidence, error) {
 	result := make(map[HouseholdReceipt]*HouseholdEvidence)
 	for chunk := range slices.Chunk(ids, 400) {
-		args := []any{requester, requester}
+		args := make([]any, 0, len(chunk)+2)
+		args = append(args, requester, requester)
 		for _, id := range chunk {
 			args = append(args, id)
 		}
