@@ -222,3 +222,37 @@ func TestHouseholdStatusesRespectCurrentRefresh(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "available", got[a.ID], "newer positive evidence replaces the inconclusive receipt")
 }
+
+func TestHouseholdLegacyPlexSizeDoesNotConfirmAnotherSeason(t *testing.T) {
+	ctx := t.Context()
+	f := approvalSetup(t, "tv")
+	plex := f.statusServer(t, "plex")
+	one := f.approvedRequest(t, f.one, 1)
+	two := f.approvedRequest(t, f.two, 2)
+	title := store.ArrTitle{ID: 52, Key: "/media/Winter", Path: "/media/Winter", ExternalID: "tvdb:42", Files: []store.ArrFile{{Path: "/media/Winter/S1/one.mkv", Size: 12}, {Path: "/media/Winter/S2/two.mkv", Size: 21}}}
+	for i, a := range []store.Approval{one, two} {
+		row, err := f.db.SeriesRequest(ctx, a.RequestID, a.RequesterID)
+		require.NoError(t, err)
+		row.Progress = store.SeriesProgress{Total: 1, Episodes: []store.RequestEpisode{{ID: int64(i + 1), Season: i + 1, AirDateUTC: f.db.RequestTime().Add(-time.Hour).Format(time.RFC3339), File: &title.Files[i]}}}
+		_, err = f.db.SaveSeriesRequest(ctx, row)
+		require.NoError(t, err)
+	}
+	first := store.LibraryFile{LibraryID: "video", Path: title.Files[0].Path, Series: true}
+	second := store.LibraryFile{LibraryID: "video", Path: title.Files[1].Path, Series: true, Size: 21}
+	for _, tc := range []struct {
+		size   int64
+		status string
+	}{{0, "approved"}, {12, "available"}} {
+		first.Size = tc.size
+		f.compareStatus(t, plex, f.connection, title, second, first)
+		for _, a := range []store.Approval{one, two} {
+			got, err := f.service.householdStatuses(ctx, a.RequesterID, []store.Approval{two, one})
+			require.NoError(t, err)
+			want := "available"
+			if a.ID == one.ID {
+				want = tc.status
+			}
+			require.Equal(t, map[string]string{a.ID: want}, got)
+		}
+	}
+}

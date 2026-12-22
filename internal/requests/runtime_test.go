@@ -111,7 +111,7 @@ func TestAvailabilityIndependentOfArrProgress(t *testing.T) {
 			s.Groups[groups.Requests].Options[groups.Availability] = tc.availability
 			s.Connections[server.ID] = groups.Uses{Requests: tc.use, Refreshes: true}
 		})
-		got, err := f.service.movieRead(ctx, record, f.service.newRequestCatalog(ctx))
+		got, err := movieRead(record, f.service.submittedCatalog(ctx, record.OwnerID, store.SavedRequest{ID: record.ID, Movie: &record}))
 		require.NoError(t, err)
 		require.Equal(t, tc.owner, got.ProgressStatus)
 		if tc.owner == "imported" {
@@ -349,7 +349,7 @@ func TestWatchedUsesRecordingServers(t *testing.T) {
 			s.Connections[server.ID] = groups.Uses{Requests: true, Playback: tc.use}
 			s.Groups[groups.Playback].Options[groups.Recording] = tc.record
 		})
-		got, err := f.service.movieRead(ctx, record, f.service.newRequestCatalog(ctx))
+		got, err := movieRead(record, f.service.submittedCatalog(ctx, record.OwnerID, store.SavedRequest{ID: record.ID, Movie: &record}))
 		require.NoError(t, err)
 		require.Equal(t, tc.use && tc.record, got.Watch != nil)
 	}
@@ -410,7 +410,7 @@ func TestRequestAdviceFollowsRefreshOptionsAndUses(t *testing.T) {
 				s.Groups[groups.Refreshes] = refresh
 				s.Connections[server.ID] = groups.Uses{Requests: true, Refreshes: !tc.disableServer}
 			})
-			catalog := f.service.newRequestCatalog(t.Context())
+			catalog := f.service.submittedCatalog(t.Context(), "")
 			require.NoError(t, catalog.err)
 			problem := func(state store.ConfirmationState) string {
 				evidence := videoEvidence{source: f.connection}

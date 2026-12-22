@@ -162,7 +162,7 @@ func (s *Service) submitSeries(w http.ResponseWriter, r *http.Request, input sub
 		fail(w, 500, errors.New("could not retain TV request"))
 		return
 	}
-	value, readErr := s.seriesRead(r.Context(), record, s.newRequestCatalog(r.Context()))
+	value, readErr := seriesRead(record, s.submittedCatalog(r.Context(), record.OwnerID, store.SavedRequest{ID: record.ID, Series: &record}))
 	if readErr != nil {
 		s.log.Error().Err(readErr).Str("requestId", record.ID).Str("kind", "series").Msg("Saved request enrichment failed")
 	}

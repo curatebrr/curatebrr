@@ -3,7 +3,6 @@
 package requests
 
 import (
-	"context"
 	"encoding/json"
 	"slices"
 	"time"
@@ -28,11 +27,12 @@ type progressCounts struct {
 
 type videoEvidence struct {
 	source       store.Connection
+	events       []store.ArrEvent
 	title        *store.ArrTitle
 	observations []*store.RefreshConfirmation
 }
 
-func (s *Service) videoProgress(ctx context.Context, evidence videoEvidence, state, problem string, arrID int64, created time.Time, series *store.SeriesRequest, info *requestInfo, catalog *requestCatalog) error {
+func videoProgress(evidence videoEvidence, state, problem string, arrID int64, created time.Time, series *store.SeriesRequest, info *requestInfo, catalog *requestCatalog) error {
 	var scope *store.SeriesProgress
 	if series != nil {
 		scope = &series.Progress
@@ -54,11 +54,7 @@ func (s *Service) videoProgress(ctx context.Context, evidence videoEvidence, sta
 	if evidence.title != nil {
 		arrID = evidence.title.ID
 	}
-	events, err := s.db.ArrEvents(ctx, evidence.source.ID)
-	if err != nil {
-		return err
-	}
-	if err := info.videoHistory(events, arrID, created, scope); err != nil {
+	if err := info.videoHistory(evidence.events, arrID, created, scope); err != nil {
 		return err
 	}
 	var files []store.ArrFile

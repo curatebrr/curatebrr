@@ -92,15 +92,43 @@ func (s *Service) Activity(w http.ResponseWriter, r *http.Request) {
 type activityEvidence struct {
 	title   store.ArrTitle
 	times   map[string]time.Time
+	latest  time.Time
 	servers map[string]activityServer
+}
+
+func (a *activityEvidence) after(since time.Time, kind string) bool {
+	if kind == "movie" {
+		if len(a.times) == 0 || len(a.times) != len(a.title.Files) {
+			return false
+		}
+		for _, at := range a.times {
+			if at.After(a.latest) {
+				a.latest = at
+			}
+		}
+		return a.latest.After(since)
+	}
+	if a.title.Activity == nil {
+		return false
+	}
+	for _, episode := range a.title.Activity.Episodes {
+		if at := a.times[episode.Path]; !at.IsZero() && at.After(since) && slices.Contains(a.title.Files, episode.ArrFile) {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest, error) {
 	result := activityDigest{Movies: []activityTitle{}, Episodes: []activitySeries{}, Albums: []activityAlbum{}, Unavailable: map[string]string{}}
-	catalog := s.catalogFor(ctx, groups.Refreshes)
-	if catalog.err != nil {
-		return result, catalog.err
-	}
+	err := s.db.ReadRequests(ctx, func(snapshot *store.RequestSnapshot) error {
+		return s.readActivity(ctx, snapshot, since, &result)
+	})
+	return result, err
+}
+
+func (s *Service) readActivity(ctx context.Context, snapshot *store.RequestSnapshot, since time.Time, result *activityDigest) error {
+	catalog := s.catalogFor(snapshot, groups.Refreshes)
 	sources := []string{}
 	for id, source := range catalog.connections {
 		if source.Kind == "radarr" || source.Kind == "sonarr" {
@@ -110,9 +138,9 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 	slices.Sort(sources)
 	for _, id := range sources {
 		source := catalog.connections[id]
-		rows, err := s.db.ConfirmedActivity(ctx, source)
+		rows, err := snapshot.ConfirmedActivity(ctx, source)
 		if err != nil {
-			return result, err
+			return err
 		}
 		titles := map[int64]*activityEvidence{}
 		order := []int64{}
@@ -143,8 +171,6 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 					continue
 				}
 				mapped, eligible := connections.EligiblePath(server, file.Path)
-				// A stored Silo confirmation keeps its time even if disabling
-				// mapping makes the native link unavailable.
 				if server.Kind == "plex" && (!eligible || proof.File(store.ArrFile{Path: mapped, Size: file.Size}) != evidence.Match) {
 					continue
 				}
@@ -174,16 +200,36 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 				arrival.servers[server.ID] = activityServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), NativeURL: nativeURL}
 			}
 		}
+		kind := "movie"
+		if source.Kind == "sonarr" {
+			kind = "series"
+		}
+		order = slices.DeleteFunc(order, func(id int64) bool {
+			return !titles[id].after(since, kind)
+		})
+		if len(order) == 0 {
+			continue
+		}
+		for _, server := range catalog.servers {
+			server.catalog = store.CatalogBatch{}
+			var files []store.ArrFile
+			for _, id := range order {
+				if _, exists := titles[id].servers[server.connection.ID]; !exists {
+					files = append(files, titles[id].title.Files...)
+				}
+			}
+			if len(files) > 0 {
+				if err := server.load(ctx, snapshot, files, nil); err != nil {
+					s.log.Error().Err(err).Str("connectionId", id).Str("serverId", server.connection.ID).Msg("Activity catalog evidence skipped")
+				}
+			}
+		}
 		for _, titleID := range order {
 			evidence := titles[titleID]
 			title := evidence.title
-			kind := "movie"
-			if source.Kind == "sonarr" {
-				kind = "series"
-			}
 			info := requestInfo{Kind: kind}
-			if err := s.catalogAgreement(ctx, source, title, nil, &info, catalog); err != nil {
-				s.log.Error().Err(err).Int64("arrTitleId", title.ID).Msg("Activity catalog evidence skipped")
+			if len(evidence.servers) < len(catalog.servers) {
+				catalogAgreement(source, title, nil, &info, catalog)
 			}
 			for _, server := range info.MediaServers {
 				if _, confirmed := evidence.servers[server.ConnectionID]; !confirmed && server.Status == requestServerMatched {
@@ -208,24 +254,10 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 				arrURL = musicLink(source, kind, title.Activity.Slug)
 			}
 			if source.Kind == "radarr" {
-				if len(evidence.times) == 0 || len(evidence.times) != len(title.Files) {
-					continue
-				}
-				var at time.Time
-				for _, finished := range evidence.times {
-					if finished.After(at) {
-						at = finished
-					}
-				}
-				if at.After(since) {
-					result.Movies = append(result.Movies, activityTitle{ConnectionID: id, Identity: title.ExternalID, Title: title.Name, ArrURL: arrURL, MediaServers: servers, ConfirmedAt: at})
-				}
+				result.Movies = append(result.Movies, activityTitle{ConnectionID: id, Identity: title.ExternalID, Title: title.Name, ArrURL: arrURL, MediaServers: servers, ConfirmedAt: evidence.latest})
 				continue
 			}
 			group := activitySeries{ConnectionID: id, Identity: title.ExternalID, Title: title.Name, ArrURL: arrURL, MediaServers: servers, Seasons: []activitySeason{}}
-			if title.Activity == nil {
-				continue
-			}
 			for _, episode := range title.Activity.Episodes {
 				if !slices.Contains(title.Files, episode.ArrFile) {
 					continue
@@ -251,11 +283,11 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 		}
 	}
 	if !catalog.runtime.Resolution.AlbumConfirmation {
-		return result, nil
+		return nil
 	}
-	rows, err := s.db.AlbumConfirmations(ctx, since)
+	rows, err := snapshot.AlbumConfirmations(ctx, since)
 	if err != nil {
-		return result, err
+		return err
 	}
 	type albumKey struct{ connectionID, releaseGroup string }
 	albums := map[albumKey]int{}
@@ -292,7 +324,7 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 		slices.SortFunc(result.Albums[i].MediaServers, func(a, b activityServer) int { return strings.Compare(a.ConnectionID, b.ConnectionID) })
 	}
 
-	return result, nil
+	return nil
 }
 
 func (s *Service) activityNativeURL(server store.Connection, libraryID, identity string) string {

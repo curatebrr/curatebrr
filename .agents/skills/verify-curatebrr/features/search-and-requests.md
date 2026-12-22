@@ -4,6 +4,10 @@ Search finds movies, TV and artists through the chosen Radarr, Sonarr and Lidarr
 
 Open Search with the single field focused. Match any request status by connection, media kind and external ID. A file in Radarr alone tells you nothing about server availability. Use Check libraries to see the title. Return to Search and verify the library evidence. Compare a missing Radarr result with the last recorded request stage. Filter Requests by title, type and progress. Open Sources and links for each source status and native link. Open Request rules and go Back to the filtered list. Open a request and use View request progress. Compare the episode totals with the separate history of import events. Check the stage number separately from episode counts and expand the file paths to check the evidence.
 
+## Saved title reads
+
+Save one movie on two Radarr connections and another movie on one. As the owner, compare `GET /api/requests?identity=tmdb:42` (using the saved TMDB ID) with the matching rows of `GET /api/requests`. Check both request IDs, connection IDs, order, playback and file evidence. Open both IDs with `GET /api/requests/{id}`. Repeat with `tvdb:` for a series. Run `go test ./internal/api ./internal/requests -run 'Bookmark|SavedRequestDuringAtomicComparison|FreshCatalogResolvesEachSeasonReceipt|HouseholdLegacy|RequestWatchedProgress'`. Verify New downloads separately with the household journey below.
+
 ## Approval storage
 
 Requester sign-in requires an enabled local account created by the owner. Run `go test -race ./internal/store ./internal/requests -run Approval -count=1` against temporary databases and fake arr transports. Check that competing decisions have one winner, grants and tag references are current, each selected destination gets one add, and each requester keeps a separate history. Recovery must reconcile lost replies without repeating an add, tag edit or search. A search with no reply and no queue or file evidence remains unresolved.

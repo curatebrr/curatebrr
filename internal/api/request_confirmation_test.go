@@ -4,6 +4,7 @@ package api_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -55,6 +56,13 @@ func readConfirmation(t *testing.T, f *movieAPI, id, status, server string) map[
 	var records []map[string]any
 	require.NoError(t, json.Unmarshal(list.Body.Bytes(), &records))
 	require.Len(t, records, 1)
+	identity := fmt.Sprintf("tmdb:%.0f", record["tmdbId"])
+	if record["kind"] == "series" {
+		identity = fmt.Sprintf("tvdb:%.0f", record["tvdbId"])
+	}
+	filtered := f.call("GET", "/api/requests?identity="+identity, nil, true)
+	require.Equal(t, http.StatusOK, filtered.Code)
+	require.JSONEq(t, list.Body.String(), filtered.Body.String())
 	require.Equal(t, record, records[0])
 	require.Equal(t, status, record["progressStatus"], record["progressProblems"])
 	if server == "" {
@@ -591,6 +599,15 @@ func TestFreshCatalogResolvesEachSeasonReceipt(t *testing.T) {
 	}}
 	now := f.db.RequestTime()
 	require.NoError(t, f.db.SaveArrPoll(ctx, series, now, nil, []store.ArrTitle{title}, true))
+	record, err := f.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: "owner", ConnectionID: series.ID, ArrGeneration: series.ArrGeneration, TVDBID: 1234})
+	require.NoError(t, err)
+	record.State, record.Accepted, record.Seasons = "accepted", true, []int{1, 2}
+	record.Progress.Total = 2
+	for i := range title.Files {
+		record.Progress.Episodes = append(record.Progress.Episodes, store.RequestEpisode{ID: int64(i + 1), Season: i + 1, File: &title.Files[i], AirDateUTC: now.Add(-time.Hour).Format(time.RFC3339)})
+	}
+	_, err = f.db.SaveSeriesRequest(ctx, record)
+	require.NoError(t, err)
 	catalog := make([]store.LibraryFile, 0, len(title.Files))
 	for i, file := range title.Files {
 		event := store.ArrEvent{HistoryID: int64(i + 1), TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: now, Payload: []byte(`{"data":{"importedPath":"` + file.Path + `"}}`)}
@@ -617,6 +634,14 @@ func TestFreshCatalogResolvesEachSeasonReceipt(t *testing.T) {
 		statuses := make([]string, 0, len(record.MediaServers))
 		for _, server := range record.MediaServers {
 			statuses = append(statuses, server.Status)
+		}
+		for _, suffix := range []string{"", "?identity=tvdb:1234"} {
+			list := f.call("GET", "/api/requests"+suffix, nil, true)
+			require.Equal(t, 200, list.Code)
+			var result []struct{ MediaServers []struct{ Status string } }
+			require.NoError(t, json.Unmarshal(list.Body.Bytes(), &result))
+			require.Len(t, result, 1)
+			require.Equal(t, record.MediaServers, result[0].MediaServers)
 		}
 		require.Equal(t, want, statuses)
 	}

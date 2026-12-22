@@ -50,6 +50,17 @@ func TestRequestWatchedProgress(t *testing.T) {
 				require.Equal(t, result["watch"], record["watch"], "list and detail watched summaries differ")
 			}
 		}
+		identity := "tmdb:329865"
+		if id == series.ID {
+			identity = "tvdb:1234"
+		}
+		filtered := f.call("GET", "/api/requests?identity="+identity, nil, true)
+		require.Equal(t, 200, filtered.Code)
+		var rows []map[string]any
+		require.NoError(t, json.Unmarshal(filtered.Body.Bytes(), &rows))
+		require.Len(t, rows, 1)
+		require.Equal(t, result["id"], rows[0]["id"])
+		require.Equal(t, result["watch"], rows[0]["watch"])
 		require.True(t, found)
 		return result
 	}

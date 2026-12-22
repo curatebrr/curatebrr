@@ -1125,14 +1125,21 @@ paths:
     get:
       operationId: listRequests
       summary: List the signed-in owner's saved requests, newest first
-      description: Returns the same record variants as request detail. Reads saved records and current stored agreement evidence only, without upstream polling. No pagination or filtering. Missing metadata and library evidence are omitted. Music detail retains its existing live libraryStatus reads; the list omits that live evidence.
+      description: Returns the same record variants as request detail. Reads saved records and current stored agreement evidence only, without upstream polling. Without identity, returns all saved requests. No pagination. Missing metadata and library evidence are omitted. Music detail retains its existing live libraryStatus reads; the list omits that live evidence.
       security: [{session: []}, {apiKey: []}]
+      parameters:
+        - name: identity
+          in: query
+          description: One movie or series identity. Includes every matching saved request across connections in the same order.
+          schema: {type: string, pattern: '^(tmdb|tvdb):[1-9][0-9]*$'}
+          example: "tmdb:42"
       responses:
         "200":
           description: Owned requests ordered by creation time descending, then ID descending, or an empty array
           content:
             application/json:
               schema: {type: array, items: {$ref: "#/components/schemas/RequestRecord"}}
+        "400": {description: Invalid or repeated title identity}
         "401": {description: Sign in required}
         "403": {description: Owner access required}
         "500": {description: "Saved requests unavailable"}
