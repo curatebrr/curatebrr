@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
@@ -81,6 +82,12 @@ type RefreshConfirmation struct {
 	// FileConfirmedAt keeps each current file's first confirmation time, so a
 	// later delivery into the same folder does not re-date earlier files.
 	FileConfirmedAt map[string]time.Time `json:",omitempty"`
+}
+
+// Observation exposes the recorded files and their provenance without changing the receipt.
+func (r RefreshConfirmation) Observation(server Connection) evidence.Observation {
+	return evidence.Observation{Kind: server.Kind, LibraryID: r.LibraryID, Revision: r.ServerRevision,
+		Catalog: r.Origin != "" || r.TargetRevision == "compare", At: r.FinishedAt, Files: r.Seen}
 }
 
 // ConfirmedAt is when file first became confirmed by this record, falling back

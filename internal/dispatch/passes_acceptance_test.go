@@ -256,6 +256,7 @@ func TestAcceptancePlexRequiresMatchingSizeWhileSiloRequiresPresence(t *testing.
 			f.dispatch(t)
 			f.now = f.now.Add(time.Hour)
 			require.NoError(t, f.service.Pass(t.Context(), f.now))
+			require.Equal(t, 1, f.reads)
 			want := store.ConfirmationConfirmed
 			if kind == "plex" {
 				want = store.ConfirmationRetry
@@ -382,6 +383,8 @@ type acceptanceFixture struct {
 	mu            sync.Mutex
 	refreshes     int
 	reads         int
+	notices       []string
+	omitSize      bool
 }
 
 func newAcceptanceFixture(t *testing.T, kind string, interval time.Duration) *acceptanceFixture {
@@ -405,6 +408,15 @@ func newAcceptanceFixture(t *testing.T, kind string, interval time.Duration) *ac
 func (f *acceptanceFixture) newService() {
 	transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
 		f.mu.Lock()
+		if r.URL.Host == "discord.test" {
+			defer f.mu.Unlock()
+			var body struct{ Content string }
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			f.notices = append(f.notices, body.Content)
+			return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
+		}
 		refresh := r.Method == http.MethodPost || strings.HasSuffix(r.URL.Path, "/refresh")
 		if refresh {
 			f.refreshes++
@@ -447,7 +459,11 @@ func (f *acceptanceFixture) newService() {
 		} else {
 			items := make([]map[string]any, 0, len(files))
 			for _, file := range files {
-				items = append(items, map[string]any{"guid": "tmdb://7", "Media": []any{map[string]any{"Part": []any{map[string]any{"file": file.Path, "size": file.Size}}}}})
+				part := map[string]any{"file": file.Path}
+				if !f.omitSize {
+					part["size"] = file.Size
+				}
+				items = append(items, map[string]any{"guid": "tmdb://7", "Media": []any{map[string]any{"Part": []any{part}}}})
 			}
 			payload = map[string]any{"MediaContainer": map[string]any{"size": len(items), "Metadata": items}}
 		}

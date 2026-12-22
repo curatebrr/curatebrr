@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+// Package evidence judges mapped video files from a successful media server read.
+package evidence
+
+import (
+	"path"
+	"slices"
+	"strings"
+	"time"
+)
+
+// File identifies a path and its reported size in bytes. Nonpositive sizes are inconclusive.
+type File struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+// Result describes file evidence independently of the refresh queue.
+type Result uint8
+
+// Only Missing, SizeDiffers and StillPresent prove a difference.
+const (
+	Unknown Result = iota
+	Match
+	Missing
+	SizeDiffers
+	StillPresent
+)
+
+// Compare distinguishes an absent path from a present file without a usable size.
+func Compare(want, seen int64, present bool) Result {
+	switch {
+	case !present:
+		return Missing
+	case want <= 0 || seen <= 0:
+		return Unknown
+	case want != seen:
+		return SizeDiffers
+	default:
+		return Match
+	}
+}
+
+// Confirm accepts path presence on Silo even when comparison finds a size difference.
+func Confirm(kind string, want, seen int64, present bool) Result {
+	if kind == "silo" && present {
+		return Match
+	}
+	return Compare(want, seen, present)
+}
+
+// Observation is one server read, scoped to a refresh or a catalog snapshot.
+type Observation struct {
+	Kind      string
+	LibraryID string
+	Revision  string
+	Catalog   bool
+	At        time.Time
+	Files     []File
+}
+
+// Eligible checks the saved server revision, selected library and source of proof.
+func (o Observation) Eligible(revision string, selected []string) bool {
+	if o.Revision != revision || len(selected) == 0 {
+		return false
+	}
+	if o.Kind == "jellyfin" || o.Kind == "emby" {
+		return !o.Catalog && o.LibraryID != "" && slices.Contains(selected, o.LibraryID)
+	}
+	return (o.Kind == "plex" || o.Kind == "silo") && (o.LibraryID == "" || slices.Contains(selected, o.LibraryID))
+}
+
+// CurrentCatalog checks the source generation and the Plex day in the configured time zone.
+func (o Observation) CurrentCatalog(now time.Time, revision string, generation, current int64) bool {
+	if !o.Catalog || o.Revision != revision || generation != current {
+		return false
+	}
+	at := o.At.In(now.Location())
+	return o.Kind == "silo" || o.Kind == "plex" && at.Year() == now.Year() && at.YearDay() == now.YearDay()
+}
+
+// File checks one mapped path. Restricted servers require the exact reported path.
+func (o Observation) File(want File) Result {
+	result := Missing
+	for _, seen := range o.Files {
+		name := seen.Path
+		if o.Kind == "plex" || o.Kind == "silo" {
+			name = path.Clean(name)
+		}
+		if name != want.Path {
+			continue
+		}
+		var diff Result
+		if o.Catalog {
+			diff = Compare(want.Size, seen.Size, true)
+		} else {
+			diff = Confirm(o.Kind, want.Size, seen.Size, true)
+		}
+		if diff == Match {
+			return Match
+		}
+		if result != Unknown {
+			result = diff
+		}
+	}
+	return result
+}
+
+// Check requires every current path and the disappearance of old paths and their children.
+// An independently proven difference remains actionable alongside an unknown size.
+func (o Observation) Check(expected []File, absent []string) Result {
+	if len(expected)+len(absent) == 0 {
+		return Unknown
+	}
+	result := Match
+	for _, file := range expected {
+		switch diff := o.File(file); diff {
+		case Missing, SizeDiffers:
+			return diff
+		case Unknown:
+			result = Unknown
+		}
+	}
+	for _, old := range absent {
+		for _, seen := range o.Files {
+			name := path.Clean(seen.Path)
+			if name == old || strings.HasPrefix(name, strings.TrimRight(old, "/")+"/") {
+				return StillPresent
+			}
+		}
+	}
+	return result
+}

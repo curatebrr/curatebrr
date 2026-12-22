@@ -198,12 +198,18 @@ func TestHouseholdStatusesRespectCurrentRefresh(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, changed)
 	}
+	title.Files[0].Size = 0
 	refresh(1, store.ConfirmationConfirmed)
 	got, err := f.service.householdStatuses(ctx, f.one, []store.Approval{a})
 	require.NoError(t, err)
+	require.Equal(t, "approved", got[a.ID])
+	title.Files[0].Size = 42
+	refresh(2, store.ConfirmationConfirmed)
+	got, err = f.service.householdStatuses(ctx, f.one, []store.Approval{a})
+	require.NoError(t, err)
 	require.Equal(t, "available", got[a.ID])
 	f.compareStatus(t, server, f.connection, title, store.LibraryFile{LibraryID: "video", Path: title.Files[0].Path, Size: 42})
-	refresh(2, store.ConfirmationMismatch)
+	refresh(3, store.ConfirmationMismatch)
 	got, err = f.service.householdStatuses(ctx, f.one, []store.Approval{a})
 	require.NoError(t, err)
 	require.Equal(t, "approved", got[a.ID])

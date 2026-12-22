@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"path"
 	"slices"
 	"time"
 
@@ -28,14 +27,6 @@ func fileClientFor(c store.Connection, credential string, transport http.RoundTr
 		return jellyfin.New(c, credential, 15*time.Second, transport)
 	}
 	return emby.New(c, credential, 15*time.Second, transport)
-}
-
-func refreshPath(c store.Connection, name string) (string, bool) {
-	if !c.FileRefreshServer() {
-		return connections.EligiblePath(c, name)
-	}
-	mapped := connections.MappedPath(c.Mapping, name)
-	return mapped, len(c.SelectedLibraries) > 0 && path.IsAbs(mapped)
 }
 
 func fileRateLimited(err error) bool {

@@ -3,11 +3,11 @@
 package requests
 
 import (
-	"path"
 	"slices"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -49,8 +49,7 @@ func (catalog *requestCatalog) selectedFiles(file store.ArrFile, observations ma
 		if row == nil {
 			continue
 		}
-		mapped := connections.MappedPath(server.connection.Mapping, file.Path)
-		if path.IsAbs(mapped) {
+		if mapped, ok := connections.RefreshPath(server.connection, file.Path); ok {
 			selected = append(selected, selectedFile{server, catalogFileKey{row.LibraryID, mapped}})
 		}
 	}
@@ -101,32 +100,17 @@ func (e videoEvidence) coverage(files []store.ArrFile, catalog *requestCatalog) 
 
 func (entry *requestCatalogServer) hasCurrentCatalog(source store.Connection, now time.Time) bool {
 	snapshot := entry.snapshot
-	if snapshot == nil || snapshot.ServerRevision != entry.connection.Revision {
+	if snapshot == nil {
 		return false
 	}
 	generation, ok := snapshot.Sources[source.ID]
-	if !ok || generation != source.ArrGeneration {
-		return false
-	}
-	if entry.connection.Kind == "silo" {
-		return true
-	}
-	completed := snapshot.CompletedAt.In(now.Location())
-	return completed.Year() == now.Year() && completed.YearDay() == now.YearDay()
+	observation := evidence.Observation{Kind: entry.connection.Kind, Catalog: true, At: snapshot.CompletedAt, Revision: snapshot.ServerRevision}
+	return ok && observation.CurrentCatalog(now, entry.connection.Revision, generation, source.ArrGeneration)
 }
 
-func currentFileObservation(server store.Connection, row *store.RefreshConfirmation, files []store.ArrFile) bool {
-	return slices.ContainsFunc(row.Expected, func(file store.ArrFile) bool {
-		if !slices.Contains(files, file) {
-			return false
-		}
-		mapped := connections.MappedPath(server.Mapping, file.Path)
-		return path.IsAbs(mapped) && (row.State != store.ConfirmationConfirmed || reportedFile(row, mapped, file.Size))
-	})
-}
-
-func reportedFile(row *store.RefreshConfirmation, mapped string, size int64) bool {
-	return size > 0 && slices.Contains(row.Seen, store.ArrFile{Path: mapped, Size: size})
+func (entry *requestCatalogServer) catalogResult(key catalogFileKey, file store.ArrFile) evidence.Result {
+	size, exists := entry.files[key]
+	return evidence.Confirm(entry.connection.Kind, file.Size, size, exists)
 }
 
 func (candidate selectedFile) fileProblem(source store.Connection, file store.ArrFile, row *store.RefreshConfirmation, catalog *requestCatalog) string {
@@ -149,23 +133,30 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 	}
 	current := entry.hasCurrentCatalog(source, catalog.now)
 	if row != nil && (row.LibraryID == "" || row.LibraryID == key.library) {
+		observation := row.Observation(server)
+		newer := current && entry.snapshot.CompletedAt.After(observation.At)
 		switch row.State {
 		case store.ConfirmationConfirmed:
-			if row.Origin == "compare" {
+			if observation.Catalog || newer {
 				break
 			}
-			if server.FileRefreshServer() && !reportedFile(row, key.path, file.Size) {
-				return server.Name + " did not report the current path and size" + retry
-			}
-			if server.Kind == "plex" && !slices.ContainsFunc(row.Seen, func(seen store.ArrFile) bool {
-				return path.Clean(seen.Path) == key.path && seen.Size == file.Size
-			}) {
-				return server.Name + " did not report the current Plex path and size" + retry
-			}
-			if !current || !entry.snapshot.CompletedAt.After(row.FinishedAt) {
+			if observation.File(store.ArrFile{Path: key.path, Size: file.Size}) == evidence.Match {
 				return ""
 			}
-		case store.ConfirmationMismatch, store.ConfirmationDeleted:
+			return "Current file on " + server.Name + " is unknown"
+		case store.ConfirmationMismatch:
+			diff := observation.File(store.ArrFile{Path: key.path, Size: file.Size})
+			if server.Kind == "silo" && observation.Catalog && current && (diff == evidence.SizeDiffers || diff == evidence.Unknown) {
+				break
+			}
+			if diff == evidence.Unknown {
+				if newer {
+					break
+				}
+				return "Current file on " + server.Name + " is unknown"
+			}
+			fallthrough
+		case store.ConfirmationDeleted:
 			return server.Name + " reports a current-file mismatch" + retry
 		default:
 			if refresh && rt.Option(groups.Refreshes, groups.Confirmation) {
@@ -180,14 +171,16 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 		}
 		return "Awaiting a current library comparison on " + server.Name + ". Use Check now to compare sooner"
 	}
-	size, exists := entry.files[key]
-	if !exists {
+	switch entry.catalogResult(key, file) {
+	case evidence.Missing:
 		return "Awaiting " + server.Name + " current-file agreement"
-	}
-	if server.Kind == "plex" && size != file.Size {
+	case evidence.SizeDiffers:
 		return server.Name + " did not report the current file size" + retry
+	case evidence.Match:
+		return ""
+	default:
+		return "Current file on " + server.Name + " is unknown"
 	}
-	return ""
 }
 
 func (info *requestInfo) confirm(required []store.ArrFile, coverage fileCoverage, catalog *requestCatalog) {

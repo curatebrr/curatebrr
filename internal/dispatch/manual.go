@@ -8,11 +8,13 @@ import (
 	"sync"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
 type manualStore interface {
+	Connection(context.Context, string) (store.Connection, error)
 	ManualRefreshTarget(context.Context, string, string) (store.RefreshConfirmation, error)
 	ResetMismatch(context.Context, store.RefreshConfirmation) (*store.HeldRefresh, error)
 }
@@ -30,6 +32,20 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 	if err != nil {
 		s.mu.Unlock()
 		return err
+	}
+	server, err := db.Connection(ctx, serverID)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	rt, err := s.db.Runtime(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	if connections.DisplayState(rt.RefreshServer(server), row) != store.ConfirmationMismatch {
+		s.mu.Unlock()
+		return store.ErrNotMismatch
 	}
 	key := serverID + ":" + row.Folder
 	if s.heldFlight[key] {

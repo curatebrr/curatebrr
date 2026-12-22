@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/discord"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
@@ -373,7 +374,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{}
 	}
 	connection = rt.RefreshServer(connection)
-	mapped, eligible := refreshPath(connection, group.folder)
+	mapped, eligible := connections.RefreshPath(connection, group.folder)
 	if !eligible {
 		return serverResult{}
 	}
@@ -552,7 +553,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if err != nil {
 		return nil, err
 	}
-	mapped, eligible := refreshPath(c, h.Folder)
+	mapped, eligible := connections.RefreshPath(c, h.Folder)
 	if !eligible {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}

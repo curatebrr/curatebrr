@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
@@ -148,7 +148,7 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 	}
 	ctx = rt.PinRefresh(ctx)
 	c = rt.RefreshServer(c)
-	_, eligible := refreshPath(c, rows[0].Folder)
+	_, eligible := connections.RefreshPath(c, rows[0].Folder)
 	if !eligible {
 		return nil, result
 	}
@@ -174,8 +174,11 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 		}
 		next := row
 		next.Seen = files
+		verdict := connections.CheckFiles(c, next)
 		switch {
-		case confirmed(c, row, files):
+		case verdict == evidence.Unknown:
+			continue
+		case verdict == evidence.Match:
 			next.MarkConfirmed(now.UTC())
 			if row.Title.Removed {
 				next.State = store.ConfirmationDeleted
@@ -236,37 +239,6 @@ func (s *Service) deliverRetry(ctx context.Context, serverID, folder string, now
 	}
 	requestErr, storageErr := s.refreshHeld(ctx, *h, now)
 	return errors.Join(requestErr, storageErr)
-}
-
-func confirmed(c store.Connection, r store.RefreshConfirmation, seen []store.ArrFile) bool {
-	for _, wanted := range r.Expected {
-		name, eligible := refreshPath(c, wanted.Path)
-		if !eligible || (c.FileRefreshServer() && wanted.Size <= 0) {
-			return false
-		}
-		found := false
-		for _, file := range seen {
-			if path.Clean(file.Path) == name && (c.Kind == "silo" || file.Size == wanted.Size) {
-				found = true
-				break
-			}
-		}
-		if !found {
-			return false
-		}
-	}
-	for _, old := range r.Absent {
-		name, eligible := refreshPath(c, old)
-		if !eligible {
-			return false
-		}
-		for _, file := range seen {
-			if path.Clean(file.Path) == name || strings.HasPrefix(path.Clean(file.Path), strings.TrimRight(name, "/")+"/") {
-				return false
-			}
-		}
-	}
-	return len(r.Expected) > 0 || len(r.Absent) > 0
 }
 
 var folderIdentity = regexp.MustCompile(`\{(tmdb|tvdb)-([0-9]+)\}`)

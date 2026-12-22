@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -124,17 +125,15 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 			if observation.Title.ExternalID != title.ExternalID || observation.State != store.ConfirmationConfirmed {
 				continue
 			}
-			server, exists := catalog.connections[observation.ServerID]
-			if !exists || (server.Kind != "silo" && server.Kind != "plex") || server.Revision != observation.ServerRevision || len(server.SelectedLibraries) == 0 {
+			server, eligible := catalog.observationServer(&observation)
+			if !eligible || server.FileRefreshServer() {
 				continue
 			}
-			if observation.LibraryID != "" && !slices.Contains(server.SelectedLibraries, observation.LibraryID) {
-				continue
-			}
-			evidence := titles[title.ID]
-			if evidence == nil {
-				evidence = &activityEvidence{title: title, times: map[string]time.Time{}, servers: map[string]activityServer{}}
-				titles[title.ID] = evidence
+			proof := observation.Observation(server)
+			arrival := titles[title.ID]
+			if arrival == nil {
+				arrival = &activityEvidence{title: title, times: map[string]time.Time{}, servers: map[string]activityServer{}}
+				titles[title.ID] = arrival
 				order = append(order, title.ID)
 			}
 			agrees := false
@@ -143,10 +142,13 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 				if !slices.Contains(title.Files, file) {
 					continue
 				}
-				agrees = true
 				mapped, eligible := connections.EligiblePath(server, file.Path)
-				library := catalogLibrary(server, mapped)
-				if !eligible || library == "" || (libraryID != "" && libraryID != library) {
+				if !eligible || server.Kind == "plex" && proof.File(store.ArrFile{Path: mapped, Size: file.Size}) != evidence.Match {
+					continue
+				}
+				agrees = true
+				library := connections.VideoLibrary(server, mapped)
+				if library == "" || (libraryID != "" && libraryID != library) {
 					libraryKnown = false
 				}
 				libraryID = library
@@ -154,9 +156,9 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 				if server.Kind != "silo" || at.IsZero() {
 					continue
 				}
-				previous := evidence.times[file.Path]
+				previous := arrival.times[file.Path]
 				if previous.IsZero() || at.Before(previous) {
-					evidence.times[file.Path] = at
+					arrival.times[file.Path] = at
 				}
 			}
 			if agrees {
@@ -164,10 +166,10 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 				if libraryKnown {
 					nativeURL = s.activityNativeURL(server, libraryID, title.ExternalID)
 				}
-				if previous, exists := evidence.servers[server.ID]; exists && previous.NativeURL != nativeURL {
+				if previous, exists := arrival.servers[server.ID]; exists && previous.NativeURL != nativeURL {
 					nativeURL = ""
 				}
-				evidence.servers[server.ID] = activityServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), NativeURL: nativeURL}
+				arrival.servers[server.ID] = activityServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), NativeURL: nativeURL}
 			}
 		}
 		for _, titleID := range order {

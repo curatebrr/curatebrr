@@ -397,20 +397,71 @@ func TestSiloRequestRetainsLastMatchingCatalog(t *testing.T) {
 	readConfirmation(t, f, id, "confirmed", "Primary")
 }
 
-func TestSiloRequestRejectsRecordedCatalogMismatch(t *testing.T) {
-	f := confirmationAPI(t)
-	id, title := saveMovieImport(t, f, 42)
-	server := addVideoServer(t, f, "silo", "Primary", "/mounted")
-	now := time.Now()
-	seen := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 41}
-	row := store.RefreshConfirmation{
-		Origin: "compare", TargetRevision: "compare", State: store.ConfirmationMismatch, Difference: "size differs",
-		ServerID: server.ID, ServerRevision: server.Revision, LibraryID: seen.LibraryID,
-		ConnectionID: f.connection.ID, SourceKind: f.connection.Kind, TitleID: title.ID, Title: title,
-		Folder: title.Path, Expected: title.Files, Seen: []store.ArrFile{{Path: seen.Path, Size: seen.Size}}, FinishedAt: now,
+func TestSiloPresenceConfirmsRequestDespiteComparisonSizeDifference(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		seen int64
+	}{
+		{"different positive sizes", 41},
+		{"legacy zero size", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := confirmationAPI(t)
+			id, title := saveMovieImport(t, f, 42)
+			server := addVideoServer(t, f, "silo", "Primary", "/mounted")
+			now := time.Now()
+			seen := store.LibraryFile{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: tc.seen}
+			row := store.RefreshConfirmation{
+				Origin: "compare", TargetRevision: "compare", State: store.ConfirmationMismatch, Difference: "size differs",
+				ServerID: server.ID, ServerRevision: server.Revision, LibraryID: seen.LibraryID,
+				ConnectionID: f.connection.ID, SourceKind: f.connection.Kind, TitleID: title.ID, Title: title,
+				Folder: title.Path, Expected: title.Files, Seen: []store.ArrFile{{Path: seen.Path, Size: seen.Size}}, FinishedAt: now,
+			}
+			source := store.CompareSource{Connection: f.connection, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{title}}
+			require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, []store.LibraryFile{seen}, []store.RefreshConfirmation{row}, true, now, "", nil, ""))
+			readConfirmation(t, f, id, "confirmed", "Primary")
+			rows, err := f.db.RefreshConfirmations(t.Context())
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, store.ConfirmationMismatch, rows[0].State)
+			require.Equal(t, "size differs", rows[0].Difference)
+		})
 	}
-	source := store.CompareSource{Connection: f.connection, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{title}}
-	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, []store.LibraryFile{seen}, []store.RefreshConfirmation{row}, true, now, "", nil, ""))
-	record := readConfirmation(t, f, id, "imported", "")
-	require.Contains(t, record["progressProblems"].([]any)[0], "mismatch")
+}
+
+func TestHistoricalPlexSizeNeedsFreshEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		size  int64
+		state store.ConfirmationState
+	}{
+		{"two zeros", 0, store.ConfirmationConfirmed},
+		{"zero observed", 42, store.ConfirmationMismatch},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := confirmationAPI(t)
+			id, title := saveMovieImport(t, f, tc.size)
+			plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+			const name = "/mounted/Arrival/movie.mkv"
+			recordFileRefresh(t, f, title, []store.Connection{plex}, func(r *store.RefreshConfirmation) {
+				r.State = tc.state
+				r.FinishedAt = f.db.RequestTime()
+				r.Seen = []store.ArrFile{{Path: name}}
+			})
+			original, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			record := readConfirmation(t, f, id, "imported", "")
+			require.Equal(t, "unknown", record["mediaServers"].([]any)[0].(map[string]any)["status"])
+			require.NotContains(t, record["progressProblems"].([]any)[0], "Refresh the title")
+			title.Files[0].Size = 42
+			require.NoError(t, f.db.SaveArrPoll(ctx, f.connection, f.db.RequestTime(), nil, []store.ArrTitle{title}, false))
+			compareRequestFiles(t, f, plex, f.db.RequestTime(), store.LibraryFile{LibraryID: "video", Path: name, Size: 42})
+			record = readConfirmation(t, f, id, "confirmed", "Cinema")
+			require.Equal(t, "matched", record["mediaServers"].([]any)[0].(map[string]any)["status"])
+			after, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			require.Equal(t, original, after)
+		})
+	}
 }
