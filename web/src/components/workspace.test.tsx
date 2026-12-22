@@ -3161,3 +3161,36 @@ test("a settings change cannot restart the paused movie list while replacing sou
   await screen.findByRole("heading", { name: "Movie · TMDB 42" })
   expect(lists()).toHaveLength(1)
 })
+
+test("navigation during a return check still replaces a terminal stream", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let checks = 0
+  const { router, requests } = serve(async path => {
+    if (path !== "/api/groups") return
+    if (++checks === 2) await delayed
+    return Response.json(workspaceGroups, { headers: { "Curatebrr-Sources": browserSources } })
+  })
+  await screen.findByRole("heading", { name: "Activity" })
+  await act(async () => {
+    sources[0].close()
+    sources[0].onerror?.()
+  })
+  fireEvent(document, new Event("visibilitychange"))
+  expect(checks).toBe(2)
+  await act(async () => router.navigate({ to: "/mismatches" }))
+  await screen.findByRole("heading", { name: "Mismatches" })
+  await act(async () => release())
+  expect(sources.filter(feed => feed.readyState !== 2)).toHaveLength(1)
+  await act(async () => {
+    sources[1].onopen?.()
+    sources[1].onmessage?.()
+  })
+  const reads = () => requests.filter(r => r.path === "/api/mismatches").length
+  const before = reads()
+  await act(async () => sources[1].onmessage?.())
+  expect(reads()).toBe(before + 1)
+})

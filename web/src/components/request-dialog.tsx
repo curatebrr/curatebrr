@@ -21,7 +21,7 @@ export function RequestDialog({
   const [pending, setPending] = useState(false)
   const { registry, arrs, connection, lookup, title, records } = useRequestTitle(kind, id, sourceId)
   const client = useQueryClient()
-  if (!features[kind]) return null
+  if (!features[kind] || !registry) return null
   const arr = kind === "movie" ? "Radarr" : "Sonarr"
   const source = kind === "movie" ? "TMDB" : "TVDB"
   return (

@@ -8,6 +8,7 @@ import { RequestsScreen } from "@/components/requests"
 import { SearchScreen } from "@/components/search"
 import { MoviePage, SeriesPage } from "@/components/title-page"
 import { GroupContext, type GroupResponse } from "@/lib/groups"
+import { connectionOptions } from "@/lib/connections"
 import { requestList } from "@/lib/requests"
 import { applySources } from "@/lib/outside-sources"
 
@@ -83,7 +84,7 @@ function open(
     reads.push(path)
     const api = path.split("?")[0]
     if (api === "/api/connections") return Response.json(connections)
-    if (api in replies) return Response.json(replies[api])
+    if (api in replies) return Response.json(await replies[api])
     return Response.json({}, { status: 404 })
   })
   const root = createRootRoute()
@@ -262,16 +263,25 @@ test("Album-only discovery leaves out video outages and their prompts", async ()
 test.each(["requestId=saved", "connectionId=movies"])(
   "movie bookmark keeps its selected source with %s",
   async search => {
+    let release!: () => void
+    const pending = new Promise<void>(resolve => {
+      release = resolve
+    })
     const reads = open(
       `/movie/42?${search}`,
       { requests: { ...requests, connections: { paused: true, movies: true } } },
       {
-        "/api/requests": [{ ...saved, id: "newer", connectionId: "paused" }, saved],
+        "/api/requests": pending.then(() => [{ ...saved, id: "newer", connectionId: "paused" }, saved]),
+        "/api/requests/details": { status: "available", title: "Moon", tmdbId: 42, genres: [] },
         "/api/requests/saved": saved,
         "/api/requests/search": [movie],
         "/api/requests/title": { title: "Moon", arrStatus: "imported" },
-      }
+      },
+      { sources: { tmdbApi: "ready" } }
     )
+    await screen.findByText("Checking requests…")
+    release()
+    await screen.findByRole("button", { name: /View request progress/ })
     await screen.findByRole("heading", { name: "Moon" })
     expect(reads).toContain("/api/requests/saved")
     const urls = reads.map(path => new URL(path, "http://localhost"))
@@ -320,9 +330,10 @@ test.each([
   ["/artist/abc", "artist:abc", "Artist · MusicBrainz abc"],
 ])("paused %s has no cached request error or retry", async (path, identity, name) => {
   const client = new QueryClient()
-  const { queryKey } = requestList(identity)
-  await client.prefetchQuery({ queryKey, queryFn: () => Promise.reject(new Error("Unavailable")), retry: false })
-  expect(client.getQueryState(queryKey)?.status).toBe("error")
+  for (const queryKey of [requestList(identity).queryKey, connectionOptions.queryKey]) {
+    await client.prefetchQuery({ queryKey, queryFn: () => Promise.reject(new Error("Unavailable")), retry: false })
+    expect(client.getQueryState(queryKey)?.status).toBe("error")
+  }
   const reads = open(path, { playback: { state: "ready", connections: { server: true }, options: {} } }, {}, {}, client)
   await screen.findByRole("heading", { name })
   expect(screen.queryByRole("alert")).toBeNull()

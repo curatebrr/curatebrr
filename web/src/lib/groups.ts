@@ -188,11 +188,15 @@ export function readinessKey(data: GroupResponse) {
 }
 
 let sequence = 0
+let installed = 0
 export function groupSequence() {
   return sequence
 }
 
-export async function readGroups(client: QueryClient, body?: string): Promise<"changed" | "unchanged" | undefined> {
+export async function readGroups(
+  client: QueryClient,
+  body?: string
+): Promise<"changed" | "unchanged" | "superseded" | undefined> {
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -203,16 +207,21 @@ export async function readGroups(client: QueryClient, body?: string): Promise<"c
     if (response.status === 409) throw new Error("Settings changed elsewhere. Reopen settings before saving.")
     if (!response.ok) throw new Error("Could not load group settings.")
     const data = groupSchema.parse(await response.json())
-    if (started !== sequence) return body ? readGroups(client) : undefined
-    if (!update(response.headers.get("Curatebrr-Sources") ?? "")) return readGroups(client)
-    return installGroups(client, data)
+    if (started === sequence) {
+      if (!update(response.headers.get("Curatebrr-Sources") ?? "")) return readGroups(client)
+      return installGroups(client, data)
+    }
+    if (body) return readGroups(client)
   } catch (error) {
     if (body || started === sequence) throw error
   }
+  // Navigation can install newer settings during a tab return. Resume only
+  // once the latest settings are known, never on a still-pending read.
+  if (installed === sequence) return "superseded"
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
-  sequence++
+  installed = ++sequence
   const old = client.getQueryData<GroupResponse>(groupKey)
   if (old && readinessKey(old) === readinessKey(data)) return "unchanged"
   if (old)
