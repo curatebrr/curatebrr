@@ -20,7 +20,7 @@ import {
   newUses,
   supportedGroups,
   connectionKinds,
-  connectionOptions,
+  connectionRegistry,
   kindLabels,
   librarySchema,
   plexPINSchema,
@@ -113,16 +113,18 @@ function ConnectionEditor({
   connection,
   onClose,
   afterWrite,
+  rowVersion,
 }: {
   connection: Connection | null
   onClose: () => void
   afterWrite: () => Promise<void>
+  rowVersion?: string
 }) {
   const client = useQueryClient()
   const formId = useId()
   const current = useGroups()
   const features = useFeatures()
-  const [snapshot] = useState(current)
+  const [snapshot] = useState(() => ({ ...current, version: rowVersion ?? current.version }))
   const [kind, setKind] = useState<Connection["kind"]>(connection?.kind ?? "silo")
   function initialUses(value: Connection["kind"]) {
     if (connection?.kind === value) return snapshot.settings.connections[connection.id]
@@ -855,7 +857,7 @@ function ConnectionRow({
                   jsonRequest("POST", {})
                 ).catch(async error => {
                   if (isFileServer(connection.kind))
-                    await client.invalidateQueries({ queryKey: connectionOptions.queryKey })
+                    await client.invalidateQueries({ queryKey: connectionRegistry.queryKey })
                   throw error
                 })
                 const result = z.object({ ok: z.boolean() }).parse(await response.json())
@@ -900,7 +902,7 @@ function useConnectionRefresh(version: string) {
     (next: string) => {
       if (list.current.version === next) return
       // Cancel even an initial read so its older result cannot win the race.
-      const registry = { queryKey: connectionOptions.queryKey, type: "active" } as const
+      const registry = { queryKey: connectionRegistry.queryKey, type: "active" } as const
       void client.cancelQueries(registry)
       list.current = { version: next, done: client.refetchQueries(registry) }
     },
@@ -923,17 +925,19 @@ function useConnectionRefresh(version: string) {
 
 export function ConnectionsScreen() {
   const groups = useGroups()
-  const query = useQuery(connectionOptions)
+  const query = useQuery(connectionRegistry)
+  const rows = query.data?.rows
+  const current = query.data?.version === groups.version
   const afterWrite = useConnectionRefresh(groups.version)
-  const hasProfileServers = query.data?.some(item => signsIn(item.kind)) ?? false
+  const hasProfileServers = rows?.some(item => signsIn(item.kind)) ?? false
   const providers = useQuery({ ...profileProviderOptions, enabled: hasProfileServers })
   const [signInId, setSignIn] = useState<string>()
-  const signIn = query.data?.find(item => item.id === signInId && signsIn(item.kind))
+  const signIn = rows?.find(item => item.id === signInId && signsIn(item.kind))
   const selectedProvider = providers.data?.find(item => item.connectionId === signIn?.id)
   const [editor, setEditor] = useState<{ connection: Connection | null } | null>(null)
   const { edit } = useSearch({ from: "/connections" })
   const navigate = useNavigate({ from: "/connections" })
-  const linkedConnection = query.data?.find(connection => connection.id === edit)
+  const linkedConnection = rows?.find(connection => connection.id === edit)
   const activeEditor = editor || (linkedConnection ? { connection: linkedConnection } : null)
   function closeEditor() {
     setEditor(null)
@@ -942,7 +946,7 @@ export function ConnectionsScreen() {
   const [remove, setRemove] = useState<Connection | null>(null)
   const action = useAction(afterConnectionWrite)
   const showSources =
-    query.data?.some(item => !isMedia(item.kind)) ||
+    rows?.some(item => !isMedia(item.kind)) ||
     connectionKinds.some(kind => !isMedia(kind) && availableKind(kind, groups.settings))
   return (
     <>
@@ -956,12 +960,17 @@ export function ConnectionsScreen() {
         </div>
       </Heading>
       <SetupHints />
-      <QueryStatus pending={query.isPending} error={query.error} retry={query.refetch} />
+      <QueryStatus
+        pending={query.isPending || (!current && query.isFetching)}
+        error={query.error}
+        retry={query.refetch}
+      />
       {hasProfileServers && providers.error && (
         <QueryStatus pending={false} error={providers.error} retry={providers.refetch} />
       )}
       {action.feedback}
-      {query.data &&
+      {current &&
+        rows &&
         (showSources ? [true, false] : [true]).map(media => (
           <div key={String(media)}>
             <h2 className="sectionlabel">
@@ -969,14 +978,14 @@ export function ConnectionsScreen() {
                 <>
                   Media servers <span className="muted">· Selected libraries only</span>
                 </>
-              ) : !availableKind("discord", groups.settings) && !query.data.some(item => item.kind === "discord") ? (
+              ) : !availableKind("discord", groups.settings) && !rows.some(item => item.kind === "discord") ? (
                 "Sources"
               ) : (
                 "Sources & notifications"
               )}
             </h2>
             <section className="card">
-              {query.data
+              {rows
                 .filter(connection => isMedia(connection.kind) === media)
                 .map(connection => (
                   <ConnectionRow
@@ -988,7 +997,7 @@ export function ConnectionsScreen() {
                     onRemove={() => setRemove(connection)}
                   />
                 ))}
-              {!query.data.some(connection => isMedia(connection.kind) === media) && (
+              {!rows.some(connection => isMedia(connection.kind) === media) && (
                 <p className="empty">{media ? "No media servers connected." : "No sources connected."}</p>
               )}
             </section>
@@ -999,7 +1008,7 @@ export function ConnectionsScreen() {
           <KeyRound className="icon" />
           <span>
             Credentials are write-only. Tests check access without changing your library.
-            {query.data?.some(item => item.kind === "discord") && " Discord tests do not post a message."}
+            {rows?.some(item => item.kind === "discord") && " Discord tests do not post a message."}
           </span>
         </div>
       )}
@@ -1007,6 +1016,7 @@ export function ConnectionsScreen() {
         <ConnectionEditor
           key={activeEditor.connection?.id || "new"}
           connection={activeEditor.connection}
+          rowVersion={activeEditor.connection ? query.data?.version : undefined}
           afterWrite={afterWrite}
           onClose={closeEditor}
         />

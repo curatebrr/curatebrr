@@ -193,7 +193,25 @@ export function groupSequence() {
   return sequence
 }
 
-export async function readGroups(
+let latestRead: ReturnType<typeof fetchGroups>
+function startRead(client: QueryClient, body?: string) {
+  latestRead = fetchGroups(client, body)
+  return latestRead
+}
+
+export async function readGroups(client: QueryClient, body?: string) {
+  // A reconnect can lose its turn to a save. Wait for the newer result
+  // before releasing held events, without starting a competing read.
+  let check = startRead(client, body)
+  let result = await check
+  while (!result && check !== latestRead) {
+    check = latestRead
+    result = await check.catch(() => undefined)
+  }
+  return result
+}
+
+async function fetchGroups(
   client: QueryClient,
   body?: string
 ): Promise<"changed" | "unchanged" | "superseded" | undefined> {
@@ -235,7 +253,7 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
 export async function refreshGroups(client: QueryClient): Promise<string | undefined> {
   // A concurrent event can supersede the read after a connection write.
   // Recheck if its settings are still pending. Never repeat the write.
-  if (!(await readGroups(client))) return refreshGroups(client)
+  if (!(await startRead(client))) return refreshGroups(client)
   notify()
   return client.getQueryData<GroupResponse>(groupKey)?.version
 }

@@ -3366,3 +3366,107 @@ test.each(["none", "settings", "list"])(
     expect(reads).toBe(interrupted === "list" ? 3 : 2)
   }
 )
+
+test("a remote rename cannot open a stale row with the new settings version", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const delayed = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let name = "Radarr"
+  const { requests } = serve(async (path, init) => {
+    if (path === "/auth/status")
+      return { authenticated: true, setupRequired: false, groups: { ...workspaceGroups, version: name } }
+    if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+      name = JSON.parse(String(init.body)).name
+      return { ...savedConnection, name }
+    }
+    if (path === "/api/groups")
+      return Response.json({ ...workspaceGroups, version: name }, { headers: { "Curatebrr-Sources": browserSources } })
+    if (path === "/api/connections") {
+      if (name === "Cinema") await delayed
+      return [{ ...savedConnection, name }]
+    }
+    if (path.startsWith("/api/requests/options?")) return arrOptions
+  }, "/connections")
+  await screen.findByRole("button", { name: "Edit Radarr" })
+  name = "Cinema"
+  await act(async () => {
+    sources[0].dispatchEvent(new Event("groups"))
+  })
+  expect(requests.filter(r => r.path === "/api/connections")).toHaveLength(2)
+  const old = screen.queryByRole("button", { name: "Edit Radarr" })
+  if (old) fireEvent.click(old)
+  expect(screen.queryByRole("dialog")).toBeNull()
+  await act(async () => release())
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Cinema" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  expect(dialog.getByLabelText("Name")).toHaveProperty("value", "Cinema")
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Cinema edited" } })
+  fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+  await screen.findByRole("button", { name: "Edit Cinema edited" })
+  expect(requests.filter(r => r.method === "PUT").map(r => r.body)).toEqual([
+    expect.objectContaining({ groupVersion: "Cinema", name: "Cinema edited" }),
+  ])
+  expect(requests.filter(r => r.path === "/api/connections")).toHaveLength(3)
+})
+
+test.each([true, false])("reconnect catches up on streams across a save (save checks first: %s)", async saveFirst => {
+  const sources = mockLiveUpdates()
+  let name = "Radarr"
+  let written!: () => void
+  const write = new Promise<void>(resolve => {
+    written = resolve
+  })
+  const checks: (() => void)[] = []
+  let hold = false
+  const { requests } = serve(async (path, init) => {
+    if (path === "/auth/status")
+      return { authenticated: true, setupRequired: false, groups: { ...workspaceGroups, version: name } }
+    if (path.startsWith("/api/requests/options?")) return arrOptions
+    if (path === "/api/connections") return [{ ...savedConnection, name }]
+    if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+      name = "Cinema"
+      sources[0].dispatchEvent(new Event("groups"))
+      await write
+      return { ...savedConnection, name }
+    }
+    if (path === "/api/groups") {
+      if (hold) await new Promise<void>(resolve => checks.push(resolve))
+      return Response.json({ ...workspaceGroups, version: name }, { headers: { "Curatebrr-Sources": browserSources } })
+    }
+  }, "/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Radarr" }))
+  const feed = sources[0]
+  await act(async () => {
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  const dialog = within(await screen.findByRole("dialog"))
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Cinema" } })
+  fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+  await screen.findByLabelText("Edit Cinema")
+  hold = true
+  if (saveFirst) await act(async () => written())
+  await act(async () => {
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  if (!saveFirst) await act(async () => written())
+  expect(checks).toHaveLength(2)
+  const reads = () => requests.filter(r => r.path === "/api/streams").length
+  const before = reads()
+  await act(async () => {
+    feed.dispatchEvent(new Event("streams"))
+    checks[0]()
+  })
+  expect(reads()).toBe(before)
+  hold = false
+  await act(async () => {
+    for (const done of checks.slice(1)) done()
+  })
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(reads()).toBe(before + 1)
+  expect(sources).toHaveLength(1)
+})
