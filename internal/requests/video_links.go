@@ -5,6 +5,7 @@ package requests
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/url"
 	"slices"
 	"time"
@@ -24,8 +25,8 @@ func (s *Service) videoLinks(ctx context.Context, identity string, info *request
 		}) {
 			continue
 		}
-		reader := s.guarded(func(rt store.Runtime) bool { return rt.Allows(groups.Requests, server.ID) })
-		link, err := reader.videoLink(ctx, server, evidence.LibraryID, identity, info.Kind == "series")
+		transport := store.Guard(s.db, s.transport, func(rt store.Runtime) bool { return rt.Allows(groups.Requests, server.ID) })
+		link, err := s.videoLink(ctx, transport, server, evidence.LibraryID, identity, info.Kind == "series")
 		if err != nil {
 			s.log.Debug().Err(err).Str("connectionId", server.ID).Str("libraryId", evidence.LibraryID).Str("identity", identity).Msg("Native title link omitted")
 		}
@@ -33,7 +34,7 @@ func (s *Service) videoLinks(ctx context.Context, identity string, info *request
 	}
 }
 
-func (s *Service) videoLink(ctx context.Context, server store.Connection, libraryID, identity string, series bool) (string, error) {
+func (s *Service) videoLink(ctx context.Context, transport http.RoundTripper, server store.Connection, libraryID, identity string, series bool) (string, error) {
 	current, credential, err := s.db.ConnectionWithCredential(ctx, server.ID)
 	if err != nil {
 		return "", err
@@ -43,7 +44,7 @@ func (s *Service) videoLink(ctx context.Context, server store.Connection, librar
 	}
 	switch server.Kind {
 	case "plex":
-		client, err := plex.New(current, credential, 15*time.Second, s.log, s.transport)
+		client, err := plex.New(current, credential, 15*time.Second, s.log, transport)
 		if err != nil {
 			return "", err
 		}
@@ -75,14 +76,13 @@ func (s *Service) videoLink(ctx context.Context, server store.Connection, librar
 		if err != nil {
 			return "", err
 		}
-		reader := musicStatusReader{Service: s}
-		machine, err := reader.serverIdentity(ctx, current, credential)
+		machine, err := client.Identity(ctx)
 		if err != nil {
 			return "", err
 		}
-		return musicNativeURL(current.URL, machine, ratingKey), nil
+		return plex.NativeURL(current.URL, machine, ratingKey), nil
 	case "silo":
-		client, err := silo.New(current, credential, 15*time.Second, s.log, s.transport)
+		client, err := silo.New(current, credential, 15*time.Second, s.log, transport)
 		if err != nil {
 			return "", err
 		}

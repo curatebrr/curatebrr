@@ -32,7 +32,7 @@ func reviewService(t *testing.T, f *albumFixture, transport http.RoundTripper) *
 	t.Helper()
 	anchor := filepath.Join(t.TempDir(), "mounted.bin")
 	require.NoError(t, os.WriteFile(anchor, nil, 0600))
-	return dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.New(f.db, zerolog.Nop(), transport)))
+	return dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.NewMusicLookup(f.db, zerolog.Nop(), transport, time.Now)))
 }
 
 func TestLargeCompleteAlbumFitsTwoRequests(t *testing.T) {
@@ -57,7 +57,7 @@ func TestLargeCompleteAlbumFitsTwoRequests(t *testing.T) {
 	t.Cleanup(remote.Close)
 	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
 	require.NoError(t, err)
-	observed, complete, _, err := requests.New(f.db, zerolog.Nop(), nil).AlbumTracks(t.Context(), c, "token", albumCheck(t, f), store.AlbumScope{Tracks: 60})
+	observed, complete, _, err := requests.NewMusicLookup(f.db, zerolog.Nop(), nil, time.Now).AlbumTracks(t.Context(), c, "token", albumCheck(t, f), store.AlbumScope{Tracks: 60})
 	require.NoError(t, err, "a valid complete 60-track album should fit its two-request album+tracks read")
 	require.True(t, complete)
 	require.Equal(t, 60, observed)
@@ -192,7 +192,7 @@ func TestAlbumRecoversLegacyLibraryType(t *testing.T) {
 			require.NoError(t, err)
 			server.Libraries[0].Type = ""
 			metadataReads, reads := 0, 0
-			reader := requests.New(f.db, zerolog.Nop(), reviewTransport(func(r *http.Request) (*http.Response, error) {
+			reader := requests.NewMusicLookup(f.db, zerolog.Nop(), reviewTransport(func(r *http.Request) (*http.Response, error) {
 				reads++
 				if r.URL.Path == "/library/sections" {
 					metadataReads++
@@ -200,7 +200,7 @@ func TestAlbumRecoversLegacyLibraryType(t *testing.T) {
 					return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Header: http.Header{}, Request: r}, nil
 				}
 				return http.DefaultTransport.RoundTrip(r)
-			}))
+			}), time.Now)
 			_, complete, _, err := reader.AlbumTracks(t.Context(), server, "token", check, store.AlbumScope{Tracks: 2, ReleaseIDs: []string{"44444444-4444-4444-4444-444444444444"}})
 			require.Equal(t, 1, metadataReads)
 			if recovered == "artist" {
@@ -265,11 +265,11 @@ func TestAlbumKnownCoveringTypeSkipsDiscovery(t *testing.T) {
 	server.Libraries = append(server.Libraries, store.Library{ID: "other", Paths: []string{"/Other"}})
 	server.SelectedLibraries = append(server.SelectedLibraries, "other")
 	reads := 0
-	reader := requests.New(f.db, zerolog.Nop(), reviewTransport(func(r *http.Request) (*http.Response, error) {
+	reader := requests.NewMusicLookup(f.db, zerolog.Nop(), reviewTransport(func(r *http.Request) (*http.Response, error) {
 		reads++
 		require.NotEqual(t, "/library/sections", r.URL.Path, "only the covering library's missing type permits discovery")
 		return http.DefaultTransport.RoundTrip(r)
-	}))
+	}), time.Now)
 	_, complete, _, err := reader.AlbumTracks(t.Context(), server, "token", check, store.AlbumScope{Tracks: 2, ReleaseIDs: []string{"44444444-4444-4444-4444-444444444444"}})
 	require.NoError(t, err)
 	require.True(t, complete)

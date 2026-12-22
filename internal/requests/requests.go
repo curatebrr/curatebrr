@@ -30,20 +30,23 @@ import (
 	"github.com/curatebrr/curatebrr/internal/tmdb"
 )
 
+type requestReads struct {
+	db        *store.Store
+	log       zerolog.Logger
+	transport http.RoundTripper
+}
+
 // Service handles owner-scoped movie, TV and music requests through arr connections.
 type Service struct {
-	basePath      string
-	db            *store.Store
-	log           zerolog.Logger
-	transport     http.RoundTripper
+	requestReads
 	clock         Clock
+	basePath      string
 	movieMu       sync.Mutex
 	seriesMu      sync.Mutex
 	seriesWriteMu sync.Mutex
 	rulesMu       sync.Mutex
 	musicMu       sync.Mutex
 	musicWake     chan struct{}
-	artistIDs     artistIDCache
 }
 
 // Clock spaces MusicBrainz requests.
@@ -74,7 +77,7 @@ func New(db *store.Store, log zerolog.Logger, transport http.RoundTripper, optio
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	s := &Service{db: db, log: log, transport: transport, clock: wallClock{}, musicWake: make(chan struct{}, 1)}
+	s := &Service{requestReads: requestReads{db: db, log: log, transport: transport}, clock: wallClock{}, musicWake: make(chan struct{}, 1)}
 	for _, option := range options {
 		option(s)
 	}

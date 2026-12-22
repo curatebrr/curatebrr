@@ -204,9 +204,19 @@ func TestUIFixture(t *testing.T) {
 	if config.Mode == "album-import" {
 		// A healthy Plex music server beside the seeded outage, so a Lidarr
 		// import has one reachable server to refresh and read.
-		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Name: "Plex Albums", URL: config.Upstream + "/plex-music", Libraries: []store.Library{{ID: "music", Name: "Music", Type: "artist", Paths: []string{"/server/library/Music"}}}, SelectedLibraries: []string{"music"}}, "fixture-plex-secret")
+		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, Name: "Plex Albums", URL: config.Upstream + "/plex-music", Libraries: []store.Library{{ID: "4", Name: "Music", Type: "artist", Paths: []string{"/server/library/Music"}}}, SelectedLibraries: []string{"4"}}, "fixture-plex-secret")
 		require.NoError(t, err)
 		require.NoError(t, db.SaveServerHealth(t.Context(), plex, store.ServerHealth{RefreshCapable: true, RefreshStatus: "observed", ItemFilesStatus: "unproven"}))
+		snapshot, err := db.GroupSettings(t.Context())
+		require.NoError(t, err)
+		settings := groups.Defaults(groups.Refreshes)
+		settings.Groups[groups.Refreshes].Options[groups.Confirmation] = true
+		connections, err := db.Connections(t.Context())
+		require.NoError(t, err)
+		for _, c := range connections {
+			settings.Connections[c.ID] = groups.Uses{Refreshes: c.ID == plex.ID || c.Name == "Music imports"}
+		}
+		require.NoError(t, db.SaveGroupSettings(t.Context(), snapshot, settings))
 		return
 	}
 	if config.Mode == "plex-outage" {

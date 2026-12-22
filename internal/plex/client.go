@@ -84,6 +84,10 @@ func (c *Client) request(ctx context.Context, method, endpoint string, query url
 		values[key] = entries
 	}
 	address.RawQuery = values.Encode()
+	// Plex expects the exact-match operator as a literal double equals.
+	if query.Has("artist.title=") {
+		address.RawQuery = strings.ReplaceAll(address.RawQuery, "artist.title%3D=", "artist.title==")
+	}
 	return exchange(ctx, c.transport, c.timeout, method, address.String(), c.credential, c.connection.ID, target)
 }
 

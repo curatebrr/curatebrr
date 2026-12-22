@@ -109,38 +109,15 @@ func (s *Service) musicOptions(w http.ResponseWriter, r *http.Request, c store.C
 	}
 	respond(w, 200, map[string]any{"qualityProfiles": profiles, "rootFolders": roots, "defaults": defaults})
 }
-func (s *Service) lookupArtists(ctx context.Context, c store.Connection, key, term string) ([]Artist, error) {
-	artists := []Artist{}
-	err := s.readArr(ctx, c, key, "/api/v1/artist/lookup", url.Values{"term": {term}}, &artists)
-	if err == nil && artists == nil {
-		err = errors.New("invalid Lidarr artist lookup response")
-	}
-	return artists, err
-}
-func (s *Service) lookupAlbums(ctx context.Context, c store.Connection, key, term string) ([]Album, error) {
-	albums := []Album{}
-	err := s.readArr(ctx, c, key, "/api/v1/album/lookup", url.Values{"term": {term}}, &albums)
-	if err == nil && albums == nil {
-		err = errors.New("invalid Lidarr album lookup response")
-	}
-	for i := range albums {
-		albums[i].Source = "lidarr"
-		if len(albums[i].ReleaseDate) >= 4 {
-			albums[i].Year, _ = strconv.Atoi(albums[i].ReleaseDate[:4])
-		}
-	}
-	return albums, err
-}
+
 func (s *Service) resolveRelease(ctx context.Context, c store.Connection, key, id string) (Album, error) {
 	// Lidarr SkyHookProxy.SearchForNewAlbum accepts lidarr:<release-group MBID>.
 	albums, err := s.lookupAlbums(ctx, c, key, "lidarr:"+id)
 	if err != nil {
 		return Album{}, err
 	}
-	for _, album := range albums {
-		if strings.EqualFold(album.ForeignAlbumID, id) {
-			return album, nil
-		}
+	if album := releaseByID(albums, id); album != nil {
+		return *album, nil
 	}
 	if len(albums) > 0 {
 		return Album{}, errors.New("lidarr returned a different release identity")
@@ -205,7 +182,7 @@ func (s *Service) searchMusic(w http.ResponseWriter, r *http.Request, c store.Co
 		fail(w, 502, err)
 		return
 	}
-	reader := musicStatusReader{Service: s}
+	reader := musicStatusReader{requestReads: &s.requestReads}
 	for i := range artists {
 		coverage, err := s.artistCoverage(r.Context(), c, key, artists[i])
 		status := reader.musicStatus(r.Context(), artists[i].ForeignArtistID, artists[i].ArtistName, "", "", coverage)
@@ -238,50 +215,7 @@ func (s *Service) searchMusic(w http.ResponseWriter, r *http.Request, c store.Co
 		MusicBrainz *musicSearchFallback `json:"musicbrainz,omitempty"`
 	}{Artists: artists, Albums: albums, MusicBrainz: fallback})
 }
-func releaseCoverage(album Album) MusicCoverage {
-	tracks := album.Statistics.TotalTrackCount
-	if tracks <= 0 {
-		for _, release := range album.Releases {
-			if release.Monitored && release.TrackCount > 0 {
-				tracks = release.TrackCount
-				break
-			}
-		}
-	}
-	scope := MusicReleaseScope{ID: album.ForeignAlbumID, Title: album.Title, Tracks: tracks}
-	for _, release := range album.Releases {
-		if release.ForeignReleaseID != "" {
-			scope.ReleaseIDs = append(scope.ReleaseIDs, release.ForeignReleaseID)
-		}
-	}
-	return MusicCoverage{Albums: 1, Tracks: tracks, Known: tracks > 0, Releases: []MusicReleaseScope{scope}}
-}
-func (s *Service) artistCoverage(ctx context.Context, c store.Connection, key string, artist Artist) (MusicCoverage, error) {
-	rt, err := s.db.Runtime(ctx)
-	if err != nil || !rt.Option(groups.Requests, groups.Availability) {
-		return MusicCoverage{}, err
-	}
-	if artist.ID <= 0 {
-		return MusicCoverage{}, nil
-	}
-	var albums []Album
-	if err := s.readArr(ctx, c, key, "/api/v1/album", url.Values{"artistId": {strconv.FormatInt(artist.ID, 10)}}, &albums); err != nil {
-		return MusicCoverage{}, err
-	}
-	if len(albums) == 0 {
-		return MusicCoverage{}, nil
-	}
-	coverage := MusicCoverage{Known: true, Albums: len(albums)}
-	for _, album := range albums {
-		scope := releaseCoverage(album)
-		if !scope.Known || album.ForeignAlbumID == "" {
-			coverage.Known = false
-		}
-		coverage.Tracks += scope.Tracks
-		coverage.Releases = append(coverage.Releases, scope.Releases...)
-	}
-	return coverage, nil
-}
+
 func (s *Service) musicRoot(ctx context.Context, c store.Connection, key, path string) (musicRoot, error) {
 	var roots []musicRoot
 	if err := s.readArr(ctx, c, key, "/api/v1/rootfolder", nil, &roots); err != nil {
@@ -297,31 +231,7 @@ func (s *Service) musicRoot(ctx context.Context, c store.Connection, key, path s
 	}
 	return musicRoot{}, &upstreamError{status: 422, message: "selected Lidarr root folder is unavailable"}
 }
-func (s *Service) managedArtist(ctx context.Context, c store.Connection, key, id string) (Artist, json.RawMessage, error) {
-	if id == "" {
-		return Artist{}, json.RawMessage("null"), nil
-	}
-	var resources []json.RawMessage
-	if err := s.readArr(ctx, c, key, "/api/v1/artist", url.Values{"mbId": {id}}, &resources); err != nil {
-		return Artist{}, nil, err
-	}
-	if resources == nil {
-		return Artist{}, nil, errors.New("invalid Lidarr artist response")
-	}
-	for _, raw := range resources {
-		var artist Artist
-		if err := json.Unmarshal(raw, &artist); err != nil {
-			return artist, nil, errors.New("invalid Lidarr artist response")
-		}
-		if artist.ID > 0 && strings.EqualFold(artist.ForeignArtistID, id) {
-			return artist, raw, nil
-		}
-	}
-	if len(resources) > 0 {
-		return Artist{}, nil, errors.New("lidarr returned a different artist identity")
-	}
-	return Artist{}, json.RawMessage("null"), nil
-}
+
 func (input submission) musicID() (string, string, error) {
 	field, defaultKind := input.ArtistMbid, "artist"
 	if input.ReleaseGroupID != "" {
@@ -874,7 +784,7 @@ func (s *Service) respondMusic(w http.ResponseWriter, r *http.Request, status in
 	}
 	library := MusicLibraryStatus{Status: musicUnknown, Servers: []MusicServerStatus{}}
 	if !errors.Is(connectionErr, store.ErrPaused) {
-		reader := musicStatusReader{Service: s}
+		reader := musicStatusReader{requestReads: &s.requestReads}
 		library = reader.musicStatus(r.Context(), record.ArtistMbid, artist.ArtistName, record.ReleaseGroupID, album.Title, coverage)
 	}
 	if libraryErr != nil {

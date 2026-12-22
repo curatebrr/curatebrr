@@ -15,6 +15,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/groups"
+	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
@@ -26,7 +27,7 @@ func confirmAlbums(t *testing.T, f *movieAPI, now time.Time) {
 	anchor := filepath.Join(t.TempDir(), "anchor")
 	require.NoError(t, os.WriteFile(anchor, nil, 0o600))
 	runner := dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), f.transport,
-		dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(f.requests))
+		dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.NewMusicLookup(f.db, zerolog.Nop(), f.transport, time.Now)))
 	_, err := runner.CheckAlbums(t.Context(), now)
 	require.NoError(t, err)
 }

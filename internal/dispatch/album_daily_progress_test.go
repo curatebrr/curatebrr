@@ -70,7 +70,7 @@ func newIntermittentAlbumFixture(t *testing.T, catalog *confirmationCatalog, han
 	require.NoError(t, err)
 	anchor := filepath.Join(t.TempDir(), "mounted.bin")
 	require.NoError(t, os.WriteFile(anchor, nil, 0o600))
-	service := dispatch.New(db, time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.New(db, zerolog.Nop(), nil)))
+	service := dispatch.New(db, time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.NewMusicLookup(db, zerolog.Nop(), nil, time.Now)))
 	return reachabilityFixture{db, service, catalog, source, server, time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}, anchor
 }
 

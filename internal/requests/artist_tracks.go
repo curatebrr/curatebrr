@@ -91,7 +91,7 @@ func (a ArtistTracks) only(match func(ArtistTrack) bool) (*ArtistTrack, bool) {
 // neither manages nor any request names is looked up. Tracks are read only for
 // a managed artist; when Lidarr cannot list them, plays keep an unknown album
 // rather than failing the read.
-func (s *Service) ArtistTracks(ctx context.Context, mbid string) (ArtistTracks, error) {
+func (s *MusicLookup) ArtistTracks(ctx context.Context, mbid string) (ArtistTracks, error) {
 	rt, err := s.db.Runtime(ctx)
 	if err != nil {
 		return ArtistTracks{}, err
@@ -164,7 +164,7 @@ type lidarrCredential struct {
 	key        string
 }
 
-func (s *Service) artistTracks(ctx context.Context, c store.Connection, key string, artistID int64) ([]ArtistTrack, error) {
+func (s *MusicLookup) artistTracks(ctx context.Context, c store.Connection, key string, artistID int64) ([]ArtistTrack, error) {
 	query := url.Values{"artistId": {strconv.FormatInt(artistID, 10)}}
 	var albums []Album
 	if err := s.readArr(ctx, c, key, "/api/v1/album", query, &albums); err != nil {

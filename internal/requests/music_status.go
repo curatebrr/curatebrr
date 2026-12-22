@@ -4,16 +4,10 @@ package requests
 
 import (
 	"context"
-	"encoding/json"
-	"io"
-	"net/http"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
-
-	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
@@ -74,6 +68,7 @@ type MusicServerStatus struct {
 // MusicLibraryEvidence separates a library's observed catalog counts from its
 // known release coverage.
 type MusicLibraryEvidence struct {
+	readErr           error
 	read              musicReadEvidence
 	LibraryID         string                 `json:"libraryId"`
 	Name              string                 `json:"name"`
@@ -112,10 +107,16 @@ type musicReadEvidence struct {
 }
 
 type musicStatusReader struct {
-	*Service
-	artists     map[musicLibraryKey]musicArtistCatalog
-	identities  map[string]musicServerIdentity
-	albumBudget *albumReadBudget
+	*requestReads
+	servers map[string]*musicServerReader
+}
+
+type musicServerReader struct {
+	client      *plex.Client
+	connection  store.Connection
+	identity    *musicServerIdentity
+	artists     map[string]musicArtistCatalog
+	albumBudget *plex.AlbumBudget
 }
 
 type musicServerIdentity struct {
@@ -123,51 +124,48 @@ type musicServerIdentity struct {
 	err       error
 }
 
-func (s *musicStatusReader) serverIdentity(ctx context.Context, c store.Connection, credential string) (string, error) {
-	if identity, ok := s.identities[c.ID]; ok {
-		return identity.machineID, identity.err
+func (s *musicServerReader) serverIdentity(ctx context.Context) (string, error) {
+	if s.identity == nil {
+		id, err := s.client.Identity(ctx)
+		s.identity = &musicServerIdentity{id, err}
 	}
-	var response struct {
-		Container *struct {
-			MachineID string `json:"machineIdentifier"`
-		} `json:"MediaContainer"`
-	}
-	identity := musicServerIdentity{}
-	identity.err = s.musicPlexRead(ctx, c, credential, "/identity", nil, &response)
-	if identity.err == nil {
-		if response.Container == nil || response.Container.MachineID == "" {
-			identity.err = &plex.Error{Kind: plex.ErrResponse}
-		} else {
-			identity.machineID = response.Container.MachineID
-		}
-	}
-	if s.identities == nil {
-		s.identities = map[string]musicServerIdentity{}
-	}
-	s.identities[c.ID] = identity
-	return identity.machineID, identity.err
-}
-
-type musicLibraryKey struct {
-	connection, library string
+	return s.identity.machineID, s.identity.err
 }
 
 type musicArtistCatalog struct {
-	items []musicPlexMetadata
+	items []plex.MusicItem
 	err   error
 }
 
-func (s *musicStatusReader) libraryArtists(ctx context.Context, c store.Connection, credential string, library store.Library) ([]musicPlexMetadata, error) {
-	key := musicLibraryKey{connection: c.ID, library: library.ID}
-	if catalog, ok := s.artists[key]; ok {
+func (s *musicServerReader) libraryArtists(ctx context.Context, library store.Library) ([]plex.MusicItem, error) {
+	if catalog, ok := s.artists[library.ID]; ok {
 		return catalog.items, catalog.err
 	}
 	if s.artists == nil {
-		s.artists = map[musicLibraryKey]musicArtistCatalog{}
+		s.artists = map[string]musicArtistCatalog{}
 	}
-	items, err := s.musicMetadata(ctx, c, credential, "/library/sections/"+url.PathEscape(library.ID)+"/all", url.Values{"type": {"8"}, "includeGuids": {"1"}}, "artist")
-	s.artists[key] = musicArtistCatalog{items: items, err: err}
+	items, err := s.client.MusicArtists(ctx, library.ID, "")
+	s.artists[library.ID] = musicArtistCatalog{items, err}
 	return items, err
+}
+
+func (s *musicStatusReader) server(c store.Connection, credential string) (*musicServerReader, error) {
+	if reader := s.servers[c.ID]; reader != nil && reader.connection.Revision == c.Revision && reader.connection.CredentialRevision == c.CredentialRevision {
+		return reader, nil
+	}
+	transport := store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
+		return rt.Option(groups.Requests, groups.Availability) && rt.Allows(groups.Requests, c.ID)
+	})
+	client, err := plex.New(c, credential, 15*time.Second, s.log, transport)
+	if err != nil {
+		return nil, err
+	}
+	if s.servers == nil {
+		s.servers = map[string]*musicServerReader{}
+	}
+	reader := &musicServerReader{client: client, connection: c}
+	s.servers[c.ID] = reader
+	return reader, nil
 }
 
 func mergeMusicContent(target, source musicContent) {
@@ -275,14 +273,15 @@ func (s *musicStatusReader) musicStatus(ctx context.Context, artistID, artistNam
 		}
 		server := MusicServerStatus{ConnectionID: saved.ID, Name: saved.Name, Status: musicUnknown, CoverageScope: scope, Libraries: []MusicLibraryEvidence{}}
 		connection, credential, err := s.db.ConnectionWithCredential(ctx, saved.ID)
+		var reader *musicServerReader
+		if err == nil {
+			reader, err = s.server(connection, credential)
+		}
 		if err != nil {
 			server.Problem = "Plex connection unavailable"
 			server.read.unknown = true
 		} else {
-			reader := *s
-			reader.Service = s.guarded(func(rt store.Runtime) bool { return rt.Allows(groups.Requests, connection.ID) })
-			server = reader.musicServerStatus(ctx, connection, credential, artistID, artistName, releaseID, releaseName, scope, expected)
-			s.artists, s.identities = reader.artists, reader.identities
+			server = reader.serverEvidence(ctx, artistID, artistName, releaseID, releaseName, scope, expected)
 		}
 		result.Servers = append(result.Servers, server)
 		read.merge(server.read)
@@ -294,26 +293,15 @@ func (s *musicStatusReader) musicStatus(ctx context.Context, artistID, artistNam
 	return result
 }
 
-func (s *musicStatusReader) musicServerStatus(ctx context.Context, c store.Connection, credential, artistID, artistName, releaseID, releaseName, scope string, expected MusicCoverage) MusicServerStatus {
-	return s.serverEvidence(ctx, c, credential, scope, expected, true, func(library store.Library, machineID string) MusicLibraryEvidence {
-		return s.musicLibraryStatus(ctx, c, credential, library, machineID, artistID, artistName, releaseID, releaseName, scope, expected)
-	})
-}
-
-// serverEvidence merges each selected music library's evidence. Without links
-// it skips the identity read that native URLs need.
-func (s *musicStatusReader) serverEvidence(ctx context.Context, c store.Connection, credential, scope string, expected MusicCoverage, links bool, libraryStatus func(store.Library, string) MusicLibraryEvidence) MusicServerStatus {
+func (s *musicServerReader) serverEvidence(ctx context.Context, artistID, artistName, releaseID, releaseName, scope string, expected MusicCoverage) MusicServerStatus {
+	c := s.connection
 	server := MusicServerStatus{ConnectionID: c.ID, Name: c.Name, Status: musicUnknown, CoverageScope: scope, Libraries: []MusicLibraryEvidence{}, read: musicReadEvidence{unknown: true}}
 	libraries := c.Libraries
 	if slices.ContainsFunc(c.SelectedLibraries, func(selected string) bool {
 		return !slices.ContainsFunc(libraries, func(library store.Library) bool { return library.ID == selected && library.Type != "" })
 	}) {
-		client, err := plex.New(c, credential, 15*time.Second, zerolog.Nop(), s.transport)
-		if err != nil {
-			server.Problem = "Plex library metadata unavailable"
-			return server
-		}
-		libraries, err = client.Libraries(ctx)
+		var err error
+		libraries, err = s.client.Libraries(ctx)
 		if err != nil {
 			server.Problem = err.Error()
 			return server
@@ -324,12 +312,9 @@ func (s *musicStatusReader) serverEvidence(ctx context.Context, c store.Connecti
 			libraries = append(libraries, store.Library{ID: selected})
 		}
 	}
-	machineID := ""
-	if links {
-		var err error
-		if machineID, err = s.serverIdentity(ctx, c, credential); err != nil {
-			server.Problem = err.Error()
-		}
+	machineID, err := s.serverIdentity(ctx)
+	if err != nil {
+		server.Problem = err.Error()
 	}
 	server.read.unknown = false
 	for _, library := range libraries {
@@ -341,7 +326,7 @@ func (s *musicStatusReader) serverEvidence(ctx context.Context, c store.Connecti
 			evidence.Problem = "Plex library type unavailable"
 			evidence.read.unknown = true
 		} else {
-			evidence = libraryStatus(library, machineID)
+			evidence = s.musicLibraryStatus(ctx, library, machineID, artistID, artistName, releaseID, releaseName, scope, expected)
 		}
 		server.Libraries = append(server.Libraries, evidence)
 		server.read.merge(evidence.read)
@@ -353,9 +338,9 @@ func (s *musicStatusReader) serverEvidence(ctx context.Context, c store.Connecti
 	return server
 }
 
-func (s *musicStatusReader) musicLibraryStatus(ctx context.Context, c store.Connection, credential string, library store.Library, machineID, artistID, artistName, releaseID, releaseName, scope string, expected MusicCoverage) MusicLibraryEvidence {
+func (s *musicServerReader) musicLibraryStatus(ctx context.Context, library store.Library, machineID, artistID, artistName, releaseID, releaseName, scope string, expected MusicCoverage) MusicLibraryEvidence {
 	result := MusicLibraryEvidence{LibraryID: library.ID, Name: library.Name, Status: musicUnknown, MatchBasis: "unresolved", CoverageScope: scope, Releases: []MusicReleaseEvidence{}, read: musicReadEvidence{content: musicContent{}, known: musicEditionCoverage{}, unknown: true}}
-	artists, err := s.libraryArtists(ctx, c, credential, library)
+	artists, err := s.libraryArtists(ctx, library)
 	if err != nil {
 		result.Problem = err.Error()
 		return result
@@ -371,18 +356,19 @@ func (s *musicStatusReader) musicLibraryStatus(ctx context.Context, c store.Conn
 		result.Status, result.CompletenessKnown = musicAbsent, expected.Known
 		return result
 	}
-	result.NativeURL = musicNativeURL(c.URL, machineID, artist.RatingKey)
-	albums, err := s.musicMetadata(ctx, c, credential, "/library/metadata/"+url.PathEscape(artist.RatingKey)+"/children", url.Values{"includeGuids": {"1"}}, "album")
+	result.NativeURL = plex.NativeURL(s.connection.URL, machineID, artist.RatingKey)
+	albums, err := s.client.MusicChildren(ctx, artist.RatingKey, "album", nil)
 	if err != nil {
 		result.Problem = err.Error()
 		return result
 	}
-	return s.releaseEvidence(ctx, c, credential, library, machineID, albums, releaseID, releaseName, expected, result)
+	return s.releaseEvidence(ctx, library, machineID, albums, releaseID, releaseName, expected, result)
 }
 
 // releaseEvidence reads tracks for the candidate albums and judges them
 // against the expected release coverage.
-func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connection, credential string, library store.Library, machineID string, albums []musicPlexMetadata, releaseID, releaseName string, expected MusicCoverage, result MusicLibraryEvidence) MusicLibraryEvidence {
+func (s *musicServerReader) releaseEvidence(ctx context.Context, library store.Library, machineID string, albums []plex.MusicItem, releaseID, releaseName string, expected MusicCoverage, result MusicLibraryEvidence) MusicLibraryEvidence {
+	c := s.connection
 	if releaseID != "" {
 		wanted := MusicReleaseScope{ID: releaseID, Title: releaseName}
 		for _, candidate := range expected.Releases {
@@ -402,13 +388,13 @@ func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connect
 			result.Status, result.CompletenessKnown, result.NativeURL = musicAbsent, expected.Known, ""
 			return result
 		}
-		albums = []musicPlexMetadata{*album}
-		result.NativeURL = musicNativeURL(c.URL, machineID, album.RatingKey)
+		albums = []plex.MusicItem{*album}
+		result.NativeURL = plex.NativeURL(c.URL, machineID, album.RatingKey)
 	}
 	tracksByAlbum := map[string]musicTrackSet{}
 	trackIdentityKnown := map[string]bool{}
 	type releaseMatch struct {
-		album      *musicPlexMetadata
+		album      *plex.MusicItem
 		basis      string
 		unresolved bool
 	}
@@ -425,13 +411,13 @@ func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connect
 		// Equal names do not establish equal albums. Keep catalog observations
 		// local unless Plex exposes a reliable external identity.
 		albumID := "plex:" + c.ID + "\x00" + library.ID + "\x00" + album.RatingKey
-		if ids := album.musicBrainzIDs(); len(ids) == 1 {
+		if ids := album.MusicBrainzIDs(); len(ids) == 1 {
 			albumID = ids[0]
 		}
 		// Lidarr maps Plex edition GUIDs to their release group, so each
 		// identified edition contributes to the same observed album.
 		for _, wanted := range expected.Releases {
-			if match, basis, _ := matchMusicRelease([]musicPlexMetadata{album}, wanted, expected.Releases); match != nil && basis == "musicbrainz" {
+			if match, basis, _ := matchMusicRelease([]plex.MusicItem{album}, wanted, expected.Releases); match != nil && basis == "musicbrainz" {
 				albumID = strings.ToLower(wanted.ID)
 				break
 			}
@@ -442,8 +428,9 @@ func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connect
 			mergeMusicContent(result.read.content, musicContent{albumID: {}})
 			continue
 		}
-		tracks, err := s.musicMetadata(ctx, c, credential, "/library/metadata/"+url.PathEscape(album.RatingKey)+"/children", url.Values{"includeGuids": {"1"}}, "track")
+		tracks, err := s.client.MusicChildren(ctx, album.RatingKey, "track", s.albumBudget)
 		if err != nil {
+			result.readErr = err
 			result.Problem = err.Error()
 			result.read.unknown = true
 			continue
@@ -469,12 +456,12 @@ func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connect
 			continue
 		}
 		for _, candidate := range albums {
-			match, _, _ := matchMusicRelease([]musicPlexMetadata{candidate}, wanted, expected.Releases)
+			match, _, _ := matchMusicRelease([]plex.MusicItem{candidate}, wanted, expected.Releases)
 			if match == nil || !trackIdentityKnown[candidate.RatingKey] {
 				continue
 			}
 			group, edition := strings.ToLower(wanted.ID), "unidentified"
-			if ids := candidate.musicBrainzIDs(); len(ids) > 0 {
+			if ids := candidate.MusicBrainzIDs(); len(ids) > 0 {
 				edition = "plex:" + c.ID + "\x00" + library.ID + "\x00" + candidate.RatingKey
 				if len(ids) == 1 {
 					edition = ids[0]
@@ -493,7 +480,7 @@ func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connect
 		}
 		if album != nil {
 			entry.ObservedTracks = len(tracksByAlbum[album.RatingKey])
-			entry.NativeURL = musicNativeURL(c.URL, machineID, album.RatingKey)
+			entry.NativeURL = plex.NativeURL(c.URL, machineID, album.RatingKey)
 			if !trackIdentityKnown[album.RatingKey] {
 				result.Problem = "Plex track identity unavailable"
 				result.read.unknown = true
@@ -514,29 +501,14 @@ func (s *musicStatusReader) releaseEvidence(ctx context.Context, c store.Connect
 	return result
 }
 
-type musicPlexMetadata struct {
-	Thumb            string          `json:"thumb"`
-	LibrarySectionID json.RawMessage `json:"librarySectionID"`
-	RatingKey        string          `json:"ratingKey"`
-	Title            string          `json:"title"`
-	ParentTitle      string          `json:"parentTitle"`
-	Type             string          `json:"type"`
-	Index            int             `json:"index"`
-	Disc             int             `json:"parentIndex"`
-	GUID             string          `json:"guid"`
-	GUIDs            []struct {
-		ID string `json:"id"`
-	} `json:"Guid"`
-}
-
-func identifyMusicTracks(tracks []musicPlexMetadata, localIdentity string) (musicTrackSet, bool) {
+func identifyMusicTracks(tracks []plex.MusicItem, localIdentity string) (musicTrackSet, bool) {
 	seen, identified := musicTrackSet{}, true
 	for _, track := range tracks {
 		key := "plex:" + localIdentity + "\x00" + track.RatingKey
 		if track.Index > 0 {
 			disc := max(track.Disc, 1)
 			key = strconv.Itoa(disc) + ":" + strconv.Itoa(track.Index)
-		} else if ids := track.musicBrainzIDs(); len(ids) == 1 {
+		} else if ids := track.MusicBrainzIDs(); len(ids) == 1 {
 			key = ids[0]
 			// Without a position, this ID cannot be reconciled with a copy
 			// whose API exposes only its disc/track position.
@@ -549,7 +521,7 @@ func identifyMusicTracks(tracks []musicPlexMetadata, localIdentity string) (musi
 	return seen, identified
 }
 
-func matchMusicRelease(albums []musicPlexMetadata, wanted MusicReleaseScope, expected []MusicReleaseScope) (*musicPlexMetadata, string, bool) {
+func matchMusicRelease(albums []plex.MusicItem, wanted MusicReleaseScope, expected []MusicReleaseScope) (*plex.MusicItem, string, bool) {
 	album, basis, unresolved := matchMusicMetadata(albums, wanted.ID, wanted.Title, wanted.ReleaseIDs...)
 	if album != nil && basis == "name" {
 		for _, other := range expected {
@@ -563,7 +535,7 @@ func matchMusicRelease(albums []musicPlexMetadata, wanted MusicReleaseScope, exp
 
 // matchMusicMetadata allows exact name fallback only when that candidate has no
 // exposed MusicBrainz identity. Conflicts and ambiguous names remain evidence.
-func matchMusicMetadata(items []musicPlexMetadata, id, name string, aliases ...string) (*musicPlexMetadata, string, bool) {
+func matchMusicMetadata(items []plex.MusicItem, id, name string, aliases ...string) (*plex.MusicItem, string, bool) {
 	id, name = strings.TrimSpace(id), strings.TrimSpace(name)
 	if id == "" && name == "" {
 		return nil, "unresolved", true
@@ -577,7 +549,7 @@ func matchMusicMetadata(items []musicPlexMetadata, id, name string, aliases ...s
 	ids, names := []int{}, []int{}
 	conflict, unidentifiedCandidates := false, false
 	for i, item := range items {
-		identities := item.musicBrainzIDs()
+		identities := item.MusicBrainzIDs()
 		unidentifiedCandidates = unidentifiedCandidates || len(identities) == 0
 		if slices.ContainsFunc(identities, func(identity string) bool { return slices.Contains(wantedIDs, identity) }) {
 			ids = append(ids, i)
@@ -606,193 +578,4 @@ func matchMusicMetadata(items []musicPlexMetadata, id, name string, aliases ...s
 		return &items[names[0]], "name", false
 	}
 	return nil, "unresolved", false
-}
-
-func (m musicPlexMetadata) musicBrainzIDs() []string {
-	guids := make([]string, 0, 1+len(m.GUIDs))
-	guids = append(guids, m.GUID)
-	for _, guid := range m.GUIDs {
-		guids = append(guids, guid.ID)
-	}
-	ids := []string{}
-	for _, guid := range guids {
-		address, err := url.Parse(guid)
-		if err != nil {
-			continue
-		}
-		switch strings.ToLower(address.Scheme) {
-		case "mbid", "musicbrainz", "musicbrainzartist", "musicbrainzalbum":
-			id := address.Host
-			if address.Path != "" && address.Path != "/" {
-				id = strings.Trim(address.Path, "/")
-			}
-			if address.Opaque != "" {
-				id = address.Opaque
-			}
-			ids = append(ids, strings.ToLower(id))
-		case "com.plexapp.agents.lastfm":
-			// Legacy artist GUIDs contain an MBID. Legacy album GUIDs can
-			// instead contain artist/album names, which are not external IDs.
-			if len(address.Host) == 36 && strings.Count(address.Host, "-") == 4 && address.Path == "" {
-				ids = append(ids, strings.ToLower(address.Host))
-			}
-		}
-	}
-	return slices.Compact(slices.Sorted(slices.Values(ids)))
-}
-
-func musicNativeURL(base, machineID, key string) string {
-	if machineID == "" || key == "" {
-		return ""
-	}
-	address, err := url.Parse(base)
-	if err != nil || address.Host == "" || (address.Scheme != "http" && address.Scheme != "https") {
-		return ""
-	}
-	address.User, address.RawQuery, address.Fragment, address.RawFragment = nil, "", "", ""
-	address.ForceQuery = false
-	address = address.JoinPath("web/index.html")
-	address.RawFragment = "!/server/" + url.PathEscape(machineID) + "/details?key=" + url.QueryEscape("/library/metadata/"+key)
-	address.Fragment, _ = url.PathUnescape(address.RawFragment)
-	return address.String()
-}
-
-func (s *Service) musicPlexRead(ctx context.Context, c store.Connection, credential, endpoint string, query url.Values, target any) error {
-	// Match the application's existing Plex timeout, including response decoding.
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	base, err := url.Parse(c.URL)
-	if err != nil {
-		return &plex.Error{Kind: plex.ErrUnreachable}
-	}
-	address := base.JoinPath(endpoint)
-	values := address.Query()
-	for name, entries := range query {
-		values[name] = entries
-	}
-	// Plex reads a filter operator from the raw key, as in artist.title==Name,
-	// so an escaped operator must be restored.
-	address.RawQuery = strings.ReplaceAll(values.Encode(), url.QueryEscape(plexEquals(""))+"=", "==")
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
-	if err != nil {
-		return &plex.Error{Kind: plex.ErrUnreachable}
-	}
-	r.Header.Set("Accept", "application/json")
-	r.Header.Set("X-Plex-Product", "curatebrr")
-	r.Header.Set("X-Plex-Client-Identifier", c.ID)
-	r.Header.Set("X-Plex-Token", credential)
-	if address.User != nil {
-		password, _ := address.User.Password()
-		r.SetBasicAuth(address.User.Username(), password)
-	}
-	response, err := s.transport.RoundTrip(r)
-	if err != nil {
-		return &plex.Error{Kind: plex.ErrUnreachable}
-	}
-	defer func() { _ = response.Body.Close() }()
-	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		kind := plex.ErrResponse
-		switch response.StatusCode {
-		case 401, 403:
-			kind = plex.ErrUnauthorized
-		case 404:
-			kind = plex.ErrNotFound
-		case 502, 503, 504:
-			kind = plex.ErrUnreachable
-		}
-		return &plex.Error{Kind: kind, StatusCode: response.StatusCode}
-	}
-	data, err := io.ReadAll(response.Body)
-	if err != nil {
-		return &plex.Error{Kind: plex.ErrUnreachable}
-	}
-	if json.Unmarshal(data, target) != nil {
-		return &plex.Error{Kind: plex.ErrResponse}
-	}
-	return nil
-}
-
-// plexEquals names a Plex exact-match filter on field.
-func plexEquals(field string) string { return field + "=" }
-
-type albumReadBudget struct {
-	remaining  int
-	releaseIDs []string
-	err        error
-}
-
-func (s *musicStatusReader) musicMetadata(ctx context.Context, c store.Connection, credential, endpoint string, query url.Values, kind string) ([]musicPlexMetadata, error) {
-	items, err := s.Service.musicMetadata(ctx, c, credential, endpoint, query, kind, s.albumBudget)
-	if s.albumBudget != nil && err != nil {
-		s.albumBudget.err = err
-	}
-	return items, err
-}
-
-func (s *Service) musicMetadata(ctx context.Context, c store.Connection, credential, endpoint string, query url.Values, kind string, budget *albumReadBudget) ([]musicPlexMetadata, error) {
-	if query == nil {
-		query = url.Values{}
-	}
-	if budget != nil {
-		query.Set("X-Plex-Container-Size", "500")
-	}
-	items := []musicPlexMetadata{}
-	seen := map[string]bool{}
-	start, pageSize := 0, 0
-	for {
-		var response struct {
-			Container *struct {
-				Size   *int                `json:"size"`
-				Offset *int                `json:"offset"`
-				Total  *int                `json:"totalSize"`
-				Items  []musicPlexMetadata `json:"Metadata"`
-			} `json:"MediaContainer"`
-		}
-		if budget != nil {
-			if budget.remaining == 0 {
-				return nil, &plex.Error{Kind: plex.ErrResponse}
-			}
-			budget.remaining--
-		}
-		if err := s.musicPlexRead(ctx, c, credential, endpoint, query, &response); err != nil {
-			return nil, err
-		}
-		page := response.Container
-		if page == nil || (page.Items == nil && page.Size == nil && page.Total == nil) || (page.Size != nil && *page.Size != len(page.Items)) || (page.Offset != nil && *page.Offset != start) || (start > 0 && page.Offset == nil) || (page.Total != nil && *page.Total < start+len(page.Items)) {
-			return nil, &plex.Error{Kind: plex.ErrResponse}
-		}
-		for _, item := range page.Items {
-			if item.RatingKey == "" || item.Type != kind {
-				return nil, &plex.Error{Kind: plex.ErrResponse}
-			}
-			if !seen[item.RatingKey] {
-				items = append(items, item)
-				seen[item.RatingKey] = true
-			}
-		}
-		if budget != nil && kind == "album" && slices.ContainsFunc(items, func(album musicPlexMetadata) bool {
-			return slices.ContainsFunc(album.musicBrainzIDs(), func(id string) bool {
-				return slices.ContainsFunc(budget.releaseIDs, func(wanted string) bool { return strings.EqualFold(id, wanted) })
-			})
-		}) {
-			return items, nil
-		}
-		start += len(page.Items)
-		if page.Total != nil {
-			if start >= *page.Total {
-				return items, nil
-			}
-			if len(page.Items) == 0 {
-				return nil, &plex.Error{Kind: plex.ErrResponse}
-			}
-		} else if page.Size != nil || len(page.Items) == 0 || (pageSize > 0 && len(page.Items) < pageSize) {
-			return items, nil
-		}
-		if budget != nil && kind == "album" {
-			return nil, &plex.Error{Kind: plex.ErrResponse}
-		}
-		pageSize = len(page.Items)
-		query.Set("X-Plex-Container-Start", strconv.Itoa(start))
-		query.Set("X-Plex-Container-Size", strconv.Itoa(pageSize))
-	}
 }

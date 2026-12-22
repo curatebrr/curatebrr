@@ -20,7 +20,7 @@ import (
 )
 
 // WithMusicArt resolves artwork only when the browser requests an image.
-func WithMusicArt(db *store.Store, source *requests.Service, images *musicart.Service) Option {
+func WithMusicArt(db *store.Store, source *requests.MusicLookup, images *musicart.Service) Option {
 	return func(o *routerOptions) {
 		o.musicArt = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "private, no-store")
@@ -72,8 +72,8 @@ func eligibleArtwork(q requests.ArtworkQuery, connections []store.Connection, ac
 	var eligible []store.Connection
 	for _, c := range connections {
 		group := groups.Requests
-		if c.Kind == "plex" && q.Kind == "track" {
-			group = groups.Playback
+		if c.Kind == "plex" {
+			group = q.PlexGroup()
 		}
 		if (c.Kind == "plex" || c.Kind == "lidarr") && access.Allows(group, c.ID) {
 			eligible = append(eligible, c)

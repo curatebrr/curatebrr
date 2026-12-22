@@ -21,9 +21,10 @@ func TestRequestWriteBoundaries(t *testing.T) {
 		"ReserveApprovalActions": {"*approvedWriter.write"},
 		"RecordApprovalActions":  {"*approvedWriter.write"},
 		"Send":                   {"sendArr"},
-		"sendArr":                {"arrClient.send", "*Service.AlbumScope"},
-		"send":                   {"directWriter.write", "*approvedWriter.write", "*Service.readArr"},
-		"RoundTrip":              {"*Service.musicBrainz", "*Service.musicPlexRead"},
+		"sendArr":                {"arrClient.send", "getArr"},
+		"getArr":                 {"*requestReads.readArr", "lidarrRelease"},
+		"send":                   {"directWriter.write", "*approvedWriter.write"},
+		"RoundTrip":              {"*Service.musicBrainz"},
 		"Do":                     {},
 		"write": {
 			"requestOperation.write", "requestOperation.fulfill", "requestOperation.attachMovie",
@@ -55,7 +56,7 @@ func TestRequestWriteBoundaries(t *testing.T) {
 				case *ast.SelectorExpr:
 					symbol = n.Sel.Name
 				case *ast.Ident:
-					if n.Name == "sendArr" {
+					if n.Name == "sendArr" || n.Name == "getArr" {
 						symbol = n.Name
 					}
 				case *ast.CompositeLit:

@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/rs/zerolog"
@@ -145,7 +146,7 @@ func TestArtistTracksReadLidarrsLibraryNotItsMetadataService(t *testing.T) {
 				}
 				return radarrResponse(200, body)
 			}
-			service := requests.New(db, zerolog.Nop(), requestTransport(func(r *http.Request) (*http.Response, error) {
+			service := requests.NewMusicLookup(db, zerolog.Nop(), requestTransport(func(r *http.Request) (*http.Response, error) {
 				switch r.URL.Path {
 				case "/api/v1/artist":
 					require.Equal(t, mbid, r.URL.Query().Get("mbId"))
@@ -161,7 +162,7 @@ func TestArtistTracksReadLidarrsLibraryNotItsMetadataService(t *testing.T) {
 				}
 				t.Errorf("unexpected Lidarr read %s", r.URL.Path)
 				return radarrResponse(404, `{}`), nil
-			}))
+			}), time.Now)
 			got, err := service.ArtistTracks(t.Context(), mbid)
 			if test.failed {
 				require.Error(t, err)
