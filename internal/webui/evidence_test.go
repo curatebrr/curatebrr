@@ -15,18 +15,19 @@ import (
 
 func TestHistoricalPlexReceipts(t *testing.T) {
 	for _, tc := range []struct {
-		name                          string
-		state                         store.ConfirmationState
-		size, seen                    int64
-		missing, partial, zeroSibling bool
-		display                       string
-		mismatches                    int
+		name                                   string
+		state                                  store.ConfirmationState
+		size, seen                             int64
+		missing, partial, zeroSibling, oldPath bool
+		display                                string
+		mismatches                             int
 	}{
 		{name: "two zeros", state: store.ConfirmationConfirmed, display: "Unknown"},
 		{name: "one zero", state: store.ConfirmationMismatch, size: 12, display: "Unknown"},
 		{name: "arr size unknown", state: store.ConfirmationMismatch, seen: 12, display: "Unknown"},
 		{name: "legacy comparison omitted matching sibling", state: store.ConfirmationMismatch, size: 12, partial: true, display: "Unknown"},
 		{name: "path missing", state: store.ConfirmationMismatch, missing: true, display: "Mismatch", mismatches: 1},
+		{name: "old name still present", state: store.ConfirmationMismatch, size: 12, oldPath: true, display: "Mismatch", mismatches: 1},
 		{name: "positive difference", state: store.ConfirmationMismatch, size: 12, seen: 14, display: "Mismatch", mismatches: 1},
 		{name: "positive conflict and zero sibling", state: store.ConfirmationMismatch, size: 12, seen: 14, zeroSibling: true, display: "Mismatch", mismatches: 1},
 		{name: "matching file and zero sibling", state: store.ConfirmationMismatch, size: 12, seen: 12, zeroSibling: true, display: "Unknown"},
@@ -55,6 +56,10 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 			}
 			if !tc.missing {
 				r.Seen = []store.ArrFile{{Path: name, Size: tc.seen}}
+			}
+			if tc.oldPath {
+				r.Absent = []string{"/Media/Test/old.mkv"}
+				r.Seen = append(r.Seen, store.ArrFile{Path: r.Absent[0], Size: 12})
 			}
 			if tc.zeroSibling {
 				r.Difference = "size differs"
@@ -127,7 +132,8 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			f := setup(t, "radarr")
 			ctx := t.Context()
-			at := f.db.RequestTime()
+			now := f.db.RequestTime()
+			at := time.Date(now.Year(), now.Month(), now.Day(), 2, 0, 0, 0, now.Location())
 			title := store.ArrTitle{ID: 1, Key: "/Media/Test", Path: "/Media/Test", Name: "Test", ExternalID: "tmdb:42", Files: []store.ArrFile{
 				{Path: "/Media/Test/one.mkv", Size: 12}, {Path: "/Media/Test/two.mkv", Size: 20},
 			}}
@@ -144,7 +150,7 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 			require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{f.server}))
 			original, err := f.db.RefreshConfirmations(ctx)
 			require.NoError(t, err)
-			service := dispatch.New(f.db, time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+			service := dispatch.New(f.db, time.Hour, zerolog.Nop(), nil, dispatch.WithClock(func() time.Time { return at }))
 			retry := func() error { return service.RefreshNow(ctx, f.server.ID, store.UIRefreshTitleID(rows[0])) }
 			historical := "Unknown"
 			if tc.seen > 0 {

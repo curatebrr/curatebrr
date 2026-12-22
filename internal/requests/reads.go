@@ -253,7 +253,14 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 		if len(observation.Expected) > 0 && !slices.ContainsFunc(observation.Expected, func(file store.ArrFile) bool { return slices.Contains(title.Files, file) }) {
 			continue
 		}
-		state := connections.DisplayState(server, *observation)
+		view := *observation
+		if scope != nil && len(view.Expected) > 0 {
+			view.Expected = scopedFiles(view.Expected, scope)
+			if len(view.Expected) == 0 {
+				continue
+			}
+		}
+		state := connections.DisplayState(server, view)
 		if server.FileRefreshServer() && state == "unknown" {
 			continue
 		}

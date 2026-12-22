@@ -17,7 +17,7 @@ type manualStore interface {
 	connections.CatalogReader
 	Connection(context.Context, string) (store.Connection, error)
 	ManualRefreshTarget(context.Context, string, string) (store.RefreshConfirmation, error)
-	ResetMismatch(context.Context, store.RefreshConfirmation) (*store.HeldRefresh, error)
+	ResetMismatch(context.Context, store.RefreshConfirmation, time.Time) (*store.HeldRefresh, error)
 }
 
 // RefreshNow starts a new confirmation cycle for one terminal mismatch. The
@@ -45,24 +45,20 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 		return err
 	}
 	server = rt.RefreshServer(server)
-	state := connections.DisplayState(server, row)
-	if state == "unknown" && row.Origin == "" && server.Kind == "plex" && rt.CompareWrites() &&
-		rt.Option(groups.Refreshes, groups.Retries) && rt.Option(groups.Refreshes, groups.Confirmation) &&
-		rt.Allows(groups.Refreshes, row.ConnectionID) && rt.Allows(groups.Refreshes, serverID) {
-		source, err := db.Connection(ctx, row.ConnectionID)
+	var comparedAt time.Time
+	switch connections.DisplayState(server, row) {
+	case store.ConfirmationMismatch:
+	case "unknown":
+		comparedAt, err = catalogMismatch(ctx, db, rt, server, row)
 		if err != nil {
 			s.mu.Unlock()
 			return err
 		}
-		view := []store.RefreshConfirmation{row}
-		view[0].State = state
-		if err := connections.CurrentConfirmations(ctx, db, map[string]store.Connection{serverID: server, source.ID: source}, view); err != nil {
+		if comparedAt.IsZero() {
 			s.mu.Unlock()
-			return err
+			return store.ErrNotMismatch
 		}
-		state = view[0].State
-	}
-	if state != store.ConfirmationMismatch {
+	default:
 		s.mu.Unlock()
 		return store.ErrNotMismatch
 	}
@@ -71,7 +67,7 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 		s.mu.Unlock()
 		return nil
 	}
-	h, err := db.ResetMismatch(ctx, row)
+	h, err := db.ResetMismatch(rt.PinRefresh(ctx), row, comparedAt)
 	if err != nil {
 		s.mu.Unlock()
 		return err
@@ -84,6 +80,32 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 	}
 	requestErr, storageErr := s.refreshHeld(ctx, *h, s.now())
 	return errors.Join(requestErr, storageErr)
+}
+
+// catalogMismatch is checked at both reservation and delivery. A delayed
+// manual attempt cannot send once its only evidence has expired or resolved.
+func catalogMismatch(ctx context.Context, db manualStore, rt store.Runtime, server store.Connection, row store.RefreshConfirmation) (time.Time, error) {
+	if row.Origin != "" || server.Kind != "plex" || !rt.CompareWrites() ||
+		!rt.Option(groups.Refreshes, groups.Retries) || !rt.Option(groups.Refreshes, groups.Confirmation) ||
+		!rt.Allows(groups.Refreshes, row.ConnectionID) || !rt.Allows(groups.Refreshes, server.ID) {
+		return time.Time{}, nil
+	}
+	source, err := db.Connection(ctx, row.ConnectionID)
+	if err != nil {
+		return time.Time{}, err
+	}
+	if row.State == store.ConfirmationConfirmed && connections.RecordedState(server, row) != "unknown" {
+		return time.Time{}, nil
+	}
+	row.State = "unknown"
+	view := []store.RefreshConfirmation{row}
+	if err := connections.CurrentConfirmations(ctx, db, map[string]store.Connection{server.ID: server, source.ID: source}, view); err != nil {
+		return time.Time{}, err
+	}
+	if view[0].State != store.ConfirmationMismatch {
+		return time.Time{}, nil
+	}
+	return view[0].FinishedAt, nil
 }
 
 // SendHeldNow checks one media server's held folders through the same quiet

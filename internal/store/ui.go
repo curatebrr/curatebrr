@@ -22,7 +22,7 @@ func UIRefreshTitleID(r RefreshConfirmation) string {
 	return base64.RawURLEncoding.EncodeToString(data)
 }
 
-// ManualRefreshTarget reads only a current terminal mismatch, never an obsolete
+// ManualRefreshTarget reads a terminal candidate for revalidation, never an obsolete
 // endpoint or target revision. Invalid keys share the non-mismatch error.
 func (s *Store) ManualRefreshTarget(ctx context.Context, serverID, titleID string) (RefreshConfirmation, error) {
 	var r RefreshConfirmation
@@ -42,7 +42,7 @@ func (s *Store) ManualRefreshTarget(ctx context.Context, serverID, titleID strin
 	var record string
 	err = s.db.QueryRowContext(ctx, `SELECT r.record FROM refresh_confirmations r
 	 JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
-	 WHERE r.server_id = ? AND r.connection_id = ? AND r.folder = ? AND r.title_id = ? AND r.state = 'mismatch'
+	 WHERE r.server_id = ? AND r.connection_id = ? AND r.folder = ? AND r.title_id = ? AND (r.state='mismatch' OR (c.kind='plex' AND r.state='confirmed'))
 	 AND (EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision)
 	 OR (r.origin = 'compare' AND r.target_revision = 'compare'
 	 AND NOT EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id)))
@@ -60,7 +60,16 @@ func (s *Store) ManualRefreshTarget(ctx context.Context, serverID, titleID strin
 // ResetMismatch reserves the existing target without affecting another media
 // server's observation. A queued manual attempt retains the terminal receipt
 // fields until acceptance, so a fatal rejection can restore the entire record.
-func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation) (_ *HeldRefresh, err error) {
+// A nonzero comparedAt identifies the newer snapshot proving a mismatch
+// for an inconclusive pass. In that case the original JSON stays intact.
+func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation, comparedAt time.Time) (_ *HeldRefresh, err error) {
+	if comparedAt.IsZero() {
+		if previous.State != ConfirmationMismatch {
+			return nil, ErrNotMismatch
+		}
+	} else if !comparedAt.After(previous.FinishedAt) || previous.Origin != "" || previous.State != ConfirmationMismatch && previous.State != ConfirmationConfirmed {
+		return nil, ErrNotMismatch
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -72,6 +81,26 @@ func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation)
 	}
 	if !rt.Option(groups.Refreshes, groups.Retries) || !rt.Allows(groups.Refreshes, previous.ServerID) || !rt.Allows(groups.Refreshes, previous.ConnectionID) || previous.Origin == "compare" && !rt.CompareWrites() {
 		return nil, ErrNotMismatch
+	}
+	if !comparedAt.IsZero() {
+		if !rt.currentRefresh(ctx) || !rt.CompareWrites() || !rt.Option(groups.Refreshes, groups.Confirmation) {
+			return nil, ErrNotMismatch
+		}
+		snapshot, err := libraryCompare(ctx, tx, previous.ServerID)
+		if err != nil {
+			return nil, err
+		}
+		if snapshot == nil || !comparedAt.Equal(snapshot.CompletedAt) || snapshot.ServerRevision != previous.ServerRevision {
+			return nil, ErrNotMismatch
+		}
+		generation, ok := snapshot.Sources[previous.ConnectionID]
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM connections WHERE id=? AND arr_generation=?)`, previous.ConnectionID, generation).Scan(&current); err != nil {
+			return nil, err
+		}
+		if !ok || !current || comparedAt.In(s.location).Format(time.DateOnly) != s.RequestTime().Format(time.DateOnly) {
+			return nil, ErrNotMismatch
+		}
 	}
 	if err := reserveManualTarget(ctx, tx, previous); err != nil {
 		return nil, err
@@ -85,11 +114,11 @@ func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation)
 	if err != nil {
 		return nil, err
 	}
-	updated, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = 'pending'
-	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'mismatch' AND target_revision = ? AND server_revision = ?
+	updated, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = CASE WHEN ? THEN record ELSE ? END, state = 'pending'
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = ? AND target_revision = ? AND server_revision = ?
 	 AND EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id AND t.revision = refresh_confirmations.target_revision)
 	 AND EXISTS (SELECT 1 FROM connections c WHERE c.id = refresh_confirmations.server_id AND c.revision = refresh_confirmations.server_revision)
-	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`, string(data), previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision)
+	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`, !comparedAt.IsZero(), string(data), previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.State, previous.TargetRevision, previous.ServerRevision)
 	if err != nil {
 		return nil, err
 	}
@@ -251,7 +280,7 @@ func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, fold
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return errors.Join(err, rows.Close())
 		}
-		if !r.FinishedAt.IsZero() {
+		if r.State == ConfirmationPending && !r.FinishedAt.IsZero() {
 			pending = append(pending, r)
 		}
 	}
@@ -322,7 +351,11 @@ func (s *Store) RestoreManualMismatch(ctx context.Context, server Connection, he
 	if err != nil {
 		return false, err
 	}
-	var restored []RefreshConfirmation
+	type receipt struct {
+		row  RefreshConfirmation
+		data string
+	}
+	var restored []receipt
 	for rows.Next() {
 		var data string
 		if err := rows.Scan(&data); err != nil {
@@ -333,7 +366,7 @@ func (s *Store) RestoreManualMismatch(ctx context.Context, server Connection, he
 			return false, errors.Join(err, rows.Close())
 		}
 		if !r.FinishedAt.IsZero() {
-			restored = append(restored, r)
+			restored = append(restored, receipt{r, data})
 		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -342,18 +375,19 @@ func (s *Store) RestoreManualMismatch(ctx context.Context, server Connection, he
 	if len(restored) == 0 {
 		return false, nil
 	}
-	for _, r := range restored {
-		previous, err := json.Marshal(r)
-		if err != nil {
-			return false, err
+	for _, saved := range restored {
+		r := saved.row
+		data := saved.data
+		if r.State == ConfirmationPending {
+			r.State = ConfirmationMismatch
+			encoded, err := json.Marshal(r)
+			if err != nil {
+				return false, err
+			}
+			data = string(encoded)
 		}
-		r.State = ConfirmationMismatch
-		data, err := json.Marshal(r)
-		if err != nil {
-			return false, err
-		}
-		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = 'mismatch'
-		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ? AND record = ?`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision, string(previous)); err != nil {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = ?
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ? AND record = ?`, data, r.State, r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision, saved.data); err != nil {
 			return false, err
 		}
 	}

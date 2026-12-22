@@ -270,9 +270,11 @@ func (s *Service) readSnapshot(ctx context.Context, view snapshotView) (snapshot
 			row.State = connections.RecordedState(server, *row)
 			continue
 		}
+		original := *row
 		row.State = connections.DisplayState(server, *row)
 		if row.State == "unknown" && row.Origin == "" && server.Kind == "plex" {
-			data.historical[mismatchID{row.ServerID, store.UIRefreshTitleID(*row)}] = *row
+			original.State = connections.RecordedState(server, original)
+			data.historical[mismatchID{row.ServerID, store.UIRefreshTitleID(*row)}] = original
 		}
 		if !rt.Option(groups.Refreshes, groups.Retries) || row.RetryFolder == "" || row.FirstSentAt.IsZero() {
 			continue

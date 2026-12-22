@@ -134,9 +134,6 @@ func DisplayState(server store.Connection, r store.RefreshConfirmation) store.Co
 // RecordedState reports an archived pass that was checked against its own mapping and selected library.
 // Today's settings cannot invalidate it. A zero size still cannot prove a match.
 func RecordedState(server store.Connection, r store.RefreshConfirmation) store.ConfirmationState {
-	if server.Revision == r.ServerRevision {
-		return DisplayState(server, r)
-	}
 	if server.Kind != "plex" || len(r.Expected) == 0 {
 		return r.State
 	}
@@ -159,14 +156,10 @@ func RecordedState(server store.Connection, r store.RefreshConfirmation) store.C
 			return r.State
 		}
 		if slices.ContainsFunc(r.Seen, nonpositive) || slices.ContainsFunc(r.Expected, nonpositive) {
-			// A legacy reason alone cannot distinguish a zero from a real
-			// difference. An exact positive conflict in the receipt can.
-			observation := r.Observation(server)
-			for _, file := range r.Expected {
-				file.Path = MappedPath(server.Mapping, file.Path)
-				if observation.File(file) == evidence.SizeDiffers {
-					return r.State
-				}
+			// Old records lack the mapping. Only use the recorded folder
+			// suffix to explain a past difference, never for current proof.
+			if r.Observation(server).RecordedConflict(r.Folder, r.Expected, r.Absent) {
+				return r.State
 			}
 			return "unknown"
 		}
@@ -191,20 +184,31 @@ func CurrentConfirmations(ctx context.Context, db CatalogReader, byID map[string
 	batches := map[string][]candidate{}
 	for i, r := range rows {
 		server := byID[r.ServerID]
-		if server.Kind != "plex" || r.Origin != "" || r.State != "unknown" || len(r.Absent) > 0 || len(r.Expected) == 0 ||
+		if server.Kind != "plex" || r.Origin != "" || r.State != "unknown" || len(r.Expected) == 0 ||
 			!r.Observation(server).Eligible(server.Revision, server.SelectedLibraries) {
 			continue
 		}
 		c := candidate{index: i, title: store.CatalogTitle{SourceID: r.ConnectionID, ID: r.TitleID}}
-		for _, file := range r.Expected {
-			mapped := MappedPath(server.Mapping, file.Path)
+		add := func(name string, old bool) bool {
+			mapped := MappedPath(server.Mapping, name)
 			library := VideoLibrary(server, mapped)
 			if library == "" || r.LibraryID != "" && r.LibraryID != library {
+				return false
+			}
+			c.paths = append(c.paths, store.CatalogPath{LibraryID: library, Path: mapped, CheckChildren: old})
+			return true
+		}
+		for _, file := range r.Expected {
+			if !add(file.Path, false) {
 				break
 			}
-			c.paths = append(c.paths, store.CatalogPath{LibraryID: library, Path: mapped})
 		}
-		if len(c.paths) == len(r.Expected) {
+		for _, old := range r.Absent {
+			if !add(old, true) {
+				break
+			}
+		}
+		if len(c.paths) == len(r.Expected)+len(r.Absent) {
 			batches[server.ID] = append(batches[server.ID], c)
 		}
 	}
@@ -243,7 +247,7 @@ func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, cur
 	expected := slices.Clone(row.Expected)
 	var seen []store.ArrFile
 	result := evidence.Match
-	for i, key := range paths {
+	for i, key := range paths[:len(expected)] {
 		file := &expected[i]
 		wanted, ok := current[path.Clean(file.Path)]
 		if !ok || file.Size > 0 && file.Size != wanted {
@@ -257,7 +261,23 @@ func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, cur
 		}
 		result = result.Combine(evidence.Compare(file.Size, size, exists))
 	}
+	for i, key := range paths[len(expected):] {
+		if _, adopted := current[path.Clean(row.Absent[i])]; adopted {
+			return
+		}
+		child := snapshot.Children[key]
+		key.CheckChildren = false
+		if size, ok := snapshot.Sizes[key]; ok {
+			seen = append(seen, store.ArrFile{Path: key.Path, Size: size})
+			result = evidence.StillPresent
+		} else if child != "" {
+			seen = append(seen, store.ArrFile{Path: child})
+			result = evidence.StillPresent
+		}
+	}
 	switch result {
+	case evidence.StillPresent:
+		row.State, row.Difference = store.ConfirmationMismatch, "old path still present"
 	case evidence.Match:
 		row.State = store.ConfirmationConfirmed
 	case evidence.Missing:

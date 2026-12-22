@@ -27,6 +27,19 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 		if (row.CoveredBeforePause && !row.Redelivery) || !rt.Allows(groups.Refreshes, row.ConnectionID) {
 			continue
 		}
+		if row.CatalogRetry != nil {
+			db, ok := s.db.(manualStore)
+			if !ok {
+				return nil, store.ErrNotMismatch
+			}
+			at, err := catalogMismatch(ctx, db, rt, server, *row.CatalogRetry)
+			if err != nil {
+				return nil, err
+			}
+			if at.IsZero() {
+				continue
+			}
+		}
 		if row.Recheck {
 			source, key, err := s.db.ConnectionWithCredential(ctx, row.ConnectionID)
 			if err != nil {

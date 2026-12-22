@@ -152,3 +152,29 @@ func (o Observation) Check(expected []File, absent []string) Result {
 	}
 	return result
 }
+
+// RecordedConflict checks whether a historical Plex mismatch had independent
+// positive evidence. A changed mount prefix must not change the event log.
+// This never establishes a current file match or authorizes a refresh.
+func (o Observation) RecordedConflict(folder string, expected []File, absent []string) bool {
+	root := "/" + path.Base(folder) + "/"
+	archive := o
+	archive.Files = nil
+	for _, seen := range o.Files {
+		name := path.Clean(seen.Path)
+		if i := strings.LastIndex(name, root); i >= 0 {
+			seen.Path = path.Join(folder, name[i+len(root):])
+		}
+		archive.Files = append(archive.Files, seen)
+	}
+	if archive.Check(nil, absent) == StillPresent {
+		return true
+	}
+	for _, file := range expected {
+		file.Path = path.Clean(file.Path)
+		if archive.File(file) == SizeDiffers {
+			return true
+		}
+	}
+	return false
+}

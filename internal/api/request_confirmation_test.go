@@ -513,7 +513,7 @@ func TestManualRefreshReplacesComparisonForRequests(t *testing.T) {
 			source := store.CompareSource{Connection: f.connection, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{title}}
 			require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, []store.RefreshConfirmation{backlog}, true, earlier, "", nil, ""))
 			readConfirmation(t, f, id, "imported", "")
-			held, err := f.db.ResetMismatch(ctx, backlog)
+			held, err := f.db.ResetMismatch(ctx, backlog, time.Time{})
 			require.NoError(t, err)
 			require.NoError(t, f.db.RecordUIRefreshSent(ctx, server, held.Folder, now, false))
 			require.NoError(t, f.db.CompleteHeldRefresh(ctx, server, *held))
@@ -616,31 +616,48 @@ func TestFreshCatalogResolvesEachSeasonReceipt(t *testing.T) {
 }
 
 func TestRequestedSeasonSharesFolderWithUnrequestedEpisodes(t *testing.T) {
-	f := confirmationAPI(t)
-	ctx := t.Context()
-	owner, err := f.db.OwnerID(ctx)
-	require.NoError(t, err)
-	series, err := f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", URL: "http://series.invalid", Uses: &groups.Uses{Refreshes: true, Requests: true}}, "fixture")
-	require.NoError(t, err)
-	f.connection = series
-	request, err := f.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: owner, ConnectionID: series.ID, ArrGeneration: series.ArrGeneration, TVDBID: 1234})
-	require.NoError(t, err)
-	title := store.ArrTitle{ID: 31, Path: "/arr/Show", Key: "/arr/Show", ExternalID: "tvdb:1234", Files: []store.ArrFile{
-		{Path: "/arr/Show/S01E01.mkv", Size: 12}, {Path: "/arr/Show/S02E01.mkv", Size: 13},
-	}}
-	request.State, request.Seasons = "accepted", []int{1}
-	request.Progress = store.SeriesProgress{Total: 1, Current: 1, Episodes: []store.RequestEpisode{{ID: 1, Season: 1, AirDateUTC: "2000-01-01T00:00:00Z", File: &title.Files[0]}}}
-	_, err = f.db.SaveSeriesRequest(ctx, request)
-	require.NoError(t, err)
-	plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
-	recordFileRefresh(t, f, title, []store.Connection{plex}, func(row *store.RefreshConfirmation) {
-		row.State, row.FinishedAt = store.ConfirmationMismatch, f.db.RequestTime()
-		row.Seen = []store.ArrFile{{Path: "/mounted/Show/S01E01.mkv"}, {Path: "/mounted/Show/S02E01.mkv"}}
-	})
-	readConfirmation(t, f, request.ID, "imported", "")
-	compareRequestFiles(t, f, plex, f.db.RequestTime(), store.LibraryFile{LibraryID: "video", Series: true, Path: "/mounted/Show/S01E01.mkv", Size: 12})
-	result := readConfirmation(t, f, request.ID, "confirmed", "Cinema")
-	require.Equal(t, "matched", result["mediaServers"].([]any)[0].(map[string]any)["status"])
+	for _, tc := range []struct {
+		name                                string
+		firstSeen, secondWanted, secondSeen int64
+		state                               store.ConfirmationState
+	}{
+		{"both unknown", 0, 13, 0, store.ConfirmationMismatch},
+		{"other season differs", 0, 13, 99, store.ConfirmationMismatch},
+		{"other season unknown", 12, 0, 0, store.ConfirmationConfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := confirmationAPI(t)
+			ctx := t.Context()
+			owner, err := f.db.OwnerID(ctx)
+			require.NoError(t, err)
+			series, err := f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", URL: "http://series.invalid", Uses: &groups.Uses{Refreshes: true, Requests: true}}, "fixture")
+			require.NoError(t, err)
+			f.connection = series
+			request, err := f.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: owner, ConnectionID: series.ID, ArrGeneration: series.ArrGeneration, TVDBID: 1234})
+			require.NoError(t, err)
+			title := store.ArrTitle{ID: 31, Path: "/arr/Show", Key: "/arr/Show", ExternalID: "tvdb:1234", Files: []store.ArrFile{
+				{Path: "/arr/Show/S01E01.mkv", Size: 12}, {Path: "/arr/Show/S02E01.mkv", Size: tc.secondWanted},
+			}}
+			request.State, request.Seasons = "accepted", []int{1}
+			request.Progress = store.SeriesProgress{Total: 1, Current: 1, Episodes: []store.RequestEpisode{{ID: 1, Season: 1, AirDateUTC: "2000-01-01T00:00:00Z", File: &title.Files[0]}}}
+			_, err = f.db.SaveSeriesRequest(ctx, request)
+			require.NoError(t, err)
+			plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+			recordFileRefresh(t, f, title, []store.Connection{plex}, func(row *store.RefreshConfirmation) {
+				row.State, row.FinishedAt = tc.state, f.db.RequestTime()
+				row.Seen = []store.ArrFile{{Path: "/mounted/Show/S01E01.mkv", Size: tc.firstSeen}, {Path: "/mounted/Show/S02E01.mkv", Size: tc.secondSeen}}
+			})
+			if tc.firstSeen > 0 {
+				result := readConfirmation(t, f, request.ID, "confirmed", "Cinema")
+				require.Equal(t, "confirmed", result["mediaServers"].([]any)[0].(map[string]any)["status"])
+				return
+			}
+			readConfirmation(t, f, request.ID, "imported", "")
+			compareRequestFiles(t, f, plex, f.db.RequestTime(), store.LibraryFile{LibraryID: "video", Series: true, Path: "/mounted/Show/S01E01.mkv", Size: 12})
+			result := readConfirmation(t, f, request.ID, "confirmed", "Cinema")
+			require.Equal(t, "matched", result["mediaServers"].([]any)[0].(map[string]any)["status"])
+		})
+	}
 }
 
 func TestPartialSiloComparisonUsesCurrentPaths(t *testing.T) {

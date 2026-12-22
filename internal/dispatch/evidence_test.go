@@ -3,14 +3,18 @@
 package dispatch_test
 
 import (
+	"net/http"
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestPlexPassEvidenceAndDiscord(t *testing.T) {
@@ -209,4 +213,119 @@ func TestSiloPassAfterManualComparisonRefresh(t *testing.T) {
 		}
 	}
 	assertPeerMismatch(t, f.db, peer)
+}
+
+func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		state        store.ConfirmationState
+		wanted, seen int64
+		outcome      string
+	}{
+		{"first comparison proves missing", store.ConfirmationConfirmed, 0, 0, "send"},
+		{"rename still missing", store.ConfirmationMismatch, 123, 0, "send"},
+		{"missing file returned", store.ConfirmationConfirmed, 0, 0, "resolved"},
+		{"renamed file returned", store.ConfirmationMismatch, 123, 0, "resolved"},
+		{"rejection restores zero confirmation", store.ConfirmationConfirmed, 0, 0, "reject"},
+		{"rejection restores mismatch", store.ConfirmationMismatch, 123, 0, "reject"},
+		{"positive confirmation is final", store.ConfirmationConfirmed, 123, 123, "blocked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAcceptanceFixture(t, "plex", time.Hour)
+			_, err := f.db.CreateConnection(ctx, store.Connection{Kind: "discord", URL: "http://discord.test/hook", Uses: &groups.Uses{Refreshes: true}}, "")
+			require.NoError(t, err)
+			title := f.title()
+			title.Files[0].Size = tc.wanted
+			if tc.state == store.ConfirmationMismatch {
+				f.save(t, 1, "movieFileRenamed", title, map[string]any{"data": map[string]string{"sourcePath": title.Path + "/old.mkv", "path": title.Files[0].Path}})
+			} else {
+				f.save(t, 1, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
+			}
+			f.dispatch(t)
+			const name = fileRoot + "/movie.mkv"
+			due, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, due, 1)
+			sent := due[0]
+			if tc.state == store.ConfirmationMismatch {
+				require.Equal(t, []string{title.Path + "/old.mkv"}, sent.Absent)
+			}
+			old := sent
+			old.State, old.FinishedAt = tc.state, f.now
+			old.Seen = []store.ArrFile{{Path: name, Size: tc.seen}}
+			ok, err := f.db.AdvanceConfirmation(ctx, sent, old)
+			require.NoError(t, err)
+			require.True(t, ok)
+			original := f.records(t)
+			server, err := f.db.Connection(ctx, sent.ServerID)
+			require.NoError(t, err)
+			fresh := f.title()
+			compare := func(first, found bool) {
+				t.Helper()
+				f.now = f.now.Add(5 * time.Minute)
+				before, err := f.db.ArrTitles(ctx, f.source.ID)
+				require.NoError(t, err)
+				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{fresh}}
+				var files []store.LibraryFile
+				var differences []store.RefreshConfirmation
+				if found {
+					files = []store.LibraryFile{{LibraryID: "movies", Path: name, Size: 123}}
+				} else {
+					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: fresh, TitleID: fresh.ID, Folder: fresh.Path, Expected: fresh.Files, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
+				}
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, files, differences, first, f.now, "", nil, ""))
+			}
+			compare(true, false)
+			key := store.UIRefreshTitleID(old)
+			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+			err = quiet.RefreshNow(ctx, server.ID, key)
+			if tc.outcome == "blocked" {
+				require.ErrorIs(t, err, store.ErrNotMismatch)
+				require.Equal(t, original, f.records(t))
+				return
+			}
+			require.NoError(t, err)
+			compare(false, tc.outcome == "resolved")
+			require.NoError(t, f.db.Close())
+			f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+			require.NoError(t, err)
+			f.newService()
+			pending, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			checks, err := f.db.RequestConfirmations(ctx, f.source, title.ID)
+			require.NoError(t, err)
+			require.Len(t, checks, 1)
+			require.Equal(t, store.ConfirmationPending, checks[0].State)
+			require.ErrorIs(t, f.service.RefreshNow(ctx, server.ID, key), store.ErrNotMismatch)
+			if tc.outcome == "reject" {
+				reject := dispatchTransport(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+				})
+				svc := dispatch.New(f.db, time.Minute, zerolog.Nop(), reject, dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(f.db.RequestTime))
+				require.Error(t, svc.SendHeldNow(ctx, server.ID))
+			} else {
+				require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+			}
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+			f.files = []store.ArrFile{{Path: name, Size: 123}}
+			for range 2 {
+				f.now = f.now.Add(time.Hour)
+				require.NoError(t, f.service.Pass(ctx, f.now))
+			}
+			require.Empty(t, f.notices)
+			if tc.outcome == "send" {
+				require.Equal(t, 2, f.refreshCount())
+				row := f.records(t)[0]
+				require.Equal(t, store.ConfirmationConfirmed, row.State)
+				require.Equal(t, fresh.Files, row.Expected)
+			} else {
+				require.Equal(t, 1, f.refreshCount())
+				require.Equal(t, original, f.records(t))
+			}
+		})
+	}
 }

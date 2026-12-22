@@ -452,7 +452,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	for _, r := range observations {
 		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record FROM refresh_confirmations WHERE server_id = ?`, server.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ?`, server.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -461,13 +461,19 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	var narrowed []RefreshConfirmation
 	for rows.Next() {
 		var data string
-		if err := rows.Scan(&data); err != nil {
+		var state ConfirmationState
+		if err := rows.Scan(&data, &state); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
+		if state == ConfirmationPending && (r.State == ConfirmationConfirmed || r.State == ConfirmationMismatch) {
+			original := r
+			r.CatalogRetry = &original
+		}
+		r.State = state
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
 		if r.Origin == "compare" {
 			if r.ServerRevision != server.Revision {
@@ -577,7 +583,10 @@ func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sou
 	if err != nil {
 		return false, err
 	}
-	if revision == previous.TargetRevision && (previous.State == ConfirmationPending || previous.State == ConfirmationRetry) {
+	// A held catalog retry will use the latest arr inventory, not the
+	// old receipt's zero sizes. Check that inventory below so a genuinely
+	// new desired file still supersedes the reservation.
+	if revision == previous.TargetRevision && previous.CatalogRetry == nil && (previous.State == ConfirmationPending || previous.State == ConfirmationRetry) {
 		return covered, nil
 	}
 	// A target waiting for its first dispatch uses the saved arr inventory.
@@ -651,7 +660,10 @@ func (s *Store) RecordCompareSummary(ctx context.Context, serverID, eventID, dis
 }
 
 // CatalogPath identifies an exact mapped file in a selected library.
-type CatalogPath struct{ LibraryID, Path string }
+type CatalogPath struct {
+	LibraryID, Path string
+	CheckChildren   bool
+}
 
 // CatalogTitle identifies the arr inventory that supplied a receipt.
 type CatalogTitle struct {
@@ -662,8 +674,9 @@ type CatalogTitle struct {
 // ConfirmationCatalog contains only the files and titles requested by the caller.
 type ConfirmationCatalog struct {
 	*LibraryCompare
-	Sizes   map[CatalogPath]int64
-	Current map[CatalogTitle]map[string]int64
+	Sizes    map[CatalogPath]int64
+	Children map[CatalogPath]string
+	Current  map[CatalogTitle]map[string]int64
 }
 
 // ReadConfirmationCatalog reads one consistent snapshot for a batch of receipts.
@@ -699,6 +712,40 @@ func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, pa
 				return result, errors.Join(err, rows.Close())
 			}
 			result.Sizes[key] = size
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	// An old folder must have no descendants. Seek the first file under
+	// each prefix using the same index, without reading the subtree.
+	var old []CatalogPath
+	for _, key := range paths {
+		if key.CheckChildren {
+			old = append(old, key)
+		}
+	}
+	result.Children = make(map[CatalogPath]string)
+	for chunk := range slices.Chunk(old, 400) {
+		args := make([]any, 0, 2*len(chunk)+1)
+		for _, key := range chunk {
+			args = append(args, key.LibraryID, key.Path)
+		}
+		rows, err := tx.QueryContext(ctx, `WITH wanted(library_id,path) AS (VALUES `+keyPairs(len(chunk))+`)
+ SELECT w.library_id,w.path,(SELECT f.path FROM library_files f WHERE f.server_id=? AND f.library_id=w.library_id
+ AND f.path >= w.path || '/' AND f.path < w.path || '0' ORDER BY f.path LIMIT 1) FROM wanted w`, append(args, serverID)...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			key := CatalogPath{CheckChildren: true}
+			var child sql.NullString
+			if err := rows.Scan(&key.LibraryID, &key.Path, &child); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			if child.Valid {
+				result.Children[key] = child.String
+			}
 		}
 		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 			return result, err

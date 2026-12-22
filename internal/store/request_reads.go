@@ -142,7 +142,7 @@ func (s *Store) RequestTitle(ctx context.Context, source Connection, externalID 
 // RequestConfirmations returns stored title observations whose source generation,
 // media-server revision and refresh target still match the current connection state.
 func (s *Store) RequestConfirmations(ctx context.Context, source Connection, titleID int64) ([]RefreshConfirmation, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT r.record FROM refresh_confirmations r
+	rows, err := s.db.QueryContext(ctx, `SELECT r.record,r.state FROM refresh_confirmations r
  JOIN connections server ON server.id=r.server_id AND server.revision=r.server_revision
  JOIN connections source ON source.id=r.connection_id AND source.arr_generation=?
  WHERE r.connection_id=? AND r.title_id=?
@@ -156,13 +156,15 @@ func (s *Store) RequestConfirmations(ctx context.Context, source Connection, tit
 	result := []RefreshConfirmation{}
 	for rows.Next() {
 		var data string
-		if err := rows.Scan(&data); err != nil {
+		var state ConfirmationState
+		if err := rows.Scan(&data, &state); err != nil {
 			return nil, err
 		}
 		var observation RefreshConfirmation
 		if err := json.Unmarshal([]byte(data), &observation); err != nil {
 			return nil, err
 		}
+		observation.State = state
 		result = append(result, observation)
 	}
 	return result, rows.Err()

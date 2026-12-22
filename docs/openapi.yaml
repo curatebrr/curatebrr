@@ -3242,7 +3242,7 @@ components:
             downloading: {type: integer}
         mediaServers:
           type: array
-          description: Stored evidence from selected media-server libraries. matched means current-file agreement from a catalog snapshot without a receipt. present means identity-only presence in a revision-valid catalog snapshot, without current-file verification. Identity presence never replaces a receipt status. Title reads include an unknown row with a reason when no observation answers. Native title links resolve live on detail reads only. List reads omit them.
+          description: Stored evidence from selected media-server libraries. matched means current-file agreement from a catalog snapshot, including a fresh match after an inconclusive receipt. present means identity-only presence in a revision-valid catalog snapshot, without current-file verification. Identity presence never replaces a receipt status. Title reads include an unknown row with a reason when no observation answers. Native title links resolve live on detail reads only. List reads omit them.
           items: {$ref: "#/components/schemas/RequestServer"}
     RequestServer:
       type: object
