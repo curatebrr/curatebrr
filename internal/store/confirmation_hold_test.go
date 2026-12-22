@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // sendImportRefresh records an arr import into folder from each source and the
@@ -34,14 +36,14 @@ func sendImportRefresh(t *testing.T, db *Store, server Connection, folder string
 func TestAdvanceConfirmationPreservesOtherHeldWork(t *testing.T) {
 	for _, kind := range []string{"absent", "retry", "ordinary", "compare-only"} {
 		t.Run(kind, func(t *testing.T) {
-			db, err := Open(t.Context(), filepath.Join(t.TempDir(), "hold.db"))
+			db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "hold.db"))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			server, err := db.CreateConnection(t.Context(), Connection{Kind: "silo", URL: "http://silo.invalid"}, "token")
+			server, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Libraries: []Library{{ID: "films", Paths: []string{"/"}}}, SelectedLibraries: []string{"films"}, URL: "http://silo.invalid"}, "token")
 			require.NoError(t, err)
-			first, err := db.CreateConnection(t.Context(), Connection{Kind: "radarr", URL: "http://first.invalid"}, "token")
+			first, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://first.invalid"}, "token")
 			require.NoError(t, err)
-			second, err := db.CreateConnection(t.Context(), Connection{Kind: "radarr", URL: "http://second.invalid"}, "token")
+			second, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second.invalid"}, "token")
 			require.NoError(t, err)
 			const folder = "/movies/one"
 			at := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)

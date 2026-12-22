@@ -18,6 +18,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestRefreshPauseKeepsInventoryAndRechecksOlderWork(t *testing.T) {
@@ -137,7 +138,7 @@ func TestPauseDuringInventoryRecheckHoldsUntilNextResume(t *testing.T) {
 	ctx := t.Context()
 	f := newPassFixture(t)
 	// A second source keeps Refreshes ready when the first is paused.
-	_, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://other.invalid", Name: "Other movies"}, "other")
+	_, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://other.invalid", Name: "Other movies"}, "other")
 	require.NoError(t, err)
 	choose := func(paused bool) {
 		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
@@ -192,7 +193,7 @@ func TestPauseDuringInventoryRecheckHoldsUntilNextResume(t *testing.T) {
 func TestPausedAlbumRechecksReleaseBeforeSending(t *testing.T) {
 	ctx := t.Context()
 	f := newPassFixture(t)
-	source, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://music.invalid", Name: "Albums", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
+	source, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", URL: "http://music.invalid", Name: "Albums", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
 	require.NoError(t, err)
 	choose := func(paused bool) {
 		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
@@ -222,7 +223,7 @@ func TestPausedAlbumRechecksReleaseBeforeSending(t *testing.T) {
 func TestPausedSourceDoesNotBlockAnotherArrInSameFolder(t *testing.T) {
 	ctx := t.Context()
 	f := newPassFixture(t)
-	other, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Other movies", URL: "http://other.invalid"}, "other")
+	other, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", Name: "Other movies", URL: "http://other.invalid"}, "other")
 	require.NoError(t, err)
 	f.importTitle(t)
 	f.now = f.now.Add(time.Minute)
@@ -245,7 +246,7 @@ func TestPausedSourceDoesNotBlockAnotherArrInSameFolder(t *testing.T) {
 func (f *passFixture) pauseFirstServer(t *testing.T, confirmation bool) func(bool) {
 	t.Helper()
 	ctx := t.Context()
-	b, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Silo B", URL: "http://silob.invalid", ProfileID: "admin",
+	b, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo B", URL: "http://silob.invalid", ProfileID: "admin",
 		Libraries: []store.Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "silo-b")
 	require.NoError(t, err)
 	return func(paused bool) {
@@ -321,7 +322,7 @@ func TestRequeueWhileOneDestinationPaused(t *testing.T) {
 			}
 			require.NoError(t, f.db.Close())
 			var err error
-			f.db, err = store.Open(ctx, f.dbPath, store.WithClock(func() time.Time { return f.now }))
+			f.db, err = storetest.Open(ctx, f.dbPath, store.WithClock(func() time.Time { return f.now }))
 			require.NoError(t, err)
 			f.now = f.now.Add(5 * time.Minute)
 			if !tc.late {
@@ -453,7 +454,7 @@ func TestPauseKeepsSeparateConfirmationRetry(t *testing.T) {
 			}
 			require.NoError(t, f.db.Close())
 			var err error
-			f.db, err = store.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+			f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
 			require.NoError(t, err)
 			f.service = newRecoveryService(f, f.db, transport)
 			remote.fail = false

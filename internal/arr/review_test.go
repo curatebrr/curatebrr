@@ -20,7 +20,9 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSourceReplacementRejectsInFlightPoll(t *testing.T) {
@@ -81,7 +83,7 @@ func TestSourceReplacementRejectsInFlightPoll(t *testing.T) {
 				defer second.Close()
 				defer unblock()
 				db := reviewStore(t)
-				c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: first.URL}, "key")
+				c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: first.URL}, "key")
 				require.NoError(t, err)
 				poller := arr.New(db, zerolog.Nop(), nil)
 				if ready {
@@ -96,6 +98,7 @@ func TestSourceReplacementRejectsInFlightPoll(t *testing.T) {
 				c.URL = second.URL
 				if replacement == "kind" {
 					c.URL, c.Kind = first.URL, "sonarr"
+					c.Uses = &groups.Uses{Requests: true, Refreshes: true}
 				}
 				_, err = db.UpdateConnection(t.Context(), c, nil)
 				require.NoError(t, err)
@@ -183,7 +186,7 @@ func TestFolderImportHistoryRefreshesCurrentFiles(t *testing.T) {
 			})
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "key")
 			require.NoError(t, err)
 			poller := arr.New(db, zerolog.Nop(), nil)
 			require.NoError(t, poller.Poll(t.Context(), c.ID))
@@ -222,7 +225,7 @@ func TestHistoryRefreshMarksDeletedTitlesRemoved(t *testing.T) {
 			})
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "key")
 			require.NoError(t, err)
 			poller := arr.New(db, zerolog.Nop(), nil)
 			require.NoError(t, poller.Poll(t.Context(), c.ID))
@@ -249,7 +252,7 @@ func TestTitleDeleteWebhookMarksTitleRemoved(t *testing.T) {
 			remote := reviewSource(t, kind, func(http.ResponseWriter, *http.Request) bool { return false })
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL,
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL,
 				Webhook: &store.WebhookCredentials{Username: "webhook", PasswordHash: hash}}, "key")
 			require.NoError(t, err)
 			poller := arr.New(db, zerolog.Nop(), nil)
@@ -288,7 +291,7 @@ var webhookPasswordHash = sync.OnceValue(func() string { return auth.HashPasswor
 
 func reviewStore(t *testing.T) *store.Store {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db
@@ -353,7 +356,7 @@ func TestDeleteWebhookFencesInFlightPoll(t *testing.T) {
 				})
 				defer remote.Close()
 				db := reviewStore(t)
-				c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL,
+				c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL,
 					Webhook: &store.WebhookCredentials{Username: "webhook", PasswordHash: webhookPasswordHash()}}, "key")
 				require.NoError(t, err)
 				entered, release := make(chan struct{}), make(chan struct{})
@@ -420,7 +423,7 @@ func TestSourceReplacementRejectsInFlightDeleteWebhook(t *testing.T) {
 			defer first.Close()
 			defer second.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: first.URL,
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: first.URL,
 				Webhook: &store.WebhookCredentials{Username: "webhook", PasswordHash: webhookPasswordHash()}}, "key")
 			require.NoError(t, err)
 			poller := arr.New(db, zerolog.Nop(), nil)
@@ -478,7 +481,7 @@ func (*reviewBody) Close() error { return nil }
 
 func TestConcurrentTitleDeleteWebhooksBothPersist(t *testing.T) {
 	db := reviewStore(t)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://arr.invalid",
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://arr.invalid",
 		Webhook: &store.WebhookCredentials{Username: "webhook", PasswordHash: webhookPasswordHash()}}, "key")
 	require.NoError(t, err)
 	poller := arr.New(db, zerolog.Nop(), nil)

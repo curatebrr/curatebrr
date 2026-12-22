@@ -14,8 +14,10 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSQLiteOutageDeliveryIsIndependentPerDestination(t *testing.T) {
@@ -26,13 +28,15 @@ func TestSQLiteOutageDeliveryIsIndependentPerDestination(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "health.db")
-			db, err := store.Open(t.Context(), file)
+			db, err := storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://media.invalid"}, "")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
+			require.NoError(t, err)
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
 			require.NoError(t, err)
 			for _, host := range []string{"a.invalid", "b.invalid"} {
-				_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://" + host + "/webhook"}, "")
+				_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://" + host + "/webhook"}, "")
 				require.NoError(t, err)
 			}
 			clock := newClock()
@@ -65,7 +69,7 @@ func TestSQLiteOutageDeliveryIsIndependentPerDestination(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, messages["a.invalid"], 1)
 			require.NoError(t, db.Close())
-			db, err = store.Open(t.Context(), file)
+			db, err = storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			s = makeService()
 			clock.advance(30 * time.Second)
@@ -87,7 +91,7 @@ func TestSQLiteOutageDeliveryIsIndependentPerDestination(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, available, "notification state cannot hold refreshes")
 			require.NoError(t, db.Close())
-			db, err = store.Open(t.Context(), file)
+			db, err = storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			s = makeService()
 			_, err = s.Available(t.Context(), c)

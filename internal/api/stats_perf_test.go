@@ -24,6 +24,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // TestWatchStatsLatency is the Watch stats performance gate: on 100,000 stored plays, every
@@ -196,7 +197,7 @@ func TestOpenSyncsPlayTimes(t *testing.T) {
 	perfStore(t, 100_000)
 	open := func() time.Duration {
 		began := time.Now()
-		db, err := store.Open(t.Context(), path)
+		db, err := storetest.Open(t.Context(), path)
 		elapsed := time.Since(began)
 		require.NoError(t, err)
 		require.NoError(t, db.Close())

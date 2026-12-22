@@ -20,9 +20,11 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/musicart"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
 
@@ -48,14 +50,14 @@ func TestPlaybackCoverFollowsSelectedLibrary(t *testing.T) {
 		}
 	}))
 	defer plex.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "art.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "art.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
 	require.NoError(t, err)
 	key := sha256.Sum256([]byte("owner-key"))
 	require.NoError(t, db.RotateAPIKey(t.Context(), "owner", hex.EncodeToString(key[:])))
-	c, err := db.CreateConnection(t.Context(), store.Connection{
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true},
 		Kind: "plex", Name: "Plex", URL: plex.URL + "/plex", SelectedLibraries: []string{"4"},
 		Libraries: []store.Library{{ID: "4", Type: "artist", Name: "Music"}},
 	}, "private-plex-key")

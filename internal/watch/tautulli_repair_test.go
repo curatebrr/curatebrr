@@ -20,8 +20,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"modernc.org/sqlite"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type repairRig struct {
@@ -47,7 +49,7 @@ func repairRow(id int) map[string]any {
 func newRepairRig(t *testing.T) *repairRig {
 	t.Helper()
 	file := filepath.Join(t.TempDir(), "watch.db")
-	db, err := store.Open(t.Context(), file)
+	db, err := storetest.Open(t.Context(), file)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	r := &repairRig{db: db, path: file, metadataKey: "100", views: []any{}}
@@ -117,9 +119,9 @@ func newRepairRig(t *testing.T) *repairRig {
 		assert.NoError(t, json.MarshalWrite(w, body))
 	}))
 	t.Cleanup(upstream.Close)
-	r.plex, err = db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: upstream.URL + "/plex", Libraries: []store.Library{{ID: "movies"}}}, "plex-key")
+	r.plex, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: upstream.URL + "/plex", Libraries: []store.Library{{ID: "movies"}}}, "plex-key")
 	require.NoError(t, err)
-	r.source, err = db.CreateConnection(t.Context(), store.Connection{Kind: "tautulli", URL: upstream.URL + "/tautulli"}, "source-key")
+	r.source, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "tautulli", URL: upstream.URL + "/tautulli"}, "source-key")
 	require.NoError(t, err)
 	r.svc = New(db, zerolog.Nop(), nil, WithTautulliRequestInterval(testTautulliInterval))
 	return r

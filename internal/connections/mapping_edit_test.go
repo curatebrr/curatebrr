@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type mappingEditRemote struct {
@@ -28,10 +30,10 @@ func (r mappingEditRemote) Libraries(context.Context, store.Connection, string) 
 }
 
 func TestOmittedMappingKeepsClearDuringLibraryDiscovery(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	server, err := db.CreateConnection(t.Context(), store.Connection{
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true},
 		Kind: "plex", URL: "http://plex.invalid", Mapping: store.PathMapping{From: "/imports", To: "/library"},
 	}, "token")
 	require.NoError(t, err)

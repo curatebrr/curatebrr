@@ -12,15 +12,16 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestManualImportRequiresEligibleSource(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "import.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "import.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	create := func(kind, url string) store.Connection {
-		c, err := db.CreateConnection(ctx, store.Connection{Kind: kind, URL: url}, "key")
+		c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, URL: url}, "key")
 		require.NoError(t, err)
 		return c
 	}

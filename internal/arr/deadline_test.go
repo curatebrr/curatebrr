@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -49,9 +50,9 @@ func TestBodyDeadlineReleasesArrAndPreservesOtherPolls(t *testing.T) {
 				}))
 				defer healthy.Close()
 				db := reviewStore(t)
-				c, err := db.CreateConnection(ctx, store.Connection{Kind: kind, URL: blocked.URL}, "private-key")
+				c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: blocked.URL}, "private-key")
 				require.NoError(t, err)
-				other, err := db.CreateConnection(ctx, store.Connection{Kind: kind, URL: healthy.URL}, "private-key")
+				other, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: healthy.URL}, "private-key")
 				require.NoError(t, err)
 				if ready {
 					require.NoError(t, db.SaveArrPoll(ctx, c, time.Now().UTC(), nil, nil, true))

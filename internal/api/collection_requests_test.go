@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -190,7 +191,7 @@ func TestCollectionValidationAndOptions(t *testing.T) {
 				return radarrResponse(200, `[]`), nil
 			}))
 			if mode == "missing key" || mode == "TMDB failure" {
-				_, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "Second", URL: "http://second.invalid"}, "fixture")
+				_, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "radarr", Name: "Second", URL: "http://second.invalid"}, "fixture")
 				require.NoError(t, err)
 			}
 			if mode != "missing key" {
@@ -199,7 +200,7 @@ func TestCollectionValidationAndOptions(t *testing.T) {
 			c := f.connection
 			if mode == "sonarr" {
 				var err error
-				c, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "secret")
+				c, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "secret")
 				require.NoError(t, err)
 			}
 			options := f.call("GET", "/api/requests/collection?id=10&connectionId="+c.ID, nil, true)

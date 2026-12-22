@@ -7,19 +7,21 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func pendingSeriesApproval(t *testing.T) (*Store, Approval) {
 	t.Helper()
 	ctx := t.Context()
-	s, err := Open(ctx, filepath.Join(t.TempDir(), "approvals.db"))
+	s, err := openTestStore(ctx, filepath.Join(t.TempDir(), "approvals.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.CreateOwner(ctx, "owner", "owner", "fixture")
 	require.NoError(t, err)
 	requester, err := s.CreateRequester(ctx, "viewer", "fixture", RequestPermissions{Enabled: true, TV: true})
 	require.NoError(t, err)
-	c, err := s.CreateConnection(ctx, Connection{Kind: "sonarr", Name: "Shows", URL: "http://tv.invalid"}, "fixture")
+	c, err := s.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "Shows", URL: "http://tv.invalid"}, "fixture")
 	require.NoError(t, err)
 	scope := ApprovalScope{Title: "Example", Choice: "Family", Seasons: []int{0, 2}}
 	destination := ApprovalDestination{ConnectionID: c.ID, Generation: c.ArrGeneration, Token: "original"}

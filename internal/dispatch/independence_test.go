@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -77,7 +78,7 @@ func TestSlowMediaServerDoesNotDelayOtherEligibleServer(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		db, source := runnerStore(t)
-		_, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://another.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
+		_, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://another.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
 		require.NoError(t, err)
 		all, err := db.Connections(t.Context())
 		require.NoError(t, err)
@@ -130,13 +131,12 @@ func TestSlowMediaServerDoesNotDelayOtherEligibleServer(t *testing.T) {
 	})
 }
 
-func TestNewRevisionKeepsItsDeadlineWhileSameFolderRefreshWaits(t *testing.T) {
+func TestNewRevisionWaitsForSameFolderDelivery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		start := time.Now()
 		db, source := runnerStore(t)
 		queueRunnerEpisode(t, db, source, 1)
 		slowReleased := make(chan struct{})
-		defer close(slowReleased)
 		var mu sync.Mutex
 		var started []time.Time
 		transport := dispatchTransport(func(request *http.Request) (*http.Response, error) {
@@ -169,7 +169,11 @@ func TestNewRevisionKeepsItsDeadlineWhileSameFolderRefreshWaits(t *testing.T) {
 		mu.Lock()
 		observed := append([]time.Time(nil), started...)
 		mu.Unlock()
-		require.Equal(t, []time.Time{start.Add(time.Second), start.Add(2500 * time.Millisecond)}, observed, "a newer revision must start at its own quiet deadline before the existing 15-second HTTP timeout")
+		require.Equal(t, []time.Time{start.Add(time.Second)}, observed)
+		time.Sleep(time.Second)
+		close(slowReleased)
+		synctest.Wait()
+		require.Equal(t, []time.Time{start.Add(time.Second), start.Add(3500 * time.Millisecond)}, started, "the overdue revision starts as soon as the first delivery finishes")
 		cancel()
 		synctest.Wait()
 		require.NoError(t, <-done)
@@ -179,7 +183,7 @@ func TestNewRevisionKeepsItsDeadlineWhileSameFolderRefreshWaits(t *testing.T) {
 func TestOlderCompletionDoesNotRescheduleReservedSubset(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db, source := runnerStore(t)
-		other, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://other.invalid"}, "key")
+		other, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://other.invalid"}, "key")
 		require.NoError(t, err)
 		queueRunnerEpisode(t, db, source, 1)
 		queueRunnerEpisode(t, db, other, 1)

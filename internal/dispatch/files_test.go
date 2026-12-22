@@ -18,7 +18,9 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/emby"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const (
@@ -54,9 +56,10 @@ func newFileFixture(t *testing.T, kind string) *fileFixture {
 		require.NoError(t, err)
 	}
 	c.SelectedLibraries = []string{c.Libraries[0].ID}
+	c.Uses = &groups.Uses{Refreshes: true}
 	f.server, err = f.db.CreateConnection(ctx, c, token)
 	require.NoError(t, err)
-	f.source, err = f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://source.invalid"}, "fixture")
+	f.source, err = f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://source.invalid"}, "fixture")
 	require.NoError(t, err)
 	return f
 }
@@ -64,7 +67,7 @@ func newFileFixture(t *testing.T, kind string) *fileFixture {
 func (f *fileFixture) open(t *testing.T) {
 	t.Helper()
 	var err error
-	f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	f.service = dispatch.New(f.db, time.Minute, zerolog.Nop(), dispatchTransport(f.remote), dispatch.WithClock(func() time.Time { return f.now }))
 }

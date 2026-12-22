@@ -13,6 +13,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/mediasession"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -462,7 +463,7 @@ func TestObservedLinkCreatedWhileWaitingForProfile(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			db, r, stop, first := newOverlappingReads(t, kind)
 			_, lib, credential := newSessionFixture(t, kind)
-			replay, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: "replay", URL: "https://second.invalid:8443", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential+"replay")
+			replay, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: "replay", URL: "https://second.invalid:8443", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential+"replay")
 			require.NoError(t, err)
 			s := New(db, zerolog.Nop(), r)
 			tv := r.second.session("tv", 19e8)

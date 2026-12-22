@@ -50,7 +50,7 @@ func seedTitlePlays(t testing.TB, s *Store, plays []seededPlay) {
 		if name == nil {
 			name = p.track
 		}
-		_, err := insert.ExecContext(ctx, p.server, p.server+"-id", fmt.Sprint("play-", i), source, p.viewer, p.media, p.tmdb, p.tvdb, p.season, p.episode, p.track, p.item, p.artist, name, p.ended, p.ended, p.completed, p.position, p.length, p.watched)
+		_, err := insert.ExecContext(ctx, p.server, map[string]string{"silo": "silo-install", "plex": "plex-machine"}[p.server], fmt.Sprint("play-", i), source, p.viewer, p.media, p.tmdb, p.tvdb, p.season, p.episode, p.track, p.item, p.artist, name, p.ended, p.ended, p.completed, p.position, p.length, p.watched)
 		require.NoError(t, err)
 	}
 	require.NoError(t, insert.Close())
@@ -58,9 +58,11 @@ func seedTitlePlays(t testing.TB, s *Store, plays []seededPlay) {
 }
 
 func TestTitleWatchCountsPlaysPerViewerAndUnit(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	recordServer(t, s, "silo", "silo-install")
+	recordServer(t, s, "plex", "plex-machine")
 	seedTitlePlays(t, s, []seededPlay{
 		{viewer: 1, server: "silo", media: "movie", tmdb: 693134, ended: "2026-12-03T22:12:00Z", completed: true},
 		{viewer: 2, server: "plex", media: "movie", tmdb: 693134, ended: "2026-12-10T17:30:00Z", completed: false, position: 3760.0, length: 9960.0},
@@ -146,9 +148,11 @@ func TestTitleWatchCountsPlaysPerViewerAndUnit(t *testing.T) {
 }
 
 func TestTitleWatchCountsAPersonOnceAndLeavesOutShortPlays(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	recordServer(t, s, "silo", "silo-install")
+	recordServer(t, s, "plex", "plex-machine")
 	seedTitlePlays(t, s, []seededPlay{
 		{viewer: 1, server: "silo", media: "movie", tmdb: 603, ended: "2026-12-03T22:00:00Z", completed: true, watched: 8160.0},
 		{viewer: 2, server: "plex", media: "movie", tmdb: 603, ended: "2026-12-10T21:00:00Z", completed: false, position: 3600.0, length: 8160.0, watched: 3600.0},
@@ -207,8 +211,8 @@ func TestTitleWatchCountsAPersonOnceAndLeavesOutShortPlays(t *testing.T) {
 	movie, err := s.TitleWatch(t.Context(), WatchTitle{Kind: WatchMovie, ID: 603})
 	require.NoError(t, err)
 	require.Equal(t, []string{"person:1", "viewer:3"}, []string{movie.Viewers[0].Key, movie.Viewers[1].Key})
-	require.Equal(t, []TitleServer{{Kind: "plex"}, {Kind: "silo"}}, movie.Viewers[0].Servers, "a person lists each media server, newest play first")
-	require.Equal(t, []TitleServer{{Kind: "plex"}}, movie.Viewers[1].Servers)
+	require.Equal(t, []TitleServer{{Kind: "plex", Name: new("plex")}, {Kind: "silo", Name: new("silo")}}, movie.Viewers[0].Servers, "a person lists each media server, newest play first")
+	require.Equal(t, []TitleServer{{Kind: "plex", Name: new("plex")}}, movie.Viewers[1].Servers)
 }
 
 // CURATEBRR_TITLE_WATCH_PERF=1 runs the plan's perf box: per-title read p95
@@ -217,7 +221,7 @@ func TestTitleWatchPerf(t *testing.T) {
 	if os.Getenv("CURATEBRR_TITLE_WATCH_PERF") == "" {
 		t.Skip("set CURATEBRR_TITLE_WATCH_PERF=1 to run the perf box")
 	}
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	plays := make([]seededPlay, 0, 100_000)
@@ -233,6 +237,8 @@ func TestTitleWatchPerf(t *testing.T) {
 			plays = append(plays, seededPlay{viewer: 1 + i%3, server: "plex", media: "track", artist: fmt.Sprint("Artist ", i%500), track: fmt.Sprint("track-", i%5000), ended: ended})
 		}
 	}
+	recordServer(t, s, "silo", "silo-install")
+	recordServer(t, s, "plex", "plex-machine")
 	seedTitlePlays(t, s, plays)
 	for _, title := range []WatchTitle{{Kind: WatchMovie, ID: 1}, {Kind: WatchSeries, ID: 2}, {Kind: WatchArtist, Artist: "Artist 2"}} {
 		durations := make([]time.Duration, 0, 200)

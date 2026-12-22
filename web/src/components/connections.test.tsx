@@ -1,3 +1,5 @@
+import { ownerGroups } from "@/test/groups"
+import { GroupContext } from "@/lib/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
@@ -49,9 +51,11 @@ function setup() {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   client.setQueryData(["ui", "profile-providers"], [])
   render(
-    <QueryClientProvider client={client}>
-      <ConnectionsScreen />
-    </QueryClientProvider>
+    <GroupContext.Provider value={ownerGroups(Object.fromEntries(servers.map(s => [s.id, s.kind])))}>
+      <QueryClientProvider client={client}>
+        <ConnectionsScreen />
+      </QueryClientProvider>
+    </GroupContext.Provider>
   )
   return { state, client }
 }

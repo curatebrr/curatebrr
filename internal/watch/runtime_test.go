@@ -17,6 +17,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/mediasession"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func chooseUses(t *testing.T, db *store.Store, change func(groups.Settings)) {
@@ -71,10 +72,10 @@ func TestObservedLiveOnlyAndResume(t *testing.T) {
 			ctx := t.Context()
 			f, lib, key := newSessionFixture(t, kind)
 			at := time.Now().UTC()
-			db, err := store.Open(ctx, filepath.Join(t.TempDir(), "watch.db"), store.WithClock(func() time.Time { return at }))
+			db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "watch.db"), store.WithClock(func() time.Time { return at }))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			c, err := db.CreateConnection(ctx, store.Connection{Kind: kind, Name: kind, URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, key)
+			c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: kind, URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, key)
 			require.NoError(t, err)
 			svc := New(db, zerolog.Nop(), f)
 			svc.now = func() time.Time { return at }
@@ -102,7 +103,7 @@ func TestSiloOverlapAfterRestart(t *testing.T) {
 	at := time.Date(2026, 12, 5, 12, 2, 0, 0, time.UTC)
 	path := filepath.Join(t.TempDir(), "watch.db")
 	open := func() *store.Store {
-		db, err := store.Open(ctx, path, store.WithClock(func() time.Time { return at }))
+		db, err := storetest.Open(ctx, path, store.WithClock(func() time.Time { return at }))
 		require.NoError(t, err)
 		return db
 	}
@@ -121,7 +122,7 @@ func TestSiloOverlapAfterRestart(t *testing.T) {
 		siloHistory(t, entries...)(w, r)
 	}))
 	defer remote.Close()
-	c, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Silo", URL: remote.URL}, "key")
+	c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: remote.URL}, "key")
 	require.NoError(t, err)
 	poll := func() {
 		t.Helper()
@@ -192,7 +193,7 @@ func TestTautulliPauseInFlightAndResume(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "watch.db")
 	at := time.Unix(1700000200, 0)
-	db, err := store.Open(ctx, path, store.WithClock(func() time.Time { return at }))
+	db, err := storetest.Open(ctx, path, store.WithClock(func() time.Time { return at }))
 	require.NoError(t, err)
 	var pause atomic.Bool
 	var reads atomic.Int32
@@ -236,7 +237,7 @@ func TestTautulliPauseInFlightAndResume(t *testing.T) {
 	}))
 	defer remote.Close()
 	create := func(kind, base string) store.Connection {
-		c, err := db.CreateConnection(ctx, store.Connection{Kind: kind, URL: remote.URL + base}, "key")
+		c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, URL: remote.URL + base}, "key")
 		require.NoError(t, err)
 		return c
 	}
@@ -268,7 +269,7 @@ func TestTautulliPauseInFlightAndResume(t *testing.T) {
 	require.Equal(t, "running", state.Status)
 	require.Zero(t, state.Imported)
 	require.NoError(t, db.Close())
-	db, err = store.Open(ctx, path)
+	db, err = storetest.Open(ctx, path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	create("plex", "/other")
@@ -321,7 +322,7 @@ func TestPlexDuplicateOwnerFollowsPlaybackUses(t *testing.T) {
 	f := newRepairPlex(t)
 	ctx := t.Context()
 	f.at = time.Now().UTC()
-	other, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Also Plex", URL: f.c.URL}, "fake")
+	other, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Also Plex", URL: f.c.URL}, "fake")
 	require.NoError(t, err)
 	first, second := min(f.c.ID, other.ID), max(f.c.ID, other.ID)
 	f.stream(11, "playing")

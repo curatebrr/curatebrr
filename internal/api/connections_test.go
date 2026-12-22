@@ -22,6 +22,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type fakeConnections struct {
@@ -64,7 +65,7 @@ func TestConnectionsAPIAndSecretProof(t *testing.T) {
 	}
 	require.NoError(t, os.MkdirAll(dir, 0o700)) // #nosec G703 -- Test proof directory is explicitly configured by the test operator.
 	name := filepath.Join(dir, "connections.db")
-	db, err := store.Open(t.Context(), name)
+	db, err := storetest.Open(t.Context(), name)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(t.Context(), "owner", "soren", "not-used-by-api-key")

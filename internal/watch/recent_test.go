@@ -18,19 +18,21 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func recentService(t *testing.T, handler http.HandlerFunc, libraryType string) (*Service, string) {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "recent.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "recent.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var plexID string
 	for _, kind := range []string{"plex", "silo"} {
-		c, err := db.CreateConnection(t.Context(), store.Connection{
+		c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true, RecentlyAdded: true},
 			Kind: kind, URL: server.URL, SelectedLibraries: []string{"selected"},
 			Libraries: []store.Library{
 				{ID: "selected", Type: libraryType, Paths: []string{"/media"}},

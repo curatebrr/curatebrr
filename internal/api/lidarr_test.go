@@ -22,6 +22,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestLidarrWebhookPersistsOneFolderIntent(t *testing.T) {
@@ -39,9 +40,10 @@ func TestLidarrWebhookPersistsOneFolderIntent(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 			}))
 			defer remote.Close()
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "lidarr.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "lidarr.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
+			storetest.RefreshTarget(t, db)
 			_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
 			require.NoError(t, err)
 			hash := sha256.Sum256([]byte("integration-key"))
@@ -61,7 +63,7 @@ func TestLidarrWebhookPersistsOneFolderIntent(t *testing.T) {
 				router.ServeHTTP(w, req)
 				return w
 			}
-			body, err := json.Marshal(map[string]string{"kind": "lidarr", "name": "Music", "url": remote.URL, "credential": "lidarr-api",
+			body, err := json.Marshal(map[string]any{"uses": map[string]bool{"refreshes": true}, "kind": "lidarr", "name": "Music", "url": remote.URL, "credential": "lidarr-api",
 				"webhookUsername": "lidarr-user", "webhookPassword": "lidarr-password"})
 			require.NoError(t, err)
 			created := request(http.MethodPost, "/api/connections", body, false)

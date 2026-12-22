@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -114,9 +115,9 @@ func TestRequestTagsNewAdds(t *testing.T) {
 	t.Run("series", func(t *testing.T) {
 		server := newSonarrFixture(t, false, "standard")
 		f := newMovieAPI(t, requestTransport(server.remote))
-		tv, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
+		tv, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
 		require.NoError(t, err)
-		source, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "Other", URL: "http://other.invalid/base"}, "other-secret")
+		source, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "Other", URL: "http://other.invalid/base"}, "other-secret")
 		require.NoError(t, err)
 		catalog := f.serveTags("sonarr.invalid", "/base/api/v3/tag")
 		f.submitTaggedRequest(catalog, store.RequestRule{Kind: "tv", ConnectionID: tv.ID,
@@ -131,7 +132,7 @@ func TestRequestTagsNewAdds(t *testing.T) {
 		t.Run(field, func(t *testing.T) {
 			server := &musicRemote{t: t, releaseType: "Album", albumMissing: true}
 			f, music := newMusicAPI(t, server)
-			source, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Other", URL: "http://other.invalid/base"}, "other-secret")
+			source, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Other", URL: "http://other.invalid/base"}, "other-secret")
 			require.NoError(t, err)
 			catalog := f.serveTags("lidarr.invalid", "/base/api/v1/tag")
 			f.submitTaggedRequest(catalog, store.RequestRule{Kind: "music", ConnectionID: music.ID},

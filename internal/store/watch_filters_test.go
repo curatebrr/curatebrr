@@ -11,6 +11,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 type filterPlay struct {
@@ -24,9 +26,11 @@ type filterPlay struct {
 
 func filterStore(t *testing.T, plays ...filterPlay) *Store {
 	t.Helper()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "plays.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "plays.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	recordServer(t, s, "silo", "silo-1")
+	recordServer(t, s, "plex", "plex-1")
 	_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES
  (1,'silo','silo-1','mara','Mara','2026-12-01','2026-12-05'),(2,'plex','plex-1','soren','Soren','2026-12-01','2026-12-05')`)
 	require.NoError(t, err)
@@ -125,15 +129,16 @@ func TestPlayDaysUseTheViewersZone(t *testing.T) {
 
 func TestPlaySearchFindsPlaysAnOlderBinaryWrote(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollback.db")
-	s, err := Open(t.Context(), path)
+	s, err := openTestStore(t.Context(), path)
 	require.NoError(t, err)
+	recordServer(t, s, "silo", "silo-1")
 	_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES(1,'silo','silo-1','mara','Mara','2026-12-01','2026-12-05')`)
 	require.NoError(t, err)
 	// A binary from before watch_titles writes the play row alone.
 	insertFilterPlay(t, s, filterPlay{"heat", "silo", "movie", 1, 949, nil, "Heat", nil, "2026-12-05T18:41:00.000000000Z", 3700.0})
 	require.NoError(t, s.Close())
 
-	s, err = Open(t.Context(), path)
+	s, err = openTestStore(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	filter := PlayFilter{Search: "hea"}
@@ -144,10 +149,10 @@ func TestPlaySearchFindsPlaysAnOlderBinaryWrote(t *testing.T) {
 }
 
 func TestPlaySearchThroughTitleNamesMatchesTestingEveryPlay(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "search.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "search.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
-	c, err := s.CreateConnection(t.Context(), Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid"}, "key")
+	c, err := s.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid"}, "key")
 	require.NoError(t, err)
 	require.NoError(t, s.BeginWatchSync(t.Context(), c, "silo-1"))
 	titles := []struct{ mediaType, title, series string }{

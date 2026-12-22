@@ -157,7 +157,7 @@ func TestHouseholdJourney(t *testing.T) {
 			duplicate(one, "after", check(one, first, "approved"))
 			require.JSONEq(t, `{"kind":"movie","titleId":42,"title":"Snow"}`, get(one, root+"title?kind=movie&titleId=42"))
 			require.Len(t, writes, 1)
-			plex, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "private-plex", URL: "http://private-plex.invalid", Libraries: []store.Library{{ID: "video", Paths: []string{"/private-media"}}}, SelectedLibraries: []string{"video"}}, "fixture")
+			plex, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "plex", Name: "private-plex", URL: "http://private-plex.invalid", Libraries: []store.Library{{ID: "video", Paths: []string{"/private-media"}}}, SelectedLibraries: []string{"video"}}, "fixture")
 			require.NoError(t, err)
 			title := store.ArrTitle{ID: 51, Key: "/private-media/Snow", Path: "/private-media/Snow", ExternalID: "tmdb:42", Files: []store.ArrFile{{Path: "/private-media/Snow/file.mkv", Size: 42}}}
 			files := []store.LibraryFile{{LibraryID: "video", Path: title.Files[0].Path, Size: 42, Identities: []string{"tmdb:42"}}}
@@ -167,6 +167,7 @@ func TestHouseholdJourney(t *testing.T) {
 			available := check(one, first, "available")
 			declined := check(two, second, "declined")
 			play := store.ViewerPlay{Viewer: store.Viewer{NativeID: "private-person", Name: "private-viewer"}, Play: store.Play{ServerKind: "plex", ServerID: "private-server", Source: "recorder", NativeID: "private-play", TMDBID: new(int64(42)), Completed: new(true), StartedAt: "2026-12-01T12:00:00Z", EndedAt: "2026-12-01T14:00:00Z"}}
+			require.NoError(t, f.db.BeginWatchSync(ctx, plex, "private-server"))
 			require.NoError(t, f.db.SaveWatchPage(ctx, plex, "private-server", []store.ViewerPlay{play}, nil, true))
 			watch, err := f.db.MovieRequestWatch(ctx, 42)
 			require.NoError(t, err)
@@ -191,7 +192,7 @@ func TestHouseholdJourney(t *testing.T) {
 			call(one, "GET", list, "", 401)
 			call("owner", "PUT", "api/auth/requesters/"+id, `{"enabled":true,"movies":true}`, 200)
 			call(one, "GET", list, "", 401)
-			_, err = f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", Name: "Albums", URL: "http://music.invalid"}, "music")
+			_, err = f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Albums", URL: "http://music.invalid"}, "music")
 			require.NoError(t, err)
 			chooseSources(t, f.db, groups.MusicBrainz)
 			rt, err := f.db.Runtime(ctx)

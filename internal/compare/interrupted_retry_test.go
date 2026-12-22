@@ -14,16 +14,19 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestInterruptedCompareFailureRetainsRetryAcrossRestart(t *testing.T) {
 	ctx := t.Context()
 	name := filepath.Join(t.TempDir(), "compare.db")
-	db, err := store.Open(ctx, name)
+	db, err := storetest.Open(ctx, name)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	server, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo",
+	addCompareSource(t, db)
+	server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo",
 		Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 	require.NoError(t, err)
 	schedule, err := ParseSchedule("06:00", "America/New_York")
@@ -49,7 +52,7 @@ func TestInterruptedCompareFailureRetainsRetryAcrossRestart(t *testing.T) {
 	require.Error(t, service.Tick(ctx))
 	require.Equal(t, 1, calls, "the interrupted compare retries promptly")
 	require.NoError(t, db.Close())
-	db, err = store.Open(ctx, name)
+	db, err = storetest.Open(ctx, name)
 	require.NoError(t, err)
 	service = New(db, schedule, zerolog.Nop(), transport)
 	service.now = func() time.Time { return now }

@@ -20,7 +20,9 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestLidarrSourceDerivedFixturesRefreshOnlySelectedPlex(t *testing.T) {
@@ -51,15 +53,15 @@ func TestLidarrSourceDerivedFixturesRefreshOnlySelectedPlex(t *testing.T) {
 				w.WriteHeader(http.StatusInternalServerError)
 			}))
 			defer unselected.Close()
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "lidarr-dispatch.db"), store.WithClock(func() time.Time { return clock }))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "lidarr-dispatch.db"), store.WithClock(func() time.Time { return clock }))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
 			libraries := []store.Library{{ID: "music", Paths: []string{"/Music"}}}
-			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: selected.URL, Libraries: libraries, SelectedLibraries: []string{"music"}}, "selected-plex-token")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: selected.URL, Libraries: libraries, SelectedLibraries: []string{"music"}}, "selected-plex-token")
 			require.NoError(t, err)
-			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: unselected.URL, Libraries: libraries}, "unselected-plex-token")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: unselected.URL, Libraries: libraries}, "unselected-plex-token")
 			require.NoError(t, err)
-			source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid", Webhook: credentials}, "lidarr-token")
+			source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", URL: "http://lidarr.invalid", Webhook: credentials}, "lidarr-token")
 			require.NoError(t, err)
 			arrs := arr.New(db, zerolog.Nop(), nil)
 			router, err := api.NewRouter(auth.New(db, false), nil, api.WithArrWebhooks(http.HandlerFunc(arrs.Webhook)))

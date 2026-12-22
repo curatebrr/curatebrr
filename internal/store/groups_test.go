@@ -83,13 +83,13 @@ func TestGroupInstallOrigin(t *testing.T) {
 func TestGroupSettingsRetainWorkAndFenceChanges(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "groups.db")
-	db, err := Open(ctx, path)
+	db, err := openTestStore(ctx, path)
 	require.NoError(t, err)
-	server, err := db.CreateConnection(ctx, Connection{Kind: "silo", Name: "Silo", URL: "http://silo.test"}, "key")
+	server, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.test", Libraries: []Library{{ID: "films", Paths: []string{"/Films"}}}, SelectedLibraries: []string{"films"}}, "key")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(ctx, server, "s"))
 	require.NoError(t, db.SaveWatchPage(ctx, server, "s", []ViewerPlay{siloViewerPlay("before", 1)}, nil, true))
-	arr, err := db.CreateConnection(ctx, Connection{Kind: "radarr", Name: "Radarr", URL: "http://radarr.test"}, "key")
+	arr, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Radarr", URL: "http://radarr.test"}, "key")
 	require.NoError(t, err)
 	_, err = db.db.ExecContext(ctx, "INSERT INTO settings (key,value) VALUES (?,?)", "requests.radarr."+arr.ID, "saved defaults")
 	require.NoError(t, err)
@@ -112,14 +112,14 @@ func TestGroupSettingsRetainWorkAndFenceChanges(t *testing.T) {
 	require.NoError(t, db.SaveGroupSettings(ctx, first, next))
 	require.ErrorIs(t, db.SaveGroupSettings(ctx, first, first.Settings), ErrGroupsChanged)
 	require.NoError(t, db.Close())
-	db, err = Open(ctx, path)
+	db, err = openTestStore(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	after, err := db.GroupSettings(ctx, groups.Providers{TMDB: true, Fanart: true})
 	require.NoError(t, err)
 	require.True(t, after.Chosen)
 	require.Equal(t, next, after.Settings)
-	require.Equal(t, map[groups.Group]int64{groups.Requests: 2, groups.Playback: 2, groups.Refreshes: 1}, after.Revisions)
+	require.Equal(t, map[groups.Group]int64{groups.Requests: before.Revisions[groups.Requests] + 2, groups.Playback: before.Revisions[groups.Playback] + 1, groups.Refreshes: before.Revisions[groups.Refreshes] + 1}, after.Revisions)
 	require.NoError(t, db.SaveGroupSettings(ctx, after, next))
 	again, err := db.GroupSettings(ctx, groups.Providers{})
 	require.NoError(t, err)
@@ -268,4 +268,54 @@ func TestConnectionUsesAtFirstReadAndAfterRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, now, after.Since(groups.Refreshes, arr.ID))
 	require.True(t, after.Since(groups.Requests, arr.ID).IsZero())
+}
+
+func TestSavedGroupCombinationsOnRestart(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "groups.db")
+	providers := groups.Providers{}
+	open := func() *Store {
+		t.Helper()
+		db, err := Open(ctx, path, WithGroupActivation(providers))
+		require.NoError(t, err)
+		return db
+	}
+	db := open()
+	defer func() { require.NoError(t, db.Close()) }()
+	fresh, err := db.OwnerGroups(ctx)
+	require.NoError(t, err)
+	require.True(t, fresh.SetupPending)
+	require.Equal(t, groups.Defaults(), fresh.Settings)
+	source, err := db.CreateConnection(ctx, Connection{Kind: "radarr", URL: "http://movies.invalid", Uses: &groups.Uses{Requests: true, Refreshes: true}}, "fixture")
+	require.NoError(t, err)
+	server, err := db.CreateConnection(ctx, Connection{Kind: "plex", URL: "http://plex.invalid", Uses: &groups.Uses{Playback: true, Refreshes: true}, Libraries: []Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "fixture")
+	require.NoError(t, err)
+	for _, tc := range []struct{ requests, playback, refreshes bool }{
+		{false, false, false}, {true, false, false}, {false, true, false}, {false, false, true},
+		{true, true, false}, {true, false, true}, {false, true, true}, {true, true, true},
+	} {
+		snap, err := db.GroupSettings(ctx, providers)
+		require.NoError(t, err)
+		next := snap.Settings
+		for g, enabled := range map[groups.Group]bool{groups.Requests: tc.requests, groups.Playback: tc.playback, groups.Refreshes: tc.refreshes} {
+			choice := next.Groups[g]
+			choice.Enabled = enabled
+			next.Groups[g] = choice
+		}
+		require.NoError(t, db.SaveGroupSettings(ctx, snap, next))
+		require.NoError(t, db.Close())
+		db = open()
+		view, err := db.OwnerGroups(ctx)
+		require.NoError(t, err)
+		require.False(t, view.SetupPending)
+		require.Equal(t, next, view.Settings)
+		rt, err := db.Runtime(ctx)
+		require.NoError(t, err)
+		require.Equal(t, view.Resolved, rt.Resolution)
+		require.Equal(t, tc.requests, rt.Allows(groups.Requests, source.ID))
+		require.False(t, rt.Allows(groups.Requests, server.ID))
+		require.Equal(t, tc.playback, rt.Allows(groups.Playback, server.ID))
+		require.Equal(t, tc.refreshes, rt.Allows(groups.Refreshes, source.ID))
+		require.Equal(t, tc.refreshes, rt.Allows(groups.Refreshes, server.ID))
+	}
 }

@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSeasonPackRefreshesOnceAfterTrailingQuietPeriod(t *testing.T) {
@@ -38,16 +40,16 @@ func TestSeasonPackRefreshesOnceAfterTrailingQuietPeriod(t *testing.T) {
 		w.WriteHeader(http.StatusAccepted)
 	}))
 	defer remote.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "dispatch.db"), store.WithClock(func() time.Time { return clock }))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "dispatch.db"), store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	_, err = db.CreateConnection(t.Context(), store.Connection{
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true},
 		Kind: "silo", URL: remote.URL, ProfileID: "admin",
 		Mapping:   store.PathMapping{From: "/arr/library", To: "/server/library"},
 		Libraries: []store.Library{{ID: "tv", Paths: []string{"/server/library/TV"}}}, SelectedLibraries: []string{"tv"},
 	}, "silo-token")
 	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "arr-token")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "arr-token")
 	require.NoError(t, err)
 	service := newDispatcher(t, db, 2*time.Minute, zerolog.Nop(), nil)
 	start := clock

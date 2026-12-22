@@ -10,17 +10,21 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestDeletingMediaServerDropsOwnedLibrariesAndPreservesOtherServer(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	at := time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC)
 	files := []LibraryFile{{LibraryID: "shared-id", Path: "/media/movies/One/one.mkv", Size: 1}}
+	_, err = db.CreateConnection(t.Context(), Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
+	require.NoError(t, err)
 	servers := make([]Connection, 0, 2)
 	for _, kind := range []string{"silo", "plex"} {
-		c, err := db.CreateConnection(t.Context(), Connection{Kind: kind,
+		c, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind,
 			Libraries: []Library{{ID: "shared-id", Name: "Movies", Paths: []string{"/media/movies"}}}, SelectedLibraries: []string{"shared-id"}}, "token")
 		require.NoError(t, err)
 		require.NoError(t, db.SaveLibraryCompare(t.Context(), c, nil, files, nil, true, at, at.Format(time.DateOnly), nil, ""))
@@ -42,10 +46,10 @@ func TestDeletingMediaServerDropsOwnedLibrariesAndPreservesOtherServer(t *testin
 }
 
 func TestConnectionWithCredentialReadsOneCommittedVersion(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), Connection{Kind: "radarr", URL: "http://old.invalid"}, "old-token")
+	c, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://old.invalid"}, "old-token")
 	require.NoError(t, err)
 	results := make(chan error, 2)
 	start := make(chan struct{})
@@ -87,21 +91,21 @@ func TestConnectionWithCredentialReadsOneCommittedVersion(t *testing.T) {
 
 func TestMissingKeyDoesNotReplaceSavedConnectionCredentials(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "connections.db")
-	db, err := Open(t.Context(), path)
+	db, err := openTestStore(t.Context(), path)
 	require.NoError(t, err)
-	saved, err := db.CreateConnection(t.Context(), Connection{Kind: "plex"}, "saved-token")
+	saved, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "plex"}, "saved-token")
 	require.NoError(t, err)
 	require.NoError(t, db.Close())
 	info, err := os.Stat(path + ".key")
 	require.NoError(t, err)
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm())
 	require.NoError(t, os.Rename(path+".key", path+".original-key"))
-	_, err = Open(t.Context(), path)
+	_, err = openTestStore(t.Context(), path)
 	require.Error(t, err)
 	_, err = os.Stat(path + ".key")
 	require.ErrorIs(t, err, os.ErrNotExist)
 	require.NoError(t, os.Rename(path+".original-key", path+".key"))
-	db, err = Open(t.Context(), path)
+	db, err = openTestStore(t.Context(), path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, credential, err := db.ConnectionWithCredential(t.Context(), saved.ID)
@@ -110,10 +114,10 @@ func TestMissingKeyDoesNotReplaceSavedConnectionCredentials(t *testing.T) {
 }
 
 func TestReplacingArrClearsSavedRequestDefaults(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), Connection{Kind: "sonarr", Name: "Sonarr", URL: "http://old.invalid"}, "token")
+	c, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "Sonarr", URL: "http://old.invalid"}, "token")
 	require.NoError(t, err)
 	saved := RequestDefaults{RequestTarget: RequestTarget{QualityProfileID: 4, RootFolderPath: "/tv"}, Anime: &RequestTarget{QualityProfileID: 7}}
 	require.NoError(t, db.SaveSeriesDefaults(t.Context(), c.ID, saved))

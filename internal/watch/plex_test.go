@@ -19,8 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestPlexAccounting(t *testing.T) {
@@ -440,10 +442,10 @@ func TestPlexPollOutageRestartAndFence(t *testing.T) {
 			}))
 			defer remote.Close()
 			file := filepath.Join(t.TempDir(), "watch.db")
-			db, err := store.Open(t.Context(), file)
+			db, err := storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: remote.URL}, "fake")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: remote.URL}, "fake")
 			require.NoError(t, err)
 			svc := New(db, zerolog.Nop(), nil)
 			at := time.Now().UTC()
@@ -461,7 +463,7 @@ func TestPlexPollOutageRestartAndFence(t *testing.T) {
 			require.Equal(t, initial, unchanged)
 			if restart {
 				require.NoError(t, db.Close())
-				db, err = store.Open(t.Context(), file)
+				db, err = storetest.Open(t.Context(), file)
 				require.NoError(t, err)
 				svc = New(db, zerolog.Nop(), nil)
 				svc.now = func() time.Time { return at }

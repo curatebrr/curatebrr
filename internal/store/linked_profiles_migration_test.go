@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestLinkedProfileMigration(t *testing.T) {
@@ -67,7 +69,7 @@ func TestLinkedProfileMigration(t *testing.T) {
 	require.Equal(t, before, snapshot(s))
 	require.NoError(t, s.Close())
 
-	current, err := Open(ctx, path)
+	current, err := openTestStore(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, current.Close()) })
 	require.Equal(t, before, snapshot(current))
@@ -129,7 +131,7 @@ func TestLinkedProfileMigration(t *testing.T) {
 
 func TestProfileProviderFollowsItsConnection(t *testing.T) {
 	ctx := t.Context()
-	s, err := Open(ctx, filepath.Join(t.TempDir(), "providers.db"))
+	s, err := openTestStore(ctx, filepath.Join(t.TempDir(), "providers.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	const insert = `INSERT INTO profile_providers(connection_id, revision, server_id, label, public_id, allow_http, label_key)
@@ -138,7 +140,7 @@ func TestProfileProviderFollowsItsConnection(t *testing.T) {
 	require.ErrorContains(t, err, "FOREIGN KEY")
 	var first string
 	for _, name := range []string{"Home", "Cabin"} {
-		c, err := s.CreateConnection(ctx, Connection{Kind: "jellyfin", Name: name, URL: "https://" + name + ".test"}, "token")
+		c, err := s.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "jellyfin", Name: name, URL: "https://" + name + ".test"}, "token")
 		require.NoError(t, err)
 		if first == "" {
 			first = c.ID

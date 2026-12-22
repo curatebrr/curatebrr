@@ -1,3 +1,4 @@
+import { ownerGroups } from "@/test/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -52,7 +53,8 @@ function serveAuth({
         headers: { "Content-Type": "application/json" },
       })
     if (path === "/auth/profile-providers" || path === "/auth/profiles") return json({ items: [] })
-    if (path === "/auth/status") return json({ setupRequired: !hasOwner, authenticated })
+    if (path === "/auth/status")
+      return json({ setupRequired: !hasOwner, authenticated, groups: authenticated ? ownerGroups() : undefined })
     if (path === "/auth/setup") {
       if (hasOwner) return json({ error: "Owner already exists" }, 409)
       hasOwner = true

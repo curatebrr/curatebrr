@@ -15,8 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestRenamesAndRemovalsUseTheSameQuietPeriod(t *testing.T) {
@@ -82,7 +84,7 @@ func TestPendingFolderSurvivesRestartAndFiresOnce(t *testing.T) {
 	fixture.importEpisode(t, 1, "/arr/library/TV/Show/Season 01/episode.mkv")
 	require.NoError(t, fixture.db.Close())
 	var err error
-	fixture.db, err = store.Open(t.Context(), fixture.database, store.WithClock(func() time.Time { return fixture.now }))
+	fixture.db, err = storetest.Open(t.Context(), fixture.database, store.WithClock(func() time.Time { return fixture.now }))
 	require.NoError(t, err)
 	service := newDispatcher(t, fixture.db, 2*time.Minute, zerolog.Nop(), nil)
 	require.NoError(t, service.Dispatch(t.Context(), fixture.now.Add(time.Minute)))
@@ -158,15 +160,15 @@ func newDispatchFixture(t *testing.T, missing []string) *dispatchFixture {
 	}))
 	t.Cleanup(remote.Close)
 	var err error
-	f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.db.Close()) })
-	_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: remote.URL, ProfileID: "admin",
+	_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: remote.URL, ProfileID: "admin",
 		Mapping:   store.PathMapping{From: "/arr/library", To: "/server/library"},
 		Libraries: []store.Library{{ID: "tv", Paths: []string{"/server/library/TV"}}, {ID: "nested", Paths: []string{"/server/library/TV/Nested"}}}, SelectedLibraries: []string{"tv"},
 	}, "silo-token")
 	require.NoError(t, err)
-	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "arr-token")
+	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "arr-token")
 	require.NoError(t, err)
 	return f
 }

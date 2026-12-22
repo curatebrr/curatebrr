@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -24,7 +25,7 @@ func confirmationAPI(t *testing.T) *movieAPI {
 
 func addVideoServer(t *testing.T, f *movieAPI, kind, name, root string) store.Connection {
 	t.Helper()
-	server, err := f.db.CreateConnection(t.Context(), store.Connection{
+	server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true, Playback: true},
 		Name: name, Kind: kind, URL: "http://" + strings.ToLower(name) + ".invalid",
 		Mapping:   store.PathMapping{From: "/arr", To: "/mounted"},
 		Libraries: []store.Library{{ID: "video", Paths: []string{root}}}, SelectedLibraries: []string{"video"},
@@ -252,6 +253,7 @@ func TestMovieRequestRefreshConfirmation(t *testing.T) {
 				require.NoError(t, err)
 			case "watched":
 				play := store.Play{NativeID: "movie", ServerKind: "plex", ServerID: "installation", Source: "recorder", StartedAt: "2026-12-01T12:00:00.000000000Z", EndedAt: "2026-12-01T13:00:00.000000000Z", Completed: new(true), TMDBID: new(int64(329865))}
+				require.NoError(t, f.db.BeginWatchSync(t.Context(), server, "installation"))
 				require.NoError(t, f.db.SaveWatchPage(t.Context(), server, "installation", []store.ViewerPlay{{Viewer: store.Viewer{NativeID: "soren", Name: "Soren"}, Play: play}}, nil, true))
 			}
 			if tc.by != "" {
@@ -287,7 +289,7 @@ func TestSeriesRequestServerCoverage(t *testing.T) {
 			f := confirmationAPI(t)
 			owner, err := f.db.OwnerID(t.Context())
 			require.NoError(t, err)
-			f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "Series", URL: "http://sonarr.invalid"}, "secret")
+			f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "Series", URL: "http://sonarr.invalid"}, "secret")
 			require.NoError(t, err)
 			record, err := f.db.BeginSeriesRequest(t.Context(), store.SeriesRequest{OwnerID: owner, ConnectionID: f.connection.ID, ArrGeneration: f.connection.ArrGeneration, TVDBID: 1234})
 			require.NoError(t, err)

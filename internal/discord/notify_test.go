@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type endpoint struct {
@@ -61,7 +63,7 @@ func (e *endpoint) messages() []string {
 
 func openStore(t *testing.T, path string) *store.Store {
 	t.Helper()
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return db
@@ -69,7 +71,7 @@ func openStore(t *testing.T, path string) *store.Store {
 
 func saveDiscord(t *testing.T, db *store.Store, address, credential string) store.Connection {
 	t.Helper()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "discord", Name: "#curatebrr", URL: address}, credential)
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", Name: "#curatebrr", URL: address}, credential)
 	require.NoError(t, err)
 	return c
 }

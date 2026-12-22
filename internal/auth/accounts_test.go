@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
@@ -189,7 +190,7 @@ func accountsWithDB(tt *testing.T, db *store.Store) *accountsHarness {
 		r.Use(a.RequireOwner)
 		r.Mount("/auth", a.ProtectedRoutes())
 	})
-	_, err := db.CreateConnection(tt.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.test"}, "owner-key")
+	_, err := db.CreateConnection(tt.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://silo.test"}, "owner-key")
 	require.NoError(tt, err)
 	return &accountsHarness{db: db, router: r, upstream: fake, clock: now, owner: setup(tt, r), log: log}
 }
@@ -485,7 +486,7 @@ func (h *accountsHarness) apiKey(tt *testing.T) string {
 
 func TestLosingOwnerRoleBlocksSignInAndOriginBypass(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	h := accountsWithDB(t, db)

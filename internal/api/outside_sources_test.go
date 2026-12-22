@@ -58,7 +58,7 @@ func TestIndependentDiscoverySources(t *testing.T) {
 	}))
 	ctx := t.Context()
 	require.NoError(t, f.db.SaveTMDBKey(ctx, "configured"))
-	music, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid"}, "music")
+	music, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid"}, "music")
 	require.NoError(t, err)
 	f.router, err = api.NewRouter(auth.New(f.db, false), nil, api.WithRequests(f.requests.Routes()), api.WithDiscover(f.requests.Discovery()))
 	require.NoError(t, err)
@@ -119,9 +119,9 @@ func TestLookupAndSavedPostersFollowCurrentSources(t *testing.T) {
 			return radarrResponse(500, "{}"), nil
 		}
 	}))
-	tv, err := f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "tv")
+	tv, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "tv")
 	require.NoError(t, err)
-	music, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid"}, "music")
+	music, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid"}, "music")
 	require.NoError(t, err)
 	m, _, err := f.db.BeginMovieRequest(ctx, store.MovieRequest{OwnerID: "owner", ConnectionID: f.connection.ID, ArrGeneration: f.connection.ArrGeneration, TMDBID: 42})
 	require.NoError(t, err)
@@ -174,7 +174,7 @@ func TestMusicBrainzOptOut(t *testing.T) {
 		}
 		return radarrResponse(200, "[]"), nil
 	}))
-	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid"}, "music")
+	c, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid"}, "music")
 	require.NoError(t, err)
 	search := "/api/requests/search?connectionId=" + c.ID + "&term="
 	chooseSources(t, f.db)

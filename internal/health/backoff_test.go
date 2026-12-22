@@ -15,20 +15,24 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSQLiteRecoveredRetriesBackOffAcrossRestart(t *testing.T) {
 	for _, failure := range []string{"503", "transport", "429-seconds", "429-date", "429-long"} {
 		t.Run(failure, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "health.db")
-			db, err := store.Open(t.Context(), file)
+			db, err := storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://media.invalid"}, "")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 			require.NoError(t, err)
-			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
+			require.NoError(t, err)
+			_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 			require.NoError(t, err)
 			clock := newClock()
 			start := clock.Now().Add(2 * time.Minute)
@@ -80,7 +84,7 @@ func TestSQLiteRecoveredRetriesBackOffAcrossRestart(t *testing.T) {
 			}
 			reopen := func() {
 				require.NoError(t, db.Close())
-				db, err = store.Open(t.Context(), file)
+				db, err = storetest.Open(t.Context(), file)
 				require.NoError(t, err)
 				s = makeService()
 			}
@@ -134,12 +138,14 @@ func TestSQLiteDownRetriesBackOffAcrossRestart(t *testing.T) {
 	for _, failure := range []string{"503", "transport", "429-seconds", "429-date"} {
 		t.Run(failure, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "health.db")
-			db, err := store.Open(t.Context(), file)
+			db, err := storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://media.invalid"}, "")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 			require.NoError(t, err)
-			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
+			require.NoError(t, err)
+			_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 			require.NoError(t, err)
 			clock := newClock()
 			start := clock.Now()
@@ -172,7 +178,7 @@ func TestSQLiteDownRetriesBackOffAcrossRestart(t *testing.T) {
 				}
 				if tick == 2 {
 					require.NoError(t, db.Close())
-					db, err = store.Open(t.Context(), file)
+					db, err = storetest.Open(t.Context(), file)
 					require.NoError(t, err)
 					s = makeService()
 				}
@@ -235,12 +241,14 @@ func TestDownRetryDelayCapsAtFifteenMinutes(t *testing.T) {
 }
 
 func TestSQLiteRetryDelayResetsBetweenOutageEvents(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://media.invalid"}, "")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 	require.NoError(t, err)
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
+	require.NoError(t, err)
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 	require.NoError(t, err)
 	clock := newClock()
 	start := clock.Now()
@@ -299,12 +307,14 @@ func TestSQLiteRetryDelayResetsBetweenOutageEvents(t *testing.T) {
 }
 
 func TestSQLiteRecoveredBackoffPreservesOldestFirst(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://media.invalid"}, "")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 	require.NoError(t, err)
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
+	require.NoError(t, err)
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 	require.NoError(t, err)
 	clock := newClock()
 	missing := true

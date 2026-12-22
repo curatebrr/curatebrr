@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // The album reads must cost what the owed work costs, not what the retained
@@ -25,7 +27,7 @@ type albumBench struct {
 func newAlbumBench(b *testing.B) albumBench {
 	b.Helper()
 	ctx := context.Background()
-	db, err := Open(ctx, filepath.Join(b.TempDir(), "albums.db"))
+	db, err := openTestStore(ctx, filepath.Join(b.TempDir(), "albums.db"))
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -34,11 +36,11 @@ func newAlbumBench(b *testing.B) albumBench {
 			b.Errorf("close benchmark database: %v", err)
 		}
 	})
-	lidarr, err := db.CreateConnection(ctx, Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "key")
+	lidarr, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", Webhook: &WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "key")
 	if err != nil {
 		b.Fatal(err)
 	}
-	plex, err := db.CreateConnection(ctx, Connection{Kind: "plex", URL: "http://plex.invalid",
+	plex, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: "http://plex.invalid",
 		Libraries: []Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
 	if err != nil {
 		b.Fatal(err)

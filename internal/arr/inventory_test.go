@@ -14,12 +14,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
 func TestCurrentTitlesRejectsStaleSourceBeforeHTTP(t *testing.T) {
 	db := reviewStore(t)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://127.0.0.1:1"}, "old-key")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://127.0.0.1:1"}, "old-key")
 	require.NoError(t, err)
 	replacement := "new-key"
 	_, err = db.UpdateConnection(t.Context(), c, &replacement)
@@ -39,7 +40,7 @@ func TestCurrentTitlesRejectsSourceEditedDuringHTTP(t *testing.T) {
 	}))
 	defer remote.Close()
 	var err error
-	source, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: remote.URL}, "old-key")
+	source, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: remote.URL}, "old-key")
 	require.NoError(t, err)
 	_, err = arr.New(db, zerolog.Nop(), nil).CurrentTitles(t.Context(), source)
 	require.ErrorIs(t, err, store.ErrArrPollStale)
@@ -57,7 +58,7 @@ func TestCurrentTitlesRejectsUnreadableFileMetadata(t *testing.T) {
 			}))
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: remote.URL}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: remote.URL}, "key")
 			require.NoError(t, err)
 			_, err = arr.New(db, zerolog.Nop(), nil).CurrentTitles(t.Context(), c)
 			require.ErrorIs(t, err, arr.ErrResponse)
@@ -71,7 +72,7 @@ func TestCurrentTitlesSkipsInvalidArrFiles(t *testing.T) {
 	}))
 	defer remote.Close()
 	db := reviewStore(t)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: remote.URL}, "key")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: remote.URL}, "key")
 	require.NoError(t, err)
 	service := arr.New(db, zerolog.Nop(), nil)
 
@@ -98,7 +99,7 @@ func TestCurrentTitlesSkipsInvalidSonarrFiles(t *testing.T) {
 	}))
 	defer remote.Close()
 	db := reviewStore(t)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: remote.URL}, "key")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", URL: remote.URL}, "key")
 	require.NoError(t, err)
 	service := arr.New(db, zerolog.Nop(), nil)
 
@@ -121,7 +122,7 @@ func TestBackfillSkipsInvalidArrFiles(t *testing.T) {
 	}))
 	defer remote.Close()
 	db := reviewStore(t)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: remote.URL}, "key")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: remote.URL}, "key")
 	require.NoError(t, err)
 	service := arr.New(db, zerolog.Nop(), nil)
 
@@ -155,7 +156,7 @@ func TestCurrentTitlesReadsLiveFilesWithoutHistoryOrWrites(t *testing.T) {
 			}))
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "inventory-key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "inventory-key")
 			require.NoError(t, err)
 			titles, err := arr.New(db, zerolog.Nop(), nil).CurrentTitles(t.Context(), c)
 			require.NoError(t, err)
@@ -196,7 +197,7 @@ func TestInvalidFilePollKeepsInventoryWithoutRemovalRefresh(t *testing.T) {
 			}))
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "key")
 			require.NoError(t, err)
 			title := store.ArrTitle{ID: 7, Path: "/Movies/Movie", Files: []store.ArrFile{{Path: "/Movies/Movie/current.mkv", Size: 123}}}
 			if kind == "sonarr" {
@@ -225,7 +226,7 @@ func TestInvalidFileBackfillPreservesPreviousTitle(t *testing.T) {
 	}))
 	defer remote.Close()
 	db := reviewStore(t)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: remote.URL}, "key")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: remote.URL}, "key")
 	require.NoError(t, err)
 	previous := store.ArrTitle{ID: 7, Path: "/Movies/Movie", Files: []store.ArrFile{{Path: "/Movies/Movie/current.mkv", Size: 123}}}
 	require.NoError(t, db.SaveArrPoll(t.Context(), c, time.Time{}, nil, []store.ArrTitle{previous}, false))

@@ -17,13 +17,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
-	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSiloLibraryProblemReachesConnectionResponseAndActivity(t *testing.T) {
 	for _, target := range []string{"/libraries", "/"} {
 		t.Run(target, func(t *testing.T) {
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
 			var logs bytes.Buffer

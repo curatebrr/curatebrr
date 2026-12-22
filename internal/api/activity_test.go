@@ -18,6 +18,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -100,6 +101,7 @@ func TestReadConfirmedActivity(t *testing.T) {
 				f := newMovieAPI(t, remote, "http://sonarr.invalid/base")
 				c := f.connection
 				c.Kind = "sonarr"
+				c.Uses = &groups.Uses{Requests: true, Refreshes: true}
 				var err error
 				f.connection, err = f.db.UpdateConnection(t.Context(), c, nil)
 				require.NoError(t, err)
@@ -109,7 +111,7 @@ func TestReadConfirmedActivity(t *testing.T) {
 				}
 				poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
 				require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
-				_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/tv"}}}, SelectedLibraries: []string{"tv"}}, "secret")
+				_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/tv"}}}, SelectedLibraries: []string{"tv"}}, "secret")
 				require.NoError(t, err)
 				anchor := filepath.Join(t.TempDir(), "anchor")
 				require.NoError(t, os.WriteFile(anchor, nil, 0600))
@@ -226,11 +228,11 @@ func TestReadConfirmedActivity(t *testing.T) {
 				f.connection, err = f.db.UpdateConnection(t.Context(), c, nil)
 				require.NoError(t, err)
 			}
-			server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+			server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
 			var corruptServer string
 			if row.phase == "unreadable-confirmation" {
-				other, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Unreadable", URL: "http://silo.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "secret")
+				other, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Unreadable", URL: "http://silo.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "secret")
 				require.NoError(t, err)
 				corruptServer = other.ID
 			}
@@ -283,7 +285,7 @@ func TestReadConfirmedActivity(t *testing.T) {
 				require.NoError(t, err)
 			}
 			if strings.HasPrefix(row.phase, "plex-") {
-				plex, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+				plex, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Plex", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 				require.NoError(t, err)
 				if row.phase == "plex-present" {
 					titles, err := f.db.ArrTitles(t.Context(), f.connection.ID)

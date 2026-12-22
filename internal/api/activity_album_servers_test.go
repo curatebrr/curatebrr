@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // confirmAlbums runs the dispatch album pass at now, which reads each due
@@ -53,20 +55,24 @@ func TestActivityAlbumCachedScopeLinksBothServers(t *testing.T) {
 			return nil, nil
 		}
 	}))
+	f.restart(storetest.BeforeHistory())
 	ctx := t.Context()
-	lidarr, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "key")
+	lidarr, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "key")
 	require.NoError(t, err)
 	at := time.Now().UTC()
 	folder := "/Music/Artist/Album"
 	payload := []byte(`{"album":{"mbId":"` + group + `","title":"Album"},"artist":{"name":"Artist"}}`)
-	require.NoError(t, f.db.SaveLidarrWebhook(ctx, lidarr, store.ArrEvent{Type: "Download", Date: at, Payload: payload}, []string{folder}))
 	servers := make([]store.Connection, 0, 2)
 	for _, host := range []string{"first.invalid", "second.invalid"} {
-		server, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", URL: "http://" + host,
+		server, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: "http://" + host,
 			Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
 		require.NoError(t, err)
-		require.NoError(t, f.db.RecordAlbumRefreshSent(ctx, server, folder, at, at))
+
 		servers = append(servers, server)
+	}
+	require.NoError(t, f.db.SaveLidarrWebhook(ctx, lidarr, store.ArrEvent{Type: "Download", Date: at, Payload: payload}, []string{folder}))
+	for _, server := range servers {
+		require.NoError(t, f.db.RecordAlbumRefreshSent(ctx, server, folder, at, at))
 	}
 	confirmAlbums(t, f, at)
 	require.Equal(t, 1, scopeReads, "the second server uses the cached Lidarr scope")

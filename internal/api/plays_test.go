@@ -21,19 +21,21 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
 
 func TestPlaysAuthenticatedStablePagingAndNulls(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "plays.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "plays.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
 	require.NoError(t, err)
 	hash := sha256.Sum256([]byte("plays-test-key"))
 	require.NoError(t, db.RotateAPIKey(t.Context(), "owner", hex.EncodeToString(hash[:])))
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://example.test"}, "fake")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://example.test"}, "fake")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(t.Context(), c, "server"))
 	plays := make([]store.ViewerPlay, 503)

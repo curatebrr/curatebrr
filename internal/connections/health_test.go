@@ -17,12 +17,14 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestConnectTestAndStartupPersistReadOnlySiloProbes(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	build := "at-connect"
@@ -42,7 +44,7 @@ func TestConnectTestAndStartupPersistReadOnlySiloProbes(t *testing.T) {
 	gate := health.New(db, "/anchor", zerolog.Nop(), transport, health.WithStat(func(string) (os.FileInfo, error) { return nil, nil }))
 	remote := connections.HTTPRemote{Transport: transport, SiloTimeout: time.Second, Log: zerolog.Nop()}
 	router := connections.New(db, remote, zerolog.Nop(), connections.WithHealth(gate)).Routes()
-	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"kind":"silo","name":"Silo","url":"http://silo.invalid","credential":"token","pathMapping":{},"selectedLibraries":["tv"]}`))
+	request := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/", strings.NewReader(`{"uses":{"playback":true},"kind":"silo","name":"Silo","url":"http://silo.invalid","credential":"token","pathMapping":{},"selectedLibraries":["tv"]}`))
 	request.Header.Set("Content-Type", "application/json")
 	response := httptest.NewRecorder()
 	router.ServeHTTP(response, request)
@@ -75,10 +77,10 @@ func TestConnectTestAndStartupPersistReadOnlySiloProbes(t *testing.T) {
 }
 
 func TestSavedSiloTestClearsVanishedProbeSampleAndSucceeds(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo.invalid", ProfileID: "p-owner"}, "token")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", URL: "http://silo.invalid", ProfileID: "p-owner"}, "token")
 	require.NoError(t, err)
 	require.NoError(t, db.SaveServerHealth(t.Context(), c, store.ServerHealth{
 		ConnectionID: c.ID, Revision: c.Revision, ProbeTitleID: "movie-tmdb-530915", ItemFiles: true, ItemFilesStatus: "proven",
@@ -119,10 +121,10 @@ func TestSavedSiloTestClearsVanishedProbeSampleAndSucceeds(t *testing.T) {
 }
 
 func TestSavedPlexTestUsesOneLibraryReadAndOneHealthObservation(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://plex.invalid"}, "token")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: "http://plex.invalid"}, "token")
 	require.NoError(t, err)
 	require.NoError(t, db.SaveServerHealth(t.Context(), c, store.ServerHealth{ConnectionID: c.ID, Revision: c.Revision, Failures: 2}))
 	var requests []string

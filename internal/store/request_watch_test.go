@@ -10,9 +10,10 @@ import (
 )
 
 func TestSeriesRequestWatchKnownAndUnknownTotals(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, s.Close()) }()
+	recordServer(t, s, "silo", "installation")
 	_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES(1,'silo','installation','viewer','Alex','2026-12-01','2026-12-05')`)
 	require.NoError(t, err)
 	for _, row := range []struct {
@@ -21,6 +22,7 @@ func TestSeriesRequestWatchKnownAndUnknownTotals(t *testing.T) {
 	}{
 		{"episode-zero", 0, 0}, {"episode-one", 1, 1}, {"episode-two", 1, 2}, {"episode-three", 1, 3}, {"repeat", 1, 1}, {"outside", 2, 1}, {"unknown-season", nil, 4}, {"unknown-episode", 1, nil},
 	} {
+		recordServer(t, s, "silo", "installation")
 		_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_plays(server_kind,server_id,native_id,source,viewer_id,tvdb_id,season_number,episode_number,started_at,ended_at,completed) VALUES('silo','installation',?,'silo',1,1234,?,?,'2026-12-01','2026-12-05',TRUE)`, row.id, row.season, row.episode)
 		require.NoError(t, err)
 	}

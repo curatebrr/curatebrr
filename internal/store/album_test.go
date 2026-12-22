@@ -10,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const albumGroup = "22222222-2222-2222-2222-222222222222"
@@ -24,12 +26,12 @@ type albumFixture struct {
 
 func newAlbumFixture(t *testing.T) albumFixture {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "albums.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "albums.db"), storetest.BeforeHistory())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	lidarr, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "key")
+	lidarr, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "key")
 	require.NoError(t, err)
-	plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://plex.invalid",
+	plex, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: "http://plex.invalid",
 		Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
 	require.NoError(t, err)
 	return albumFixture{db: db, lidarr: lidarr, plex: plex, at: time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)}

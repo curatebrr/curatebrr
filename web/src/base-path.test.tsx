@@ -1,3 +1,4 @@
+import { ownerGroups } from "@/test/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -20,7 +21,11 @@ function openApp(path: string, authenticated: boolean) {
     requests.push(url)
     switch (url) {
       case "/media/apps/curate/auth/status":
-        return Response.json({ setupRequired: false, authenticated })
+        return Response.json({
+          setupRequired: false,
+          authenticated,
+          groups: authenticated ? ownerGroups({ "radarr/one": "radarr" }) : undefined,
+        })
       case "/media/apps/curate/auth/sign-in":
         authenticated = true
         return Response.json({ username: "owner" })

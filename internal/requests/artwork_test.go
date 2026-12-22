@@ -14,8 +14,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestPlayingAlbumArtwork(t *testing.T) {
@@ -139,12 +141,12 @@ func TestMusicArtworkSources(t *testing.T) {
 
 func musicArtworkService(t *testing.T, base string) (*requests.Service, []store.Connection) {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "artwork.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "artwork.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Music", URL: base + "/plex", Libraries: []store.Library{{ID: "2", Type: "artist"}, {ID: "3", Type: "artist"}, {ID: "4", Type: "movie"}}, SelectedLibraries: []string{"2", "4"}}, "plex-key")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true, Playback: true}, Kind: "plex", Name: "Music", URL: base + "/plex", Libraries: []store.Library{{ID: "2", Type: "artist"}, {ID: "3", Type: "artist"}, {ID: "4", Type: "movie"}}, SelectedLibraries: []string{"2", "4"}}, "plex-key")
 	require.NoError(t, err)
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Lidarr", URL: base + "/lidarr"}, "lidarr-key")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Name: "Lidarr", URL: base + "/lidarr"}, "lidarr-key")
 	require.NoError(t, err)
 	connections, err := db.Connections(t.Context())
 	require.NoError(t, err)

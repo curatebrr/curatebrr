@@ -19,18 +19,20 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestWatchStatsAuthValidationAndNulls(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "stats.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "stats.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
 	require.NoError(t, err)
 	hash := sha256.Sum256([]byte("stats-test-key"))
 	require.NoError(t, db.RotateAPIKey(t.Context(), "owner", hex.EncodeToString(hash[:])))
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://example.test"}, "fake")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://example.test"}, "fake")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(t.Context(), c, "server"))
 	require.NoError(t, db.SaveWatchPage(t.Context(), c, "server", []store.ViewerPlay{{

@@ -11,13 +11,14 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/webui"
 )
 
 func fileServer(t *testing.T, f *movieAPI, kind, library string) store.Connection {
 	t.Helper()
-	server, err := f.db.CreateConnection(t.Context(), store.Connection{
+	server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true},
 		Name: "private-" + kind, Kind: kind, URL: "http://" + kind + ".invalid",
 		Mapping:   store.PathMapping{From: "/arr", To: "/mounted"},
 		Libraries: []store.Library{{ID: library, Type: "mixed"}}, SelectedLibraries: []string{library},
@@ -185,7 +186,7 @@ func TestSeriesFileConfirmationNeedsOneCompleteServer(t *testing.T) {
 	f := confirmationAPI(t)
 	ctx := t.Context()
 	var err error
-	f.connection, err = f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", Name: "Series", URL: "http://sonarr.invalid"}, "secret")
+	f.connection, err = f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "Series", URL: "http://sonarr.invalid"}, "secret")
 	require.NoError(t, err)
 	record, err := f.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: "owner", ConnectionID: f.connection.ID, ArrGeneration: f.connection.ArrGeneration, TVDBID: 1234})
 	require.NoError(t, err)

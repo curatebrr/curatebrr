@@ -11,7 +11,7 @@ import (
 )
 
 func TestCreateOwnerAllowsOneOwner(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "users.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "users.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.CreateOwner(t.Context(), "first", "owner", "encoded hash")
@@ -31,7 +31,7 @@ func TestCreateOwnerAllowsOneOwner(t *testing.T) {
 }
 
 func TestSessionStoreOverwritesExpiresAndDeletes(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "sessions.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "sessions.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	require.NoError(t, s.CommitCtx(t.Context(), "token", []byte("first"), time.Now().Add(time.Hour)))

@@ -23,7 +23,9 @@ import (
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestArrAddImportsCurrentStateAndBasicAuthWebhookOnlyNudgesHistory(t *testing.T) {
@@ -50,7 +52,7 @@ func TestArrAddImportsCurrentStateAndBasicAuthWebhookOnlyNudgesHistory(t *testin
 				assert.NoError(t, json.NewEncoder(w).Encode(value))
 			}))
 			defer remote.Close()
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
 			_, err = db.CreateOwner(t.Context(), "owner", "local-owner", "unused")
@@ -76,7 +78,7 @@ func TestArrAddImportsCurrentStateAndBasicAuthWebhookOnlyNudgesHistory(t *testin
 				return response
 			}
 			// #nosec G101 -- Deliberately fake credentials.
-			input := map[string]any{"kind": kind, "name": kind, "url": remote.URL, "credential": "arr-api-private-key",
+			input := map[string]any{"uses": groups.Uses{Requests: true, Refreshes: true}, "kind": kind, "name": kind, "url": remote.URL, "credential": "arr-api-private-key",
 				"webhookUsername": "webhook-private-user", "webhookPassword": "webhook-private-password"}
 			created := request(http.MethodPost, "/api/connections", input, "api", "")
 			require.Equal(t, http.StatusCreated, created.Code, created.Body.String())
@@ -167,14 +169,14 @@ func TestArrSourceReplacementImportsCurrentStateAndPreservesEventLog(t *testing.
 	defer first.Close()
 	second := remote("/Movies/New", 2)
 	defer second.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
 	require.NoError(t, err)
 	hash := sha256.Sum256([]byte("integration-key"))
 	require.NoError(t, db.RotateAPIKey(t.Context(), "owner", hex.EncodeToString(hash[:])))
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: first.URL}, "first-key")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: first.URL}, "first-key")
 	require.NoError(t, err)
 	poller := arr.New(db, zerolog.Nop(), nil)
 	require.NoError(t, poller.Poll(t.Context(), c.ID))

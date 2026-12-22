@@ -11,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // A newer confirmation of the same album moves the link to where Plex holds it
@@ -47,10 +49,11 @@ func TestActivityAlbumLinkFollowsNewerConfirmation(t *testing.T) {
 					return nil, nil
 				}
 			}))
+			f.restart(storetest.BeforeHistory())
 			ctx := t.Context()
-			lidarr, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "key")
+			lidarr, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "key")
 			require.NoError(t, err)
-			server, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", URL: "http://plex.invalid", Libraries: []store.Library{
+			server, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: "http://plex.invalid", Libraries: []store.Library{
 				{ID: "music", Type: "artist", Paths: []string{"/Music"}},
 				{ID: "other", Type: "artist", Paths: []string{"/Other"}},
 			}, SelectedLibraries: []string{"music", "other"}}, "token")

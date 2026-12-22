@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -50,7 +51,7 @@ func TestListSavedRequests(t *testing.T) {
 			require.NoError(t, seed.Close())
 			musicConnection := store.Connection{ID: "saved-lidarr"}
 			if row.managedMusic {
-				musicConnection, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Music", URL: "http://user:pass@lidarr.invalid/base?token=secret#private"}, "secret") //nolint:gosec // Deliberate URL credentials verify that saved music links omit private URL components.
+				musicConnection, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: "http://user:pass@lidarr.invalid/base?token=secret#private"}, "secret") //nolint:gosec // Deliberate URL credentials verify that saved music links omit private URL components.
 				require.NoError(t, err)
 			}
 			ids := []string{}
@@ -137,7 +138,7 @@ func TestListSavedRequests(t *testing.T) {
 				query := `UPDATE connections SET url=X'00' WHERE id=?`
 				id := f.connection.ID
 				if row.catalogFailure == "files" {
-					server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Movies", URL: "http://silo.invalid", SelectedLibraries: []string{"chosen"}, Libraries: []store.Library{{ID: "chosen", Paths: []string{"/media"}}}}, "secret")
+					server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Movies", URL: "http://silo.invalid", SelectedLibraries: []string{"chosen"}, Libraries: []store.Library{{ID: "chosen", Paths: []string{"/media"}}}}, "secret")
 					require.NoError(t, err)
 					files := []store.LibraryFile{{LibraryID: "chosen", Path: "/media/Arrival/movie.mkv", Size: 42}}
 					title := store.ArrTitle{ID: 31, ExternalID: "tmdb:329865", Files: []store.ArrFile{{Path: files[0].Path, Size: 42}}}
@@ -229,7 +230,7 @@ func TestReadLookupMetadata(t *testing.T) {
 			c := f.connection
 			if row.kind == "sonarr" {
 				var err error
-				c, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "sonarr-secret")
+				c, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "sonarr-secret")
 				require.NoError(t, err)
 			}
 			w := f.call("GET", "/api/requests/search?connectionId="+c.ID+"&term=example", nil, true)
@@ -340,7 +341,7 @@ func TestReadRequestLibraryEvidence(t *testing.T) {
 			c := f.connection
 			if row.kind == "sonarr" {
 				var err error
-				c, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://user:pass@sonarr.invalid/base?apikey=secret#private"}, "secret") //nolint:gosec // Deliberate URL credentials verify that arr links omit private URL components.
+				c, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "TV", URL: "http://user:pass@sonarr.invalid/base?apikey=secret#private"}, "secret") //nolint:gosec // Deliberate URL credentials verify that arr links omit private URL components.
 				require.NoError(t, err)
 			}
 			owner, err := f.db.OwnerID(t.Context())
@@ -385,7 +386,7 @@ func TestReadRequestLibraryEvidence(t *testing.T) {
 				require.NoError(t, f.db.SaveArrPoll(t.Context(), c, time.Now(), nil, titles, true))
 			}
 			for _, kind := range []string{"silo", "plex"} {
-				server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "https://user:pass@" + kind + ".invalid/base?token=secret#private", SelectedLibraries: []string{"chosen"}, Libraries: []store.Library{{ID: "chosen", Paths: []string{"/media"}}}}, "secret")
+				server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, Name: kind, URL: "https://user:pass@" + kind + ".invalid/base?token=secret#private", SelectedLibraries: []string{"chosen"}, Libraries: []store.Library{{ID: "chosen", Paths: []string{"/media"}}}}, "secret")
 				require.NoError(t, err)
 				if row.native {
 					server.Libraries[0].Type = "movies"

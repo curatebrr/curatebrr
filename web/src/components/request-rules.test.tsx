@@ -1,3 +1,4 @@
+import { ownerGroups } from "@/test/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
@@ -77,7 +78,12 @@ async function openRules(initial: SavedRule[], choices = options) {
   }
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     server.paths.push(url)
-    if (url === "/auth/status") return Response.json({ setupRequired: false, authenticated: true })
+    if (url === "/auth/status")
+      return Response.json({
+        setupRequired: false,
+        authenticated: true,
+        groups: ownerGroups({ r: "radarr", s: "sonarr" }),
+      })
     if (url === "/api/auth/me") return Response.json({ username: "owner" })
     if (url === "/api/servers" || url === "/api/mismatches") return Response.json({ items: [], lastCompare: null })
     if (url === "/api/streams") return Response.json({ items: [], servers: [], count: 0 })

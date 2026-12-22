@@ -7,13 +7,15 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestPlexDiscoveryDoesNotCommitPollState(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "discovery.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "discovery.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), Connection{Kind: "plex", Name: "Plex", URL: "http://localhost"}, "fake")
+	c, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: "http://localhost"}, "fake")
 	require.NoError(t, err)
 	before, err := db.WatchSync(t.Context(), c.ID)
 	require.NoError(t, err)
@@ -27,12 +29,12 @@ func TestPlexDiscoveryDoesNotCommitPollState(t *testing.T) {
 
 func TestPlexDuplicateCannotDeleteAfterOwnerChanges(t *testing.T) {
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "ownership.db"))
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "ownership.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	low, err := db.CreateConnection(ctx, Connection{Kind: "plex", Name: "First", URL: "http://localhost"}, "fake")
+	low, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "First", URL: "http://localhost"}, "fake")
 	require.NoError(t, err)
-	high, err := db.CreateConnection(ctx, Connection{Kind: "plex", Name: "Second", URL: "http://localhost"}, "fake")
+	high, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Second", URL: "http://localhost"}, "fake")
 	require.NoError(t, err)
 	if low.ID > high.ID {
 		low, high = high, low

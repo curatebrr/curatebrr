@@ -17,6 +17,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -81,7 +82,7 @@ func TestConnectionAddAndReplacementImportCurrentLibraryWithoutHistory(t *testin
 						assert.NoError(t, json.NewEncoder(w).Encode(value))
 					}))
 					defer remote.Close()
-					payload, err := json.Marshal(map[string]string{"kind": kind, "url": remote.URL + "/base", "credential": "library-key"})
+					payload, err := json.Marshal(map[string]any{"uses": groups.Uses{Requests: true}, "kind": kind, "url": remote.URL + "/base", "credential": "library-key"})
 					require.NoError(t, err)
 					method, endpoint, status := http.MethodPost, "/api/connections/", http.StatusCreated
 					if phase == "replace" {
@@ -157,7 +158,7 @@ func TestSecondPollRequestsHistoryWithCursorOverlap(t *testing.T) {
 			}))
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "key")
 			require.NoError(t, err)
 			require.NoError(t, db.SaveArrPoll(t.Context(), c, cursor, nil, nil, true))
 			require.NoError(t, arr.New(db, zerolog.Nop(), nil).Poll(t.Context(), c.ID))
@@ -186,7 +187,7 @@ func TestHistoryBeforeCursorIsImportedOnce(t *testing.T) {
 			}))
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "key")
 			require.NoError(t, err)
 			require.NoError(t, db.SaveArrPoll(t.Context(), c, cursor, nil, nil, true))
 			poller := arr.New(db, zerolog.Nop(), nil)

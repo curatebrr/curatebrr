@@ -19,6 +19,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -442,7 +443,7 @@ func musicArtist(monitored bool) map[string]any {
 func newMusicAPI(t *testing.T, remote *musicRemote) (*movieAPI, store.Connection) {
 	t.Helper()
 	f := newMovieAPI(t, remote)
-	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid/base"}, "music-secret")
+	c, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: "http://lidarr.invalid/base"}, "music-secret")
 	require.NoError(t, err)
 	w := f.call("PUT", "/api/requests/defaults?connectionId="+c.ID, map[string]any{"qualityProfileId": 4, "rootFolderPath": "/music"}, true)
 	require.Equal(t, 200, w.Code, w.Body.String())
@@ -817,7 +818,7 @@ func TestMusicSubmissionReleasesLockBeforeLibraryStatus(t *testing.T) {
 		return radarrResponse(200, `{"MediaContainer":{"size":0,"Metadata":[]}}`), nil
 	})
 	f.restart()
-	_, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Music", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "1", Type: "artist"}}, SelectedLibraries: []string{"1"}}, "plex-secret")
+	_, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "plex", Name: "Music", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "1", Type: "artist"}}, SelectedLibraries: []string{"1"}}, "plex-secret")
 	require.NoError(t, err)
 	input := map[string]any{"connectionId": c.ID, "artistMbid": musicArtistID}
 	first, second := make(chan *httptest.ResponseRecorder, 1), make(chan *httptest.ResponseRecorder, 1)

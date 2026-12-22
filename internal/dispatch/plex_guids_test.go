@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -31,7 +32,7 @@ func TestConfirmationRecordsPlexGUIDs(t *testing.T) {
 				if series {
 					identity, external, kind = "tvdb:7", "tvdb://7", "show"
 					var err error
-					f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://arr.invalid"}, "key")
+					f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://arr.invalid"}, "key")
 					require.NoError(t, err)
 				}
 				guid := "plex://" + kind + "/current"

@@ -18,11 +18,13 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestWebhookSaturationDoesNotConsumeSignInSlots(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "auth.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "auth.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	entered, release := make(chan struct{}, 3), make(chan struct{})
@@ -95,10 +97,10 @@ func TestWebhookSaturationDoesNotConsumeSignInSlots(t *testing.T) {
 }
 
 func TestConcurrentAuthenticatedWebhooksWaitForSlots(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://arr.invalid",
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://arr.invalid",
 		Webhook: &store.WebhookCredentials{Username: "webhook", PasswordHash: auth.HashPassword("webhook-password")}}, "key")
 	require.NoError(t, err)
 	poller := arr.New(db, zerolog.Nop(), nil)

@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -229,7 +230,7 @@ func (f *sonarrFixture) remote(r *http.Request) (*http.Response, error) {
 func seriesAPI(t *testing.T, upstream *sonarrFixture) *movieAPI {
 	t.Helper()
 	api := newMovieAPI(t, requestTransport(upstream.remote))
-	c, err := api.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
+	c, err := api.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
 	require.NoError(t, err)
 	api.connection = c
 	return api
@@ -598,7 +599,7 @@ func TestPollPreservesConcurrentTVRequest(t *testing.T) {
 	})
 	f := newMovieAPI(t, remote)
 	var err error
-	f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
+	f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
 	require.NoError(t, err)
 	for id := int64(31); id <= 33; id++ {
 		input := seriesInput(f, false)

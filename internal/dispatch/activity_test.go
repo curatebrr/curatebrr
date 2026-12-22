@@ -12,6 +12,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -80,7 +81,7 @@ func TestActivityForAnotherFolderKeepsItsQuietPeriod(t *testing.T) {
 func TestSourcesSharingFolderShareTrailingQuietPeriod(t *testing.T) {
 	fixture := newDispatchFixture(t, nil)
 	fixture.importEpisode(t, 1, "/arr/library/TV/Show/Season 01/first.mkv")
-	other, err := fixture.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://other-sonarr.invalid"}, "other-key")
+	other, err := fixture.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://other-sonarr.invalid"}, "other-key")
 	require.NoError(t, err)
 	fixture.now = fixture.now.Add(time.Minute)
 	event := store.ArrEvent{HistoryID: 1, Type: "downloadFolderImported", Date: fixture.now,
@@ -120,7 +121,7 @@ func TestSourceReplacementOrDeletionDoesNotReplayOldIntents(t *testing.T) {
 			require.Len(t, events, 1, "the durable event log survives, without becoming a fresh intent")
 			fixture.now = fixture.now.Add(3 * time.Minute)
 			if change == "delete" {
-				fixture.source, err = fixture.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://new-sonarr.invalid"}, "new-key")
+				fixture.source, err = fixture.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://new-sonarr.invalid"}, "new-key")
 			} else {
 				fixture.source, err = fixture.db.Connection(t.Context(), old.ID)
 			}

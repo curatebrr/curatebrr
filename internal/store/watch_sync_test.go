@@ -8,14 +8,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func siloSyncStore(t *testing.T) (*Store, Connection) {
 	t.Helper()
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(t.Context(), Connection{Kind: "silo", Name: "Silo", URL: "http://silo.test"}, "fake")
+	c, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://silo.test"}, "fake")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(t.Context(), c, "s"))
 	return db, c

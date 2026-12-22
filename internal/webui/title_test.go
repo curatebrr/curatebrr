@@ -14,7 +14,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/webui"
 )
 
@@ -111,12 +113,12 @@ func TestTitleRefreshReportsQueueStateWithoutWriting(t *testing.T) {
 func titleFixture(t *testing.T, anchorUp bool) (fixture, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "ui.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path, storetest.BeforeHistory())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "sonarr", URL: "http://arr"}, "secret")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "sonarr", URL: "http://arr"}, "secret")
 	require.NoError(t, err)
-	server, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: "http://plex", Libraries: []store.Library{{ID: "library", Name: "Library", Paths: []string{"/Media"}}}, SelectedLibraries: []string{"library"}}, "secret")
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Plex", URL: "http://plex", Libraries: []store.Library{{ID: "library", Name: "Library", Paths: []string{"/Media"}}}, SelectedLibraries: []string{"library"}}, "secret")
 	require.NoError(t, err)
 	router := webui.New(db, commands{}, anchor(anchorUp), "/anchor", 2*time.Minute, 90*time.Minute).Routes()
 	return fixture{db, source, server, router, time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)}, path

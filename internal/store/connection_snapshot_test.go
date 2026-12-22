@@ -8,14 +8,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestConnectionSaveReturnsItsOwnCommit(t *testing.T) {
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(ctx, Connection{Kind: "jellyfin", URL: "http://example.invalid"}, "initial")
+	c, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "jellyfin", URL: "http://example.invalid"}, "initial")
 	require.NoError(t, err)
 	type result struct {
 		saved Connection

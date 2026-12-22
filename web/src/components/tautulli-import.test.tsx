@@ -1,3 +1,5 @@
+import { ownerGroups } from "@/test/groups"
+import { GroupContext } from "@/lib/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
@@ -39,9 +41,11 @@ test("a completed import offers Run again and starts a new run", async () => {
   )
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
-    <QueryClientProvider client={client}>
-      <TautulliImport id="source" />
-    </QueryClientProvider>
+    <GroupContext.Provider value={ownerGroups({ source: "tautulli" })}>
+      <QueryClientProvider client={client}>
+        <TautulliImport id="source" />
+      </QueryClientProvider>
+    </GroupContext.Provider>
   )
   const again = await screen.findByRole("button", { name: "Run again" })
   expect(again.hasAttribute("disabled")).toBe(false)

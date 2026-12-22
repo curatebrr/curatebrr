@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -21,7 +22,7 @@ func (f *approvalFixture) approvedRequest(t *testing.T, user string, seasons ...
 
 func (f *approvalFixture) statusServer(t *testing.T, kind string) store.Connection {
 	t.Helper()
-	server, err := f.db.CreateConnection(t.Context(), store.Connection{
+	server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true, Playback: true},
 		Kind: kind, Name: kind, URL: "http://" + kind + ".invalid",
 		Libraries: []store.Library{{ID: "video", Paths: []string{"/media"}}}, SelectedLibraries: []string{"video"},
 	}, "fixture")
@@ -45,7 +46,7 @@ func TestHouseholdStatusesPrivateMovieAvailability(t *testing.T) {
 	plex := f.statusServer(t, "plex")
 	first := f.approvedRequest(t, f.one)
 	second := f.approvedRequest(t, f.two)
-	other, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Other", URL: "http://other.invalid"}, "fixture")
+	other, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Other", URL: "http://other.invalid"}, "fixture")
 	require.NoError(t, err)
 	f.connection = other
 	f.arr.queued = true
@@ -66,6 +67,7 @@ func TestHouseholdStatusesPrivateMovieAvailability(t *testing.T) {
 		Play: store.Play{ServerKind: "plex", ServerID: "installation", Source: "recorder", NativeID: "play",
 			TMDBID: new(int64(42)), Completed: new(true), StartedAt: "2026-12-01T12:00:00Z", EndedAt: "2026-12-01T14:00:00Z"},
 	}
+	require.NoError(t, f.db.BeginWatchSync(ctx, plex, "installation"))
 	require.NoError(t, f.db.SaveWatchPage(ctx, plex, "installation", []store.ViewerPlay{play}, nil, true))
 	watch, err := f.db.MovieRequestWatch(ctx, 42)
 	require.NoError(t, err)

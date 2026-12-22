@@ -19,8 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // The source-derived import fixture names album 22222222-... "Album" by
@@ -102,14 +104,14 @@ func newAlbumFixture(t *testing.T, present bool, tracks int, options ...store.Op
 			"releases":   []map[string]any{{"foreignReleaseId": "44444444-4444-4444-4444-444444444444", "trackCount": 2, "monitored": true}}}})
 	}))
 	t.Cleanup(lidarr.Close)
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "albums.db"), options...)
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "albums.db"), options...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	f.db = db
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: plex.URL,
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: plex.URL,
 		Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "plex-token")
 	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: lidarr.URL}, "lidarr-token")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: lidarr.URL}, "lidarr-token")
 	require.NoError(t, err)
 	payload, err := os.ReadFile(filepath.Join("..", "api", "testdata", "lidarr", "import.source-derived.json"))
 	require.NoError(t, err)
@@ -208,7 +210,8 @@ func TestAlbumReadStopsAtAnExactMBIDBeforeTheNextPage(t *testing.T) {
 		}
 	}))
 	t.Cleanup(remote.Close)
-	c := store.Connection{ID: "server", Kind: "plex", URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}
+	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
+	require.NoError(t, err)
 	observed, complete, _, err := requests.New(f.db, zerolog.Nop(), nil).AlbumTracks(t.Context(), c, "token", albumCheck(t, f), store.AlbumScope{Tracks: 2})
 	require.NoError(t, err)
 	require.True(t, complete)
@@ -229,7 +232,8 @@ func TestAlbumReadFailsClosedWhenPagingWouldExceedBudget(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"MediaContainer": map[string]any{"size": 1, "offset": offset, "totalSize": 3, "Metadata": items}})
 	}))
 	t.Cleanup(remote.Close)
-	c := store.Connection{ID: "server", Kind: "plex", URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}
+	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
+	require.NoError(t, err)
 	_, complete, _, err := requests.New(f.db, zerolog.Nop(), nil).AlbumTracks(t.Context(), c, "token", albumCheck(t, f), store.AlbumScope{Tracks: 2})
 	require.Error(t, err)
 	require.False(t, complete)
@@ -248,7 +252,8 @@ func TestAlbumReadChoosesTheLongestMappedRoot(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"MediaContainer": map[string]any{"size": len(items), "Metadata": items}})
 	}))
 	t.Cleanup(remote.Close)
-	c := store.Connection{ID: "server", Kind: "plex", URL: remote.URL, Mapping: store.PathMapping{From: "/Music", To: "/mapped/Music"}, Libraries: []store.Library{{ID: "outer", Type: "artist", Paths: []string{"/mapped"}}, {ID: "inner", Type: "artist", Paths: []string{"/mapped/Music"}}}, SelectedLibraries: []string{"outer", "inner"}}
+	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: remote.URL, Mapping: store.PathMapping{From: "/Music", To: "/mapped/Music"}, Libraries: []store.Library{{ID: "outer", Type: "artist", Paths: []string{"/mapped"}}, {ID: "inner", Type: "artist", Paths: []string{"/mapped/Music"}}}, SelectedLibraries: []string{"outer", "inner"}}, "token")
+	require.NoError(t, err)
 	observed, complete, _, err := requests.New(f.db, zerolog.Nop(), nil).AlbumTracks(t.Context(), c, "token", albumCheck(t, f), store.AlbumScope{Tracks: 2})
 	require.NoError(t, err)
 	require.True(t, complete)

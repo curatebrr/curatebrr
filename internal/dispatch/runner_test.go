@@ -21,7 +21,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestRunnerWakesAtTrailingDeadlineAndStopsOnCancellation(t *testing.T) {
@@ -97,7 +99,7 @@ func TestRunnerRecomputesEarlierDeadlineAfterSourceChange(t *testing.T) {
 				start := time.Now()
 				db, source := runnerStore(t)
 				queueRunnerEpisode(t, db, source, 1)
-				other, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://other.invalid"}, "key")
+				other, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://other.invalid"}, "key")
 				require.NoError(t, err)
 				var sent []time.Time
 				transport := dispatchTransport(func(_ *http.Request) (*http.Response, error) {
@@ -292,12 +294,12 @@ func (f dispatchTransport) RoundTrip(request *http.Request) (*http.Response, err
 
 func runnerStore(t *testing.T) (*store.Store, store.Connection) {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "runner.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "runner.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "silo-token")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "silo-token")
 	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "arr-token")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "arr-token")
 	require.NoError(t, err)
 	return db, source
 }

@@ -19,6 +19,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
 
@@ -27,7 +28,7 @@ import (
 func TestPlaysAndStreamsCarryArrPosters(t *testing.T) {
 	const moviePoster = "https://image.tmdb.org/t/p/w342/arrival.jpg"
 	const seriesPoster = "https://artworks.thetvdb.com/banners/posters/371980-1.jpg"
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "posters.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "posters.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
@@ -42,11 +43,11 @@ func TestPlaysAndStreamsCarryArrPosters(t *testing.T) {
 		},
 		"sonarr": {{ID: 1, Key: "/TV/Severance", Name: "Severance", Path: "/TV/Severance", ExternalID: "tvdb:371980", PosterURL: seriesPoster, Files: []store.ArrFile{}}},
 	} {
-		source, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://" + kind}, "arr-token")
+		source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: "http://" + kind}, "arr-token")
 		require.NoError(t, err)
 		require.NoError(t, db.SaveArrPoll(t.Context(), source, at, nil, titles, true))
 	}
-	silo, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://example.test"}, "fake")
+	silo, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://example.test"}, "fake")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(t.Context(), silo, "server"))
 

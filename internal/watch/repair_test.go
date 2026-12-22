@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // siloHistory answers as the Silo installation "server" with items as one complete history page.
@@ -35,10 +37,10 @@ func siloHistory(t *testing.T, items ...any) http.HandlerFunc {
 
 func siloStore(t *testing.T, url string) (*store.Store, store.Connection) {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: url}, "fake")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: url}, "fake")
 	require.NoError(t, err)
 	return db, c
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestEmbyRestrictedConnection(t *testing.T) {
@@ -29,12 +30,12 @@ func TestEmbyRestrictedConnection(t *testing.T) {
 		folderGUID = "0ee822db4cb74ed5a1a7637204cd358a"
 		user       = "/one/emby/Users/" + profile
 		info       = "/one/emby/System/Info"
-		metadata   = `{"kind":"emby","name":"Lab","url":"https://server.invalid/one/emby"}`
+		metadata   = `{"uses":{"playback":true},"kind":"emby","name":"Lab","url":"https://server.invalid/one/emby"}`
 	)
 	server, folder, item := serverID, folderGUID, "3"
 	create := `{"credential":"` + profile + `:test-secret",` + metadata[1:]
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var log bytes.Buffer

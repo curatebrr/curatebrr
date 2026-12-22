@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -73,7 +74,7 @@ func streamRig(t *testing.T) (*repairPlex, *fakeSiloSessions, store.Connection) 
 		}
 	}))
 	t.Cleanup(remote.Close)
-	c, err := plex.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: remote.URL}, "fake")
+	c, err := plex.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: remote.URL}, "fake")
 	require.NoError(t, err)
 	return plex, silo, c
 }
@@ -252,7 +253,7 @@ func TestStreamsMixCachedAndDueSiloReads(t *testing.T) {
 	_, err := plex.svc.Streams(t.Context())
 	require.NoError(t, err)
 	plex.at = plex.at.Add(4 * time.Second)
-	second, err := plex.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo 2", URL: first.URL}, "fake")
+	second, err := plex.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo 2", URL: first.URL}, "fake")
 	require.NoError(t, err)
 	_, err = plex.svc.Streams(t.Context())
 	require.NoError(t, err)
@@ -320,9 +321,10 @@ func TestStreamsAnswerWithoutWaitingOnASlowSilo(t *testing.T) {
 			close(answer)
 		}
 	})
-	_, err := plex.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: slow.URL}, "fake")
+	_, err := plex.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: slow.URL}, "fake")
 	require.NoError(t, err)
 
+	plex.poll(t)
 	for range 2 {
 		began := time.Now()
 		list, err := plex.svc.Streams(t.Context())
@@ -369,7 +371,9 @@ func TestSiloStreamsReadTheEndpointStoredWithTheCredential(t *testing.T) {
 	_, err = plex.db.UpdateConnection(t.Context(), moved, new("rotated"))
 	require.NoError(t, err)
 
-	reads := plex.svc.siloReads(t.Context(), listed, plex.at, store.Runtime{})
+	rt, err := plex.db.Runtime(t.Context())
+	require.NoError(t, err)
+	reads := plex.svc.siloReads(t.Context(), listed, plex.at, rt)
 	<-reads[moved.ID].done
 
 	assert.Zero(t, former.Load(), "the rotated credential never goes to the former endpoint")

@@ -17,12 +17,19 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type clockTransport func(*http.Request) (*http.Response, error)
 
-func (f clockTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func (f clockTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Host == "radarr.invalid" && r.URL.Path == "/api/v3/movie" {
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("[]")), Header: http.Header{}}, nil
+	}
+	return f(r)
+}
 
 func TestSchedulerNeverFiresDuringScanWindow(t *testing.T) {
 	// The first protected instant in New York on a fall-back day (02:00 EST,
@@ -34,10 +41,11 @@ func TestSchedulerNeverFiresDuringScanWindow(t *testing.T) {
 		time.Date(2027, 6, 1, 6, 0, 0, 0, time.UTC),
 	} {
 		t.Run(start.Format(time.DateOnly), func(t *testing.T) {
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "compare.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "compare.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+			addCompareSource(t, db)
+			_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
 			// A 05:00 daily compare shows that the window ends exactly at 05:00.
 			schedule, err := ParseSchedule("05:00", "America/New_York")
@@ -99,12 +107,13 @@ func TestConfiguredWindowAndCheckNowAreRejected(t *testing.T) {
 
 func TestCompareStopsWhenClockEntersScanWindow(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "compare.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "compare.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	server, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+	addCompareSource(t, db)
+	server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,12 +141,13 @@ func TestCompareStopsWhenClockEntersScanWindow(t *testing.T) {
 
 func TestInFlightReadCancelsAtSpringForwardWindow(t *testing.T) {
 	ctx := context.Background()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "compare.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "compare.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	server, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+	addCompareSource(t, db)
+	server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +203,11 @@ func TestSchedulerBacksOffFailedComparesAcrossRestart(t *testing.T) {
 		t.Run(map[bool]string{true: "first", false: "scheduled"}[first], func(t *testing.T) {
 			ctx := t.Context()
 			name := filepath.Join(t.TempDir(), "backoff.db")
-			db, err := store.Open(ctx, name)
+			db, err := storetest.Open(ctx, name)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			server, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo",
+			addCompareSource(t, db)
+			server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo",
 				Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
 			schedule, err := ParseSchedule("06:00", "America/New_York")
@@ -221,7 +232,7 @@ func TestSchedulerBacksOffFailedComparesAcrossRestart(t *testing.T) {
 			require.Equal(t, 1, calls)
 			// Reopen the store, replacing both process-local scheduler and SQLite connection.
 			require.NoError(t, db.Close())
-			db, err = store.Open(ctx, name)
+			db, err = storetest.Open(ctx, name)
 			require.NoError(t, err)
 			service = New(db, schedule, zerolog.Nop(), transport)
 			service.now = func() time.Time { return now }
@@ -244,10 +255,11 @@ func TestSchedulerBacksOffFailedComparesAcrossRestart(t *testing.T) {
 }
 
 func TestFailedFirstCompareRetriesOnlyAfterScanWindow(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "backoff.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "backoff.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo",
+	addCompareSource(t, db)
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo",
 		Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 	require.NoError(t, err)
 	schedule, err := ParseSchedule("06:00", "America/New_York")
@@ -273,4 +285,11 @@ func TestFailedFirstCompareRetriesOnlyAfterScanWindow(t *testing.T) {
 	require.NoError(t, service.RequestNow())
 	require.Error(t, service.Tick(t.Context()))
 	require.Equal(t, 3, calls)
+}
+
+func addCompareSource(t *testing.T, db *store.Store) {
+	t.Helper()
+	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr.invalid", Uses: &groups.Uses{Requests: true, Refreshes: true}}, "key")
+	require.NoError(t, err)
+	require.NoError(t, db.SaveArrPoll(t.Context(), source, time.Now(), nil, nil, true))
 }

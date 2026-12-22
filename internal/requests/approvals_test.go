@@ -17,7 +17,9 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type approvalArr struct {
@@ -162,7 +164,7 @@ type approvalFixture struct {
 
 func (f *approvalFixture) open(t *testing.T) {
 	t.Helper()
-	db, err := store.Open(t.Context(), f.path)
+	db, err := storetest.Open(t.Context(), f.path)
 	require.NoError(t, err)
 	f.db = db
 	f.service = New(db, zerolog.Nop(), f.arr)
@@ -181,7 +183,7 @@ func approvalSetup(t *testing.T, kind string) *approvalFixture {
 	require.NoError(t, err)
 	f.two, err = f.db.CreateRequester(ctx, "second", "fixture", p)
 	require.NoError(t, err)
-	f.connection, err = f.db.CreateConnection(ctx, store.Connection{Kind: arrKind(kind), Name: "Home", URL: "http://home.invalid"}, "fixture")
+	f.connection, err = f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: arrKind(kind), Name: "Home", URL: "http://home.invalid"}, "fixture")
 	require.NoError(t, err)
 	return f
 }
@@ -360,7 +362,7 @@ func TestApprovalDistinctDestinations(t *testing.T) {
 			f := approvalSetup(t, kind)
 			second := &approvalArr{tags: []store.RequestTag{{ID: 1, Label: "different"}, {ID: 9, Label: "other"}}}
 			f.service.transport = approvalDestinations{"home.invalid": f.arr, "second.invalid": second}
-			c, err := f.db.CreateConnection(ctx, store.Connection{Kind: arrKind(kind), Name: "Second", URL: "http://second.invalid"}, "fixture")
+			c, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: arrKind(kind), Name: "Second", URL: "http://second.invalid"}, "fixture")
 			require.NoError(t, err)
 			rules := []store.RequestRule{
 				{Name: "Home", Choice: "House", ConnectionID: f.connection.ID, Kind: kind, Tags: f.arr.tags[:1]},
@@ -576,7 +578,7 @@ func TestApprovalOverrideAfterOtherAdd(t *testing.T) {
 	a, b := f.ask(t, f.one), f.ask(t, f.two)
 	_, err := f.service.approve(ctx, "owner", a.ID, a.Revision, "ok")
 	require.NoError(t, err)
-	c, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Second", URL: "http://second.invalid"}, "fixture")
+	c, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Second", URL: "http://second.invalid"}, "fixture")
 	require.NoError(t, err)
 	second := &approvalArr{movie: Movie{ID: 55, TMDBID: 42, HasFile: true}}
 	f.service.transport = beforeApprovalWrite{approvalDestinations{"home.invalid": f.arr, "second.invalid": second}, func(r *http.Request) int {
@@ -630,7 +632,7 @@ func TestApprovalReconfirmAfterDispatch(t *testing.T) {
 	changed, err := f.service.approve(ctx, "owner", a.ID, a.Revision, "ok")
 	require.ErrorIs(t, err, store.ErrApprovalChanged)
 	require.Equal(t, "approving", changed.State)
-	other, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Second", URL: "http://second.invalid"}, "fixture")
+	other, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Second", URL: "http://second.invalid"}, "fixture")
 	require.NoError(t, err)
 	f.service.transport = approvalDestinations{"home.invalid": f.arr, "second.invalid": &approvalArr{}}
 	_, err = f.service.reviewApproval(ctx, "owner", a.ID, changed.Revision, store.ApprovalEdits{OverrideConnectionID: other.ID})
@@ -841,7 +843,11 @@ func TestApprovalReplacedAfterDispatch(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, []store.Approval{b}, queue)
 			_, err = f.service.approve(ctx, "owner", saved.ID, saved.Revision, "retry")
-			require.ErrorIs(t, err, store.ErrApprovalChanged)
+			if change == "remove" {
+				require.ErrorIs(t, err, store.ErrPaused)
+			} else {
+				require.ErrorIs(t, err, store.ErrApprovalChanged)
+			}
 			require.Equal(t, []string{"movie"}, f.arr.writes)
 			if change == "replace" {
 				f.arr.movie = Movie{}

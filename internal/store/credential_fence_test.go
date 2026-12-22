@@ -9,15 +9,17 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestTokenRotationFencesConfirmationRead(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "fence.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "fence.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	server, err := db.CreateConnection(t.Context(), Connection{Kind: "silo"}, "old")
+	server, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo", Libraries: []Library{{ID: "films", Paths: []string{"/media"}}}, SelectedLibraries: []string{"films"}}, "old")
 	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), Connection{Kind: "radarr"}, "key")
+	source, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr"}, "key")
 	require.NoError(t, err)
 	rows := sendImportRefresh(t, db, server, "/media/title", time.Now(), source)
 	_, err = db.UpdateConnection(t.Context(), server, new("new"))
@@ -77,10 +79,10 @@ func TestCredentialRevisionMigrationAndRestart(t *testing.T) {
 func TestCredentialRevisionEditKinds(t *testing.T) {
 	for _, edit := range []string{"credential", "same credential", "name", "kind", "profile", "URL", "mapping", "libraries", "library ID", "library type", "selection"} {
 		t.Run(edit, func(t *testing.T) {
-			db, err := Open(t.Context(), filepath.Join(t.TempDir(), "edit.db"))
+			db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "edit.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			before, err := db.CreateConnection(t.Context(), Connection{Kind: "silo", URL: "http://server.invalid", Libraries: []Library{{ID: "movies", Paths: []string{"/media"}}}, SelectedLibraries: []string{"movies"}}, "old")
+			before, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo", URL: "http://server.invalid", Libraries: []Library{{ID: "movies", Paths: []string{"/media"}}}, SelectedLibraries: []string{"movies"}}, "old")
 			require.NoError(t, err)
 			require.NotEmpty(t, before.CredentialRevision)
 			c := before
@@ -128,12 +130,12 @@ func TestCredentialRevisionEditKinds(t *testing.T) {
 }
 
 func TestTokenRotationFencesOutageAcknowledgement(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "outage.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "outage.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	server, err := db.CreateConnection(t.Context(), Connection{Kind: "silo"}, "old")
+	server, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo"}, "old")
 	require.NoError(t, err)
-	destination, err := db.CreateConnection(t.Context(), Connection{Kind: "discord"}, "old")
+	destination, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "discord"}, "old")
 	require.NoError(t, err)
 	require.NoError(t, db.SaveServerHealth(t.Context(), server, ServerHealth{OutageID: "outage", Unhealthy: true}))
 	deliveries, err := db.OutageDeliveries(t.Context(), server, "outage")

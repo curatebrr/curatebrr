@@ -22,13 +22,14 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const testWebhookPassword = "test-webhook-password" // #nosec G101 -- Deliberately fake test credential.
 
 func webhookCredentialsRouter(t *testing.T) http.Handler {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")

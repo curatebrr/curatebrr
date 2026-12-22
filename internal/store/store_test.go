@@ -3,7 +3,9 @@
 package store
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -15,6 +17,8 @@ import (
 	"testing/fstest"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 // migrationsBefore returns the embedded migrations older than version: the
@@ -63,7 +67,7 @@ func tableRows(t *testing.T, s *Store, query string) string {
 func TestOpenRejectsInvalidDatabase(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "curatebrr.db")
 	require.NoError(t, os.WriteFile(path, []byte("not a database"), 0o600))
-	_, err := Open(t.Context(), path)
+	_, err := openTestStore(t.Context(), path)
 	require.Error(t, err)
 	data, err := os.ReadFile(path) //nolint:gosec // The test reads its own temporary database file.
 	require.NoError(t, err)
@@ -113,4 +117,20 @@ func TestMigrationsRejectDuplicateVersionsBeforeApplyingScripts(t *testing.T) {
 	require.Zero(t, count)
 	require.NoError(t, db.QueryRowContext(t.Context(), "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('first', 'second')").Scan(&count))
 	require.Zero(t, count)
+}
+
+func openTestStore(ctx context.Context, path string, options ...Option) (*Store, error) {
+	providers := groups.Providers{TMDB: true, Fanart: true}
+	db, err := Open(ctx, path, append([]Option{WithGroupActivation(providers)}, options...)...)
+	if err != nil || !db.FreshSchema() {
+		return db, err
+	}
+	snap, err := db.GroupSettings(ctx, providers)
+	if err == nil {
+		err = db.SaveGroupSettings(ctx, snap, groups.Existing(providers))
+	}
+	if err != nil {
+		return nil, errors.Join(err, db.Close())
+	}
+	return db, nil
 }

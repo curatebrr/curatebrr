@@ -15,7 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestReadyZeroCursorPollsHistoryWithValidDate(t *testing.T) {
@@ -29,7 +31,7 @@ func TestReadyZeroCursorPollsHistoryWithValidDate(t *testing.T) {
 			}))
 			defer remote.Close()
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "private-key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "private-key")
 			require.NoError(t, err)
 			require.NoError(t, db.SaveArrPoll(t.Context(), c, time.Time{}, nil, nil, true))
 			poller := arr.New(db, zerolog.Nop(), nil)
@@ -94,10 +96,10 @@ func TestPollingWithoutWebhooksDeduplicatesAndRetriesAtomically(t *testing.T) {
 				assert.NoError(t, json.NewEncoder(w).Encode(value))
 			}))
 			defer remote.Close()
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL}, "arr-private-key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL}, "arr-private-key")
 			require.NoError(t, err)
 			// A connection imported by an earlier release retains its historical
 			// deduplication and immutable first-run receipt after upgrading.

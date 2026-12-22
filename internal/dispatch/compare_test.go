@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type compareAvailability struct{}
@@ -42,12 +44,14 @@ func TestCompareUnknownFileUsesNormalRefreshAndPasses(t *testing.T) {
 			}
 			t.Run(name, func(t *testing.T) {
 				now := time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC)
-				db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "unknown.db"), store.WithClock(func() time.Time { return now }))
+				db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "unknown.db"), store.WithClock(func() time.Time { return now }))
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, db.Close()) })
-				server, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://media.invalid", ProfileID: "admin",
+				server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind, URL: "http://media.invalid", ProfileID: "admin",
 					Mapping:   store.PathMapping{From: "/arr", To: "/media"},
 					Libraries: []store.Library{{ID: "tv", Type: "series", Paths: []string{"/media/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
+				require.NoError(t, err)
+				_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Uses: &groups.Uses{Refreshes: true}, URL: "http://sonarr.invalid"}, "fixture")
 				require.NoError(t, err)
 				const arrFolder = "/arr/TV/Unknown/Season 01"
 				const arrPath = arrFolder + "/unknown.mkv"
@@ -157,16 +161,17 @@ func TestCompareOnAnotherServerPreservesExistingObservation(t *testing.T) {
 	for _, state := range []store.ConfirmationState{"first-run", store.ConfirmationPending, store.ConfirmationRetry, store.ConfirmationMismatch} {
 		t.Run(string(state), func(t *testing.T) {
 			now := time.Date(2030, 1, 2, 12, 0, 0, 0, time.UTC)
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "servers.db"), store.WithClock(func() time.Time { return now }))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "servers.db"), store.WithClock(func() time.Time { return now }))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			a, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://a.test", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/media/Movies"}}}, SelectedLibraries: []string{"movies"}}, "key")
+			a, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://a.test", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/media/Movies"}}}, SelectedLibraries: []string{"movies"}}, "key")
 			require.NoError(t, err)
 			b := a
 			b.ID, b.URL = "", "http://b.test"
+			b.Uses = &groups.Uses{Refreshes: true}
 			b, err = db.CreateConnection(t.Context(), b, "key")
 			require.NoError(t, err)
-			source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://arr.test"}, "key")
+			source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://arr.test"}, "key")
 			require.NoError(t, err)
 			title := store.ArrTitle{ID: 1, Key: "/media/Movies/One", Path: "/media/Movies/One", Files: []store.ArrFile{{Path: "/media/Movies/One/one.mkv", Size: 100}}}
 			require.NoError(t, db.SaveArrPoll(t.Context(), source, now, nil, []store.ArrTitle{title}, true))

@@ -82,6 +82,7 @@ func TestPlayLibraryBackfill(t *testing.T) {
 				}
 				require.NoError(t, s.db.SaveWatchPage(ctx, c, server, []store.ViewerPlay{{Play: p, Viewer: store.Viewer{NativeID: "u", Name: "Viewer"}}}, nil, true))
 			}
+			require.NoError(t, s.db.BeginWatchSync(ctx, c, "installation"))
 			seed("old-installation", "other", new("10"), false)
 			seed("installation", "existing", new("10"), true)
 			seed("installation", "gone", new("99"), false)
@@ -119,7 +120,7 @@ func TestPlayLibraryBackfill(t *testing.T) {
 			assert.Equal(t, want+1, reads.Load())
 			stats, err := s.db.WatchStats(ctx, store.StatsQuery{Period: "all", Show: "plays", Location: time.UTC})
 			require.NoError(t, err)
-			require.Len(t, stats.Leaderboards.Libraries, 4)
+			require.Len(t, stats.Leaderboards.Libraries, 3, "the old installation is outside the selected playback history")
 			assert.Equal(t, new("Cinema"), stats.Leaderboards.Libraries[0].Name)
 			assert.Equal(t, 3, stats.Leaderboards.Libraries[0].Plays)
 		})
