@@ -42,10 +42,6 @@ func (s *Service) requestConnection(ctx context.Context, id string) (store.Conne
 	return s.db.ConnectionWithCredential(ctx, id)
 }
 
-func (s *Service) guarded(allowed func(store.Runtime) bool) *Service {
-	return New(s.db, s.log, store.Guard(s.db, s.transport, allowed), WithClock(s.clock))
-}
-
 func (s *Service) effectiveRules(ctx context.Context) ([]store.RequestRule, error) {
 	rt, err := s.db.Runtime(ctx)
 	if err != nil || !rt.Option(groups.Requests, groups.Rules) {

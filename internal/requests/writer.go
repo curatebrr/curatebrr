@@ -18,16 +18,22 @@ type arrClient struct {
 	key        string
 }
 
-func (s *Service) readArr(ctx context.Context, c store.Connection, key, endpoint string, query url.Values, target any) error {
-	client := arrClient{s, c, key}
-	return client.send(ctx, arr.Request{Method: http.MethodGet, Endpoint: endpoint, Query: query}, target)
+func (s *requestReads) requestTransport(ctx context.Context, id string) http.RoundTripper {
+	return store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
+		return rt.Allows(groups.Requests, id) && currentRequest(ctx, rt)
+	})
+}
+
+func (s *requestReads) readArr(ctx context.Context, c store.Connection, key, endpoint string, query url.Values, target any) error {
+	return getArr(ctx, s.requestTransport(ctx, c.ID), c, key, endpoint, query, target)
+}
+
+func getArr(ctx context.Context, transport http.RoundTripper, c store.Connection, key, endpoint string, query url.Values, target any) error {
+	return sendArr(ctx, transport, c, key, arr.Request{Method: http.MethodGet, Endpoint: endpoint, Query: query}, target)
 }
 
 func (client arrClient) send(ctx context.Context, request arr.Request, target any) error {
-	transport := store.Guard(client.db, client.transport, func(rt store.Runtime) bool {
-		return rt.Allows(groups.Requests, client.connection.ID) && currentRequest(ctx, rt)
-	})
-	return sendArr(ctx, transport, client.connection, client.key, request, target)
+	return sendArr(ctx, client.requestTransport(ctx, client.connection.ID), client.connection, client.key, request, target)
 }
 
 type arrWrite struct {

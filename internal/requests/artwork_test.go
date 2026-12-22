@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/assert"
@@ -139,7 +140,7 @@ func TestMusicArtworkSources(t *testing.T) {
 	require.Equal(t, new("Record"), tracks.Album(nil, new("Song")), "both releases have the same title even though the cover is ambiguous")
 }
 
-func musicArtworkService(t *testing.T, base string) (*requests.Service, []store.Connection) {
+func musicArtworkService(t *testing.T, base string) (*requests.MusicLookup, []store.Connection) {
 	t.Helper()
 	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "artwork.db"))
 	require.NoError(t, err)
@@ -150,5 +151,5 @@ func musicArtworkService(t *testing.T, base string) (*requests.Service, []store.
 	require.NoError(t, err)
 	connections, err := db.Connections(t.Context())
 	require.NoError(t, err)
-	return requests.New(db, zerolog.Nop(), nil), connections
+	return requests.NewMusicLookup(db, zerolog.Nop(), nil, time.Now), connections
 }

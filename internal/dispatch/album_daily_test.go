@@ -135,7 +135,7 @@ func TestUnreachableDailyLidarrReadAndGateRetryHourly(t *testing.T) {
 			if blocked == "gate" {
 				anchor := filepath.Join(t.TempDir(), "mounted.bin")
 				require.NoError(t, os.WriteFile(anchor, nil, 0600))
-				service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAvailability(noPathGate{available: false}), dispatch.WithAlbumReader(requests.New(f.db, zerolog.Nop(), nil)))
+				service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAvailability(noPathGate{available: false}), dispatch.WithAlbumReader(requests.NewMusicLookup(f.db, zerolog.Nop(), nil, time.Now)))
 			}
 			next, err := service.CheckAlbums(t.Context(), due)
 			if blocked == "lidarr" {

@@ -111,3 +111,20 @@ func (c *Client) KeyByGUID(ctx context.Context, library, kind, guid, identity st
 	}
 	return page.Items[0].RatingKey, nil
 }
+
+// NativeURL links to a live Plex item without exposing server credentials.
+func NativeURL(base, machineID, key string) string {
+	if machineID == "" || key == "" {
+		return ""
+	}
+	address, err := url.Parse(base)
+	if err != nil || address.Host == "" || (address.Scheme != "http" && address.Scheme != "https") {
+		return ""
+	}
+	address.User, address.RawQuery, address.Fragment, address.RawFragment = nil, "", "", ""
+	address.ForceQuery = false
+	address = address.JoinPath("web/index.html")
+	address.RawFragment = "!/server/" + url.PathEscape(machineID) + "/details?key=" + url.QueryEscape("/library/metadata/"+key)
+	address.Fragment, _ = url.PathUnescape(address.RawFragment)
+	return address.String()
+}

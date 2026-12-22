@@ -34,7 +34,7 @@ type artistIDCache struct {
 // so a track play, which names its artist only by name, can link to the artist page.
 // A name that two artists share maps to neither, so a track never links to the wrong page.
 // The map is shared and must not be changed.
-func (s *Service) ArtistIDs(ctx context.Context) (map[string]string, error) {
+func (s *MusicLookup) ArtistIDs(ctx context.Context) (map[string]string, error) {
 	s.artistIDs.mu.Lock()
 	defer s.artistIDs.mu.Unlock()
 	rt, err := s.db.Runtime(ctx)
@@ -45,7 +45,7 @@ func (s *Service) ArtistIDs(ctx context.Context) (map[string]string, error) {
 		return nil, nil
 	}
 	revision := rt.Revisions[groups.Requests]
-	now := s.clock.Now()
+	now := s.now()
 	wait := artistIDsTTL
 	if s.artistIDs.err != nil {
 		wait = artistIDsRetry
@@ -65,7 +65,7 @@ func (s *Service) ArtistIDs(ctx context.Context) (map[string]string, error) {
 	return ids, err
 }
 
-func (s *Service) readArtistIDs(ctx context.Context, rt store.Runtime) (map[string]string, error) {
+func (s *MusicLookup) readArtistIDs(ctx context.Context, rt store.Runtime) (map[string]string, error) {
 	connections, err := s.db.Connections(ctx)
 	if err != nil {
 		return nil, err

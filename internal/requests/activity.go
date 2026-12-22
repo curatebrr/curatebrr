@@ -347,7 +347,7 @@ func (s *Service) OpenActivity(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	s = s.guarded(allowed)
+	transport := store.Guard(s.db, s.transport, allowed)
 	server, credential, err := s.db.ConnectionWithCredential(r.Context(), query.Get("connectionId"))
 	if err != nil || (server.Kind != "plex" && server.Kind != "silo") {
 		reason := "unsupported server kind"
@@ -385,9 +385,9 @@ func (s *Service) OpenActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	var link string
 	if album.LibraryID != "" {
-		link, err = s.albumLink(r.Context(), server, credential, album, scope)
+		link, err = s.albumLink(r.Context(), transport, server, credential, album, scope)
 	} else {
-		link, err = s.videoLink(r.Context(), server, library, identity, strings.HasPrefix(identity, "tvdb:"))
+		link, err = s.videoLink(r.Context(), transport, server, library, identity, strings.HasPrefix(identity, "tvdb:"))
 	}
 	if err != nil || link == "" {
 		s.log.Debug().Err(err).Str("connectionId", server.ID).Str("libraryId", library).Str("identity", identity).Msg("Native title link unresolved")
@@ -397,37 +397,37 @@ func (s *Service) OpenActivity(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, link, http.StatusFound) //nolint:gosec // The destination comes from the saved media-server URL and a live native ID, never a caller-supplied URL.
 }
 
-func (s *Service) albumLink(ctx context.Context, server store.Connection, credential string, album store.AlbumConfirmation, scope store.AlbumScope) (string, error) {
+func (s *Service) albumLink(ctx context.Context, transport http.RoundTripper, server store.Connection, credential string, album store.AlbumConfirmation, scope store.AlbumScope) (string, error) {
 	identity := "mbid:" + album.ReleaseGroupID
 	guid, err := s.db.PlexGUID(ctx, server.ID, album.LibraryID, identity)
 	if err != nil {
 		return "", err
 	}
+	client, err := plex.New(server, credential, 15*time.Second, s.log, transport)
+	if err != nil {
+		return "", err
+	}
 	key := ""
 	if guid != "" {
-		client, err := plex.New(server, credential, 15*time.Second, s.log, s.transport)
-		if err != nil {
-			return "", err
-		}
 		key, err = client.KeyByGUID(ctx, album.LibraryID, "9", guid, "")
 		if err != nil {
 			s.log.Debug().Err(err).Str("connectionId", server.ID).Msg("Plex GUID lookup failed; using album lookup")
 		}
 	}
-	reader := musicStatusReader{Service: s, albumBudget: &albumReadBudget{remaining: 1, releaseIDs: append([]string{album.ReleaseGroupID}, scope.ReleaseIDs...)}}
 	if key == "" {
+		reader := musicServerReader{client: client, albumBudget: plex.NewAlbumBudget(1, album.ReleaseGroupID, scope.ReleaseIDs)}
 		release := MusicReleaseScope{ID: album.ReleaseGroupID, Title: album.Title, ReleaseIDs: scope.ReleaseIDs}
-		albums, err := reader.importedAlbums(ctx, server, credential, album.LibraryID, album.ArtistName, release, album.QueryRoute)
+		albums, err := reader.importedAlbums(ctx, album.LibraryID, album.ArtistName, release, album.QueryRoute)
 		if err != nil {
 			return "", err
 		}
 		matched, _, _ := matchMusicRelease(albums, release, []MusicReleaseScope{release})
 		if album.ReleaseID != "" {
 			for _, candidate := range albums {
-				if !slices.ContainsFunc(candidate.musicBrainzIDs(), func(id string) bool { return strings.EqualFold(id, album.ReleaseID) }) {
+				if !slices.ContainsFunc(candidate.MusicBrainzIDs(), func(id string) bool { return strings.EqualFold(id, album.ReleaseID) }) {
 					continue
 				}
-				preferred, _, _ := matchMusicRelease([]musicPlexMetadata{candidate}, release, []MusicReleaseScope{release})
+				preferred, _, _ := matchMusicRelease([]plex.MusicItem{candidate}, release, []MusicReleaseScope{release})
 				if preferred != nil {
 					matched = preferred
 					break
@@ -443,9 +443,9 @@ func (s *Service) albumLink(ctx context.Context, server store.Connection, creden
 		}
 		key = matched.RatingKey
 	}
-	machine, err := reader.serverIdentity(ctx, server, credential)
+	machine, err := client.Identity(ctx)
 	if err != nil {
 		return "", err
 	}
-	return musicNativeURL(server.URL, machine, key), nil
+	return plex.NativeURL(server.URL, machine, key), nil
 }

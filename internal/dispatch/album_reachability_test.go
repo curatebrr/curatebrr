@@ -149,7 +149,7 @@ func newReachabilityFixture(t *testing.T, catalog *confirmationCatalog) reachabi
 	require.NoError(t, err)
 	anchor := filepath.Join(t.TempDir(), "mounted.bin")
 	require.NoError(t, os.WriteFile(anchor, nil, 0o600))
-	service := dispatch.New(db, time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.New(db, zerolog.Nop(), nil)))
+	service := dispatch.New(db, time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor), dispatch.WithAlbumReader(requests.NewMusicLookup(db, zerolog.Nop(), nil, time.Now)))
 	return reachabilityFixture{db, service, catalog, source, server, time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)}
 }
 
@@ -250,7 +250,7 @@ func TestAlbumReadWithoutArtistUsesTitleOnOddAttempt(t *testing.T) {
 	require.NoError(t, err)
 	check := checks[0]
 	check.ArtistName, check.Attempts = "", 1
-	observed, complete, _, err := requests.New(f.db, zerolog.Nop(), nil).AlbumTracks(t.Context(), f.server, "token", check, store.AlbumScope{Tracks: 2})
+	observed, complete, _, err := requests.NewMusicLookup(f.db, zerolog.Nop(), nil, time.Now).AlbumTracks(t.Context(), f.server, "token", check, store.AlbumScope{Tracks: 2})
 	require.NoError(t, err)
 	require.True(t, complete)
 	require.Equal(t, 2, observed)

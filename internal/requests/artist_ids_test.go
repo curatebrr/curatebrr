@@ -51,7 +51,7 @@ func TestArtistIDsMatchNamesOnceAndShareTheRead(t *testing.T) {
 		require.NoError(t, err)
 	}
 	clock := &stepClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	service := requests.New(db, zerolog.Nop(), nil, requests.WithClock(clock))
+	service := requests.NewMusicLookup(db, zerolog.Nop(), nil, clock.Now)
 
 	ids, err := service.ArtistIDs(t.Context())
 	require.NoError(t, err)
@@ -102,7 +102,7 @@ func TestArtistIDsLinkNoNameWhileALibraryIsDown(t *testing.T) {
 		require.NoError(t, err)
 	}
 	clock := &stepClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	service := requests.New(db, zerolog.Nop(), nil, requests.WithClock(clock))
+	service := requests.NewMusicLookup(db, zerolog.Nop(), nil, clock.Now)
 	down.Store(true)
 
 	ids, err := service.ArtistIDs(t.Context())
@@ -145,7 +145,7 @@ func TestArtistIDsSendEachKeyToTheAddressStoredWithIt(t *testing.T) {
 		require.NoError(t, err)
 		connections = append(connections, c)
 	}
-	service := requests.New(db, zerolog.Nop(), nil, requests.WithClock(&stepClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}))
+	service := requests.NewMusicLookup(db, zerolog.Nop(), nil, time.Now)
 
 	_, err = service.ArtistIDs(t.Context())
 	require.NoError(t, err)

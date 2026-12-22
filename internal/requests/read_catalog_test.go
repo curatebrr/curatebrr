@@ -39,7 +39,7 @@ func TestRequestListDoesNotCombineCatalogAndTitleFromDifferentComparisons(t *tes
 		input := store.CompareSource{Connection: source, Before: before, Titles: []store.ArrTitle{title}}
 		require.NoError(t, db.SaveLibraryCompare(ctx, server, []store.CompareSource{input}, files, nil, true, now, "", nil, ""))
 	}
-	service := &Service{db: db}
+	service := &Service{requestReads: requestReads{db: db}}
 	catalog := service.submittedCatalog(ctx, "")
 	read := func() string {
 		require.NoError(t, db.ReadRequests(ctx, func(snapshot *store.RequestSnapshot) error {
@@ -124,7 +124,7 @@ func TestSavedRequestDuringAtomicComparison(t *testing.T) {
 		files := []store.LibraryFile{{LibraryID: "video", Path: path, Size: 42}}
 		require.NoError(t, writer.SaveLibraryCompare(ctx, server, []store.CompareSource{input}, files, nil, true, time.Now(), "", nil, ""))
 	}
-	service := &Service{db: db}
+	service := &Service{requestReads: requestReads{db: db}}
 	compare("/movies/Moon/a.mkv")
 	for i := range 8 {
 		old := title.Files[0].Path

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
@@ -70,7 +71,7 @@ func TestPlaybackCoverFollowsSelectedLibrary(t *testing.T) {
 	stream := watch.Stream{Title: p.Title, SeriesTitle: p.SeriesTitle, MediaType: p.MediaType, ArtworkTrack: &p}
 	router, err := api.NewRouter(auth.New(db, false), nil, api.WithPlays(db, nil),
 		api.WithStreams(fakeStreams{watch.StreamList{Items: []watch.Stream{stream}}}, nil, db),
-		api.WithMusicArt(db, requests.New(db, zerolog.Nop(), nil), musicart.New(t.TempDir(), "", zerolog.Nop())), api.WithBaseURL("/music/"))
+		api.WithMusicArt(db, requests.NewMusicLookup(db, zerolog.Nop(), nil, time.Now), musicart.New(t.TempDir(), "", zerolog.Nop())), api.WithBaseURL("/music/"))
 	require.NoError(t, err)
 	get := func(path string, owner bool) *httptest.ResponseRecorder {
 		r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)

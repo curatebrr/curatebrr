@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -171,30 +172,31 @@ func TestSharedLidarrReads(t *testing.T) {
 		s.Connections[music.ID] = groups.Uses{Requests: true}
 		s.Sources[groups.TMDBAPI] = false
 	})
+	musicReads := NewMusicLookup(f.db, f.service.log, f.service.transport, time.Now)
 	require.Len(t, f.service.upcomingAlbums(ctx).Albums, 1)
 	_, err = f.service.householdDiscover(ctx, "movie")
 	require.ErrorIs(t, err, errCatalogUnavailable)
-	ids, err := f.service.ArtistIDs(ctx)
+	ids, err := musicReads.ArtistIDs(ctx)
 	require.NoError(t, err)
 	require.Equal(t, "band", ids["song"])
 	check := store.AlbumCheck{ConnectionID: music.ID, ServerID: plex.ID, ReleaseGroupID: "release"}
-	_, err = f.service.AlbumScope(ctx, music, "fixture", check)
+	_, err = musicReads.AlbumScope(ctx, music, "fixture", check)
 	require.Error(t, err)
 	require.Equal(t, []string{"/api/v1/calendar", "/api/v1/artist"}, calls)
 	calls = nil
 	f.choose(t, func(s groups.Settings) {
 		s.Connections[music.ID] = groups.Uses{Refreshes: true}
 	})
-	ids, err = f.service.ArtistIDs(ctx)
+	ids, err = musicReads.ArtistIDs(ctx)
 	require.NoError(t, err)
 	require.Empty(t, ids)
-	_, err = f.service.ArtistTracks(ctx, "band")
+	_, err = musicReads.ArtistTracks(ctx, "band")
 	require.ErrorIs(t, err, ErrArtistNotFound)
 	require.Empty(t, f.service.upcomingAlbums(ctx).Albums)
-	sources := f.service.ArtworkSources(ctx, ArtworkQuery{Kind: "artist", ArtistID: "band"}, []store.Connection{music})
+	sources := musicReads.ArtworkSources(ctx, ArtworkQuery{Kind: "artist", ArtistID: "band"}, []store.Connection{music})
 	require.Empty(t, sources.Lidarr(ctx))
 	require.Empty(t, calls)
-	scope, err := f.service.AlbumScope(ctx, music, "fixture", check)
+	scope, err := musicReads.AlbumScope(ctx, music, "fixture", check)
 	require.NoError(t, err)
 	require.Equal(t, 4, scope.Tracks)
 	require.Equal(t, []string{"/api/v1/album"}, calls)
@@ -367,6 +369,7 @@ func TestArtworkRequiresMatchingPlexUse(t *testing.T) {
 		_, err := w.WriteString(`{"MediaContainer":{"machineIdentifier":"home","size":0,"Metadata":[]}}`)
 		return w.Result(), err
 	})
+	musicReads := NewMusicLookup(f.db, f.service.log, f.service.transport, time.Now)
 	for _, tc := range []struct {
 		use      groups.Uses
 		expected []string
@@ -377,8 +380,8 @@ func TestArtworkRequiresMatchingPlexUse(t *testing.T) {
 	} {
 		f.choose(t, func(s groups.Settings) { s.Connections[plex.ID] = tc.use })
 		calls = nil
-		f.service.ArtworkSources(ctx, ArtworkQuery{Kind: "artist", Artist: "Song"}, []store.Connection{plex})
-		f.service.ArtworkSources(ctx, ArtworkQuery{Kind: "track", ServerID: "home", RatingKey: "17"}, []store.Connection{plex})
+		musicReads.ArtworkSources(ctx, ArtworkQuery{Kind: "artist", Artist: "Song"}, []store.Connection{plex})
+		musicReads.ArtworkSources(ctx, ArtworkQuery{Kind: "track", ServerID: "home", RatingKey: "17"}, []store.Connection{plex})
 		require.Equal(t, tc.expected, calls)
 	}
 }
@@ -427,5 +430,52 @@ func TestRequestAdviceFollowsRefreshOptionsAndUses(t *testing.T) {
 			require.Equal(t, tc.wantWait, strings.Contains(problem(store.ConfirmationPending), "finish refreshing"))
 			require.Equal(t, tc.wantRetry, strings.Contains(problem(store.ConfirmationMismatch), "Refresh the title"))
 		})
+	}
+}
+
+func TestMusicLookupFollowsLidarrUseChanges(t *testing.T) {
+	ctx := t.Context()
+	f := approvalSetup(t, "movie")
+	sources := make([]store.Connection, 0, 2)
+	for _, name := range []string{"first", "second"} {
+		c, err := f.db.CreateConnection(ctx, store.Connection{
+			Kind: "lidarr", Name: name, URL: "http://" + name + ".invalid",
+			Uses:    &groups.Uses{Requests: true, Refreshes: true},
+			Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"},
+		}, "fixture")
+		require.NoError(t, err)
+		sources = append(sources, c)
+	}
+	var calls []string
+	reader := NewMusicLookup(f.db, f.service.log, runtimeTransport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.Method+" "+r.URL.Host+r.URL.Path)
+		w := httptest.NewRecorder()
+		_, err := w.WriteString(`[{"id":1,"artistName":"Band","foreignArtistId":"` + r.URL.Host + `"}]`)
+		return w.Result(), err
+	}), time.Now)
+	ids, err := reader.ArtistIDs(ctx)
+	require.NoError(t, err)
+	require.Empty(t, ids)
+	require.ElementsMatch(t, []string{"GET first.invalid/api/v1/artist", "GET second.invalid/api/v1/artist"}, calls)
+	art := reader.ArtworkSources(ctx, ArtworkQuery{Kind: "artist", ArtistID: "first.invalid"}, sources[:1])
+	require.NotNil(t, art.Lidarr)
+	for _, selected := range []int{1, 0} {
+		f.choose(t, func(s groups.Settings) {
+			for i, c := range sources {
+				s.Connections[c.ID] = groups.Uses{Requests: i == selected, Refreshes: true}
+			}
+		})
+		calls = nil
+		if selected == 1 {
+			require.Empty(t, art.Lidarr(ctx))
+			require.Empty(t, calls, "a delayed fallback must recheck its use")
+		}
+		host := sources[selected].Name + ".invalid"
+		for range 2 {
+			ids, err = reader.ArtistIDs(ctx)
+			require.NoError(t, err)
+			require.Equal(t, map[string]string{"band": host}, ids)
+		}
+		require.Equal(t, []string{"GET " + host + "/api/v1/artist"}, calls)
 	}
 }

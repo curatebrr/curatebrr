@@ -257,12 +257,13 @@ type app struct {
 // newApp wires every service and mounts its routes. The route table test
 // builds its router here too, so it walks exactly what production serves.
 func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logger zerolog.Logger) (*app, error) {
+	music := requests.NewMusicLookup(db, logger, nil, time.Now)
 	requestService := requests.New(db, logger, nil, requests.WithBaseURL(cfg.BaseURL))
 	appURL := cfg.AppURL()
 	arrs := arr.New(db, logger, nil, arr.WithSeriesReconciler(requestService.Reconcile))
 	compares := compare.New(db, schedule, logger, nil, compare.WithPublicURL(appURL))
 	availability := health.New(db, cfg.AnchorPath, logger, nil)
-	refreshes := dispatch.New(db, cfg.RefreshQuietPeriod, logger, nil, dispatch.WithAvailability(availability), dispatch.WithPassInterval(cfg.PassInterval), dispatch.WithPublicURL(appURL), dispatch.WithAlbumReader(requestService))
+	refreshes := dispatch.New(db, cfg.RefreshQuietPeriod, logger, nil, dispatch.WithAvailability(availability), dispatch.WithPassInterval(cfg.PassInterval), dispatch.WithPublicURL(appURL), dispatch.WithAlbumReader(music))
 	watchService := watch.New(db, logger, nil, watch.WithPlexPollInterval(cfg.WatchPlexPollInterval))
 	registry := connections.New(db, nil, logger, connections.WithArrAdded(arrs.Wake), connections.WithHealth(availability), connections.WithServerSaved(func() { compares.Wake(); watchService.Wake("") }), connections.WithPublicURL(appURL))
 	ui := webui.New(db, refreshes, availability, cfg.AnchorPath, cfg.RefreshQuietPeriod, cfg.PassInterval).WithWatch(watchService)
@@ -270,14 +271,14 @@ func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logge
 	router, err := api.NewRouter(signIn, registry,
 		api.WithBaseURL(cfg.BaseURL),
 		api.WithGroups(db),
-		api.WithMusicArt(db, requestService, musicart.New(filepath.Join(cfg.Dir, "music-art"), cfg.FanartAPIKey, logger)),
-		api.WithPlays(db, requestService),
-		api.WithWatchStats(db, requestService, logger),
-		api.WithTitleWatch(db, requestService.ArtistTracks, logger),
+		api.WithMusicArt(db, music, musicart.New(filepath.Join(cfg.Dir, "music-art"), cfg.FanartAPIKey, logger)),
+		api.WithPlays(db, music),
+		api.WithWatchStats(db, music, logger),
+		api.WithTitleWatch(db, music.ArtistTracks, logger),
 		api.WithViewers(db),
 		api.WithPeople(db, logger),
-		api.WithStreams(watchService, requestService, db),
-		api.WithRecentlyAdded(watchService, requestService, db, logger),
+		api.WithStreams(watchService, music, db),
+		api.WithRecentlyAdded(watchService, music, db, logger),
 		api.WithTautulli(db, watchService.Wake),
 		api.WithArrWebhooks(http.HandlerFunc(arrs.Webhook)),
 		api.WithCompare(http.HandlerFunc(compares.CheckNow)),
