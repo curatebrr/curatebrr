@@ -49,7 +49,7 @@ func New(db *store.Store, log zerolog.Logger, transport http.RoundTripper, optio
 		transport = http.DefaultTransport
 	}
 	s := &Service{
-		db: db, log: log, transport: transport, requestTimeout: requestTimeout,
+		db: db, log: log, transport: transport, requestTimeout: RequestTimeout,
 		verifyPassword: auth.VerifyPassword, dummyPasswordHash: auth.DummyPasswordHash(),
 		polling: make(map[string]chan struct{}),
 		pending: make(map[string]struct{}), wake: make(chan struct{}, 1),

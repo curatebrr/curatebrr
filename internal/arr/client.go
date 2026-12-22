@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Package arr ingests Radarr and Sonarr API v3 history and current files.
-// It never contacts a media server or sends a refresh.
+// Package arr sends Radarr, Sonarr and Lidarr requests and imports inventory.
 package arr
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -21,6 +23,10 @@ import (
 )
 
 var (
+	// ErrInvalidAddress identifies a malformed connection URL.
+	ErrInvalidAddress = errors.New("invalid arr address")
+	// ErrInvalidRequest identifies a request that could not be constructed.
+	ErrInvalidRequest = errors.New("invalid arr request")
 	// ErrUnreachable identifies an arr transport or service availability failure.
 	ErrUnreachable = errors.New("arr unreachable")
 	// ErrUnauthorized identifies rejected arr credentials.
@@ -33,9 +39,79 @@ var (
 	ErrTimeout = errors.New("arr request timed out")
 )
 
-// A body read must finish too, including after a proxy has flushed headers.
-// Two minutes leaves room for library responses within the 15-minute cadence.
-const requestTimeout = 2 * time.Minute
+// RequestTimeout bounds inventory and request actions through the body read.
+const RequestTimeout = 2 * time.Minute
+
+// Request describes one Arr API call. Body, when present, is encoded as JSON.
+type Request struct {
+	Method   string
+	Endpoint string
+	Query    url.Values
+	Body     any
+}
+
+// Send performs one exchange without following redirects. The caller supplies
+// the deadline and guarded transport and owns the response body on success.
+func (r Request) Send(ctx context.Context, transport http.RoundTripper, baseURL, key string) (*http.Response, error) {
+	base, err := url.Parse(baseURL)
+	if err != nil {
+		return nil, ErrInvalidAddress
+	}
+	address := base.JoinPath(r.Endpoint)
+	query := address.Query()
+	maps.Copy(query, r.Query)
+	address.RawQuery = query.Encode()
+	return send(ctx, transport, r.Method, address.String(), key, r.Body)
+}
+
+// SystemStatus tests the configured address as-is, including any proxy query.
+// The caller supplies the deadline and closes the response body.
+func SystemStatus(ctx context.Context, transport http.RoundTripper, c store.Connection, key string) (*http.Response, error) {
+	endpoint := "/api/v3/system/status"
+	if c.Kind == "lidarr" {
+		endpoint = "/api/v1/system/status"
+	}
+	address, err := url.JoinPath(c.URL, endpoint)
+	if err != nil {
+		return nil, ErrInvalidAddress
+	}
+	return send(ctx, transport, http.MethodGet, address, key, nil)
+}
+
+func send(ctx context.Context, transport http.RoundTripper, method, address, key string, input any) (*http.Response, error) {
+	var body io.Reader
+	if input != nil {
+		data, err := json.Marshal(input)
+		if err != nil {
+			return nil, err
+		}
+		body = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, address, body)
+	if err != nil {
+		return nil, ErrInvalidRequest
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("X-Api-Key", key)
+	if input != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if req.URL.User != nil {
+		password, _ := req.URL.User.Password()
+		req.SetBasicAuth(req.URL.User.Username(), password)
+	}
+	if transport == nil {
+		transport = http.DefaultTransport
+	}
+	response, err := transport.RoundTrip(req)
+	if errors.Is(err, store.ErrPaused) {
+		return nil, store.ErrPaused
+	}
+	if err != nil {
+		return nil, ErrUnreachable
+	}
+	return response, nil
+}
 
 // Error carries a stable category and status without upstream text or secrets.
 type Error struct {
@@ -64,28 +140,8 @@ type client struct {
 func (c client) read(ctx context.Context, endpoint string, query url.Values, target any) error {
 	ctx, cancel := context.WithTimeout(ctx, c.requestTimeout)
 	defer cancel()
-	base, err := url.Parse(c.connection.URL)
-	if err != nil {
-		return &Error{Kind: ErrUnreachable}
-	}
-	address := base.JoinPath(endpoint)
-	values := address.Query()
-	for key, value := range query {
-		values[key] = value
-	}
-	address.RawQuery = values.Encode()
-	r, err := http.NewRequestWithContext(ctx, http.MethodGet, address.String(), nil)
-	if err != nil {
-		return &Error{Kind: ErrUnreachable}
-	}
-	r.Header.Set("Accept", "application/json")
-	r.Header.Set("X-Api-Key", c.credential)
-	if address.User != nil {
-		password, _ := address.User.Password()
-		r.SetBasicAuth(address.User.Username(), password)
-	}
-	// One exchange, without redirects. The context bounds headers and body.
-	response, err := c.transport.RoundTrip(r)
+	request := Request{Method: http.MethodGet, Endpoint: endpoint, Query: query}
+	response, err := request.Send(ctx, c.transport, c.connection.URL, c.credential)
 	if err != nil {
 		if errors.Is(err, store.ErrPaused) {
 			return store.ErrPaused

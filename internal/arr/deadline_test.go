@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -17,6 +18,39 @@ import (
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
+
+func TestPollRequestDeadline(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+		want   time.Duration
+	}{
+		{"request timeout", time.Minute, timeout},
+		{"earlier caller deadline", 250 * time.Millisecond, 125 * time.Millisecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				db := reviewStore(t)
+				c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", URL: "https://sonarr.invalid"}, "key")
+				require.NoError(t, err)
+				var remaining time.Duration
+				poller := arr.New(db, zerolog.Nop(), reviewTransport(func(r *http.Request) (*http.Response, error) {
+					deadline, ok := r.Context().Deadline()
+					require.True(t, ok)
+					remaining = time.Until(deadline)
+					return nil, context.Canceled
+				}))
+				require.Equal(t, 2*time.Minute, poller.SetRequestTimeoutForTest(timeout))
+				ctx, cancel := context.WithTimeout(t.Context(), tc.budget)
+				defer cancel()
+				time.Sleep(125 * time.Millisecond)
+				require.Error(t, poller.Poll(ctx, c.ID))
+				require.Equal(t, tc.want, remaining)
+			})
+		})
+	}
+}
 
 func TestBodyDeadlineReleasesArrAndPreservesOtherPolls(t *testing.T) {
 	const timeout = 500 * time.Millisecond
@@ -67,7 +101,6 @@ func TestBodyDeadlineReleasesArrAndPreservesOtherPolls(t *testing.T) {
 				}))
 				require.Equal(t, 2*time.Minute, poller.SetRequestTimeoutForTest(timeout), "production requests default to two minutes")
 				done := make(chan error, 1)
-				began := time.Now()
 				go func() { done <- poller.Poll(ctx, c.ID) }()
 				defer func() {
 					cancel()
@@ -79,22 +112,19 @@ func TestBodyDeadlineReleasesArrAndPreservesOtherPolls(t *testing.T) {
 					t.Fatal("arr never flushed its response headers")
 				}
 				deadline := <-deadlines
-				// Without a request deadline this fails promptly, then cleanup
-				// cancels the actual hanging read instead of wedging the suite.
 				require.False(t, deadline.IsZero(), "a body stalled after headers needs a per-request deadline")
-				require.InDelta(t, timeout.Seconds(), deadline.Sub(began).Seconds(), 0.1)
+				require.LessOrEqual(t, time.Until(deadline), timeout)
 				healthyStarted := time.Now()
 				require.NoError(t, poller.Poll(ctx, other.ID))
 				require.Less(t, time.Since(healthyStarted), time.Second, "one hung arr cannot block another")
 				select {
 				case err := <-done:
-					// Preserve the completion for cleanup's join.
 					done <- err
 					require.ErrorIs(t, err, arr.ErrTimeout)
 				case <-time.After(time.Until(deadline) + 5*time.Second):
 					t.Fatal("headers arrived, but the body outlived the request deadline")
 				}
-				require.Less(t, time.Since(began), timeout+5*time.Second)
+				require.WithinRange(t, time.Now(), deadline, deadline.Add(5*time.Second))
 				status, err := db.Connection(ctx, c.ID)
 				require.NoError(t, err)
 				require.NotNil(t, status.Health)
