@@ -586,7 +586,7 @@ func (s *Service) submit(w http.ResponseWriter, r *http.Request) {
 		fail(w, 500, err)
 		return
 	}
-	value, readErr := s.movieRead(r.Context(), record, s.newRequestCatalog(r.Context()))
+	value, readErr := movieRead(record, s.submittedCatalog(r.Context(), record.OwnerID, store.SavedRequest{ID: record.ID, Movie: &record}))
 	if readErr != nil {
 		s.log.Error().Err(readErr).Str("requestId", record.ID).Str("kind", "movie").Msg("Saved request enrichment failed")
 	}
@@ -761,23 +761,31 @@ func (s *Service) attachMovie(ctx context.Context, c store.Connection, key strin
 }
 
 func (s *Service) get(w http.ResponseWriter, r *http.Request) {
-	record, err := s.db.MovieRequest(r.Context(), chi.URLParam(r, "id"), auth.CurrentUserID(r.Context()))
+	rows, catalog, err := s.savedRequests(r.Context(), auth.CurrentUserID(r.Context()), store.RequestFilter{RequestID: chi.URLParam(r, "id")})
 	if err != nil {
-		series, seriesErr := s.db.SeriesRequest(r.Context(), chi.URLParam(r, "id"), auth.CurrentUserID(r.Context()))
-		if seriesErr != nil {
-			s.getMusic(w, r)
-			return
-		}
-		catalog := s.newRequestCatalog(r.Context())
-		value, err := s.seriesRead(r.Context(), series, catalog)
+		respondRequest(w, nil, err)
+		return
+	}
+	if len(rows) == 0 {
+		s.getMusic(w, r)
+		return
+	}
+	row := rows[0]
+	if row.DecodeErr != nil {
+		respondRequest(w, nil, row.DecodeErr)
+		return
+	}
+	if row.Series != nil {
+		series := *row.Series
+		value, err := seriesRead(series, catalog)
 		if err == nil {
 			s.videoLinks(r.Context(), "tvdb:"+strconv.FormatInt(series.TVDBID, 10), &value.requestInfo, catalog)
 		}
 		respondRequest(w, value, err)
 		return
 	}
-	catalog := s.newRequestCatalog(r.Context())
-	value, err := s.movieRead(r.Context(), record, catalog)
+	record := *row.Movie
+	value, err := movieRead(record, catalog)
 	if err == nil {
 		s.videoLinks(r.Context(), "tmdb:"+strconv.FormatInt(record.TMDBID, 10), &value.requestInfo, catalog)
 	}

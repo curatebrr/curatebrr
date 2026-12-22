@@ -352,8 +352,17 @@ func (s *Store) ConfirmAlbum(ctx context.Context, check AlbumCheck, at time.Time
 // for albums whose first Plex confirmation may be after since. It excludes earlier
 // UTC seconds; callers must compare each album's earliest confirmation exactly.
 func (s *Store) AlbumConfirmations(ctx context.Context, since time.Time) ([]AlbumConfirmation, error) {
+	return albumConfirmations(ctx, s.db, since)
+}
+
+// AlbumConfirmations reads candidate Plex album arrivals in this snapshot.
+func (r *RequestSnapshot) AlbumConfirmations(ctx context.Context, since time.Time) ([]AlbumConfirmation, error) {
+	return albumConfirmations(ctx, r.tx, since)
+}
+
+func albumConfirmations(ctx context.Context, db queryer, since time.Time) ([]AlbumConfirmation, error) {
 	floor := since.UTC().Format("2006-01-02T15:04:05")
-	rows, err := s.db.QueryContext(ctx, `SELECT a.connection_id, a.release_group, a.server_id, a.arr_generation, a.server_revision,
+	rows, err := db.QueryContext(ctx, `SELECT a.connection_id, a.release_group, a.server_id, a.arr_generation, a.server_revision,
 	 a.artist_id, a.artist_name, a.title, a.confirmed_at, a.observed_tracks, a.expected_tracks, COALESCE(a.library_id, ''), a.query_route, a.release_id FROM album_confirmations a
 	 JOIN connections l ON l.id = a.connection_id AND l.arr_generation = a.arr_generation
 	 JOIN connections m ON m.id = a.server_id AND m.revision = a.server_revision

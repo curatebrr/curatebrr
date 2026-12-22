@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"maps"
 )
 
 // RequestWatch summarizes completed plays across media servers, or is absent when none match.
@@ -18,7 +19,7 @@ type RequestWatch struct {
 
 // MovieRequestWatch reads movie completion and the most recent viewer without changing acquisition evidence.
 func (s *Store) MovieRequestWatch(ctx context.Context, tmdbID int64) (*RequestWatch, error) {
-	summaries, err := s.requestWatches(ctx, `SELECT '' AS id,? AS identity,1 AS total,'[]' AS seasons`, []any{tmdbID}, false)
+	summaries, err := requestWatches(ctx, s.db, `SELECT '' AS id,? AS identity,1 AS total,'[]' AS seasons`, []any{tmdbID}, false)
 	return summaries[""], err
 }
 
@@ -31,28 +32,33 @@ func (s *Store) SeriesRequestWatch(ctx context.Context, tvdbID int64, seasons []
 	if err != nil {
 		return nil, err
 	}
-	summaries, err := s.requestWatches(ctx, `SELECT '' AS id,? AS identity,? AS total,? AS seasons`, []any{tvdbID, total, string(scope)}, true)
+	summaries, err := requestWatches(ctx, s.db, `SELECT '' AS id,? AS identity,? AS total,? AS seasons`, []any{tvdbID, total, string(scope)}, true)
 	return summaries[""], err
 }
 
-// OwnerRequestWatches batches movie and series summaries in two indexed reads.
-func (s *Store) OwnerRequestWatches(ctx context.Context, owner string) (map[string]*RequestWatch, error) {
-	movies, err := s.requestWatches(ctx, `SELECT id,tmdb_id AS identity,1 AS total,'[]' AS seasons FROM requests WHERE owner_id=?`, []any{owner}, false)
-	if err != nil {
-		return nil, err
+// OwnerRequestWatches summarizes playback for the same owner and title filter as SavedRequests.
+func (r *RequestSnapshot) OwnerRequestWatches(ctx context.Context, owner string, filter RequestFilter) (map[string]*RequestWatch, error) {
+	result := map[string]*RequestWatch{}
+	for _, series := range []bool{false, true} {
+		where, args, ok := filter.match(owner, series)
+		if !ok {
+			continue
+		}
+		query := "SELECT id,tmdb_id AS identity,1 AS total,'[]' AS seasons FROM requests"
+		if series {
+			query = "SELECT id,tvdb_id AS identity,COALESCE(json_extract(progress,'$.total'),0) AS total,seasons FROM series_requests"
+		}
+		rows, err := requestWatches(ctx, r.tx, query+where, args, series)
+		if err != nil {
+			return nil, err
+		}
+		maps.Copy(result, rows)
 	}
-	series, err := s.requestWatches(ctx, `SELECT id,tvdb_id AS identity,COALESCE(json_extract(progress,'$.total'),0) AS total,seasons FROM series_requests WHERE owner_id=?`, []any{owner}, true)
-	if err != nil {
-		return nil, err
-	}
-	for id, summary := range series {
-		movies[id] = summary
-	}
-	return movies, nil
+	return result, nil
 }
 
 // Seek distinct viewers and episode pairs through indexes, skipping repeat plays.
-func (s *Store) requestWatches(ctx context.Context, requested string, args []any, series bool) (map[string]*RequestWatch, error) {
+func requestWatches(ctx context.Context, db queryer, requested string, args []any, series bool) (map[string]*RequestWatch, error) {
 	identity := "tmdb_id"
 	scope := " AND " + eligiblePlay
 	episodes := ""
@@ -72,7 +78,7 @@ func (s *Store) requestWatches(ctx context.Context, requested string, args []any
 		watched = "e.watched"
 		episodeJoin = " JOIN episode_counts e ON e.request_id=r.id"
 	}
-	rows, err := s.db.QueryContext(ctx, `WITH RECURSIVE requested AS MATERIALIZED (`+requested+`),
+	rows, err := db.QueryContext(ctx, `WITH RECURSIVE requested AS MATERIALIZED (`+requested+`),
  viewer_ids(request_id,identity,seasons,viewer_id) AS (
  SELECT r.id,r.identity,r.seasons,(SELECT MIN(p.viewer_id) FROM watch_plays p WHERE p.`+identity+`=r.identity AND p.completed=TRUE`+scope+`) FROM requested r
  UNION ALL

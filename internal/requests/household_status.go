@@ -4,8 +4,10 @@ package requests
 
 import (
 	"context"
+	"maps"
 	"slices"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -31,14 +33,31 @@ func (s *Service) householdStatuses(ctx context.Context, requester string, appro
 	if len(approved) == 0 {
 		return statuses, nil
 	}
-	catalog := s.newRequestCatalog(ctx)
-	if catalog.err != nil {
-		return nil, catalog.err
-	}
-	if len(catalog.servers) == 0 && len(catalog.fileServers) == 0 {
-		return statuses, nil
-	}
-	receipts, err := s.householdEvidence(ctx, requester, catalog)
+	var catalog *requestCatalog
+	var receipts map[store.HouseholdReceipt]*store.HouseholdEvidence
+	err := s.db.ReadRequests(ctx, func(snapshot *store.RequestSnapshot) error {
+		catalog = s.catalogFor(snapshot, groups.Requests)
+		if len(catalog.servers)+len(catalog.fileServers) == 0 {
+			return nil
+		}
+		var err error
+		ids := map[string]bool{}
+		for _, a := range approved {
+			source := catalog.connections[a.Destination.ConnectionID]
+			if source.Kind == arrKind(a.Kind) && source.ArrGeneration == a.Destination.Generation {
+				ids[a.RequestID] = true
+			}
+		}
+		receipts, err = snapshot.HouseholdEvidence(ctx, requester, slices.Collect(maps.Keys(ids)))
+		if err != nil || len(receipts) == 0 {
+			return err
+		}
+		var files []store.ArrFile
+		for _, receipt := range receipts {
+			files = append(files, receipt.Files...)
+		}
+		return catalog.loadCatalogs(ctx, snapshot, files, nil)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -49,39 +68,6 @@ func (s *Service) householdStatuses(ctx context.Context, requester string, appro
 		}
 	}
 	return statuses, nil
-}
-
-func (s *Service) householdEvidence(ctx context.Context, requester string, catalog *requestCatalog) (map[store.HouseholdReceipt]*store.HouseholdEvidence, error) {
-	if len(catalog.servers) == 0 {
-		return s.db.HouseholdEvidence(ctx, requester)
-	}
-	times, err := s.db.RequestCompareTimes(ctx)
-	if err != nil {
-		return nil, err
-	}
-	catalog.compareTimes = times
-	for {
-		receipts, err := s.db.HouseholdEvidence(ctx, requester)
-		if err != nil || len(receipts) == 0 {
-			return receipts, err
-		}
-		var files []store.ArrFile
-		for _, receipt := range receipts {
-			files = append(files, receipt.Files...)
-		}
-		for _, server := range catalog.servers {
-			if err := s.loadRequestCatalog(ctx, server, files, store.CatalogIdentity{}); err != nil {
-				return nil, err
-			}
-		}
-		times, err := s.db.RequestCompareTimes(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if !catalog.comparisonsChanged(times) {
-			return receipts, nil
-		}
-	}
 }
 
 func (catalog *requestCatalog) householdAvailable(a store.Approval, receipt *store.HouseholdEvidence) bool {

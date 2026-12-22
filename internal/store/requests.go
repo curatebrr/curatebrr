@@ -150,7 +150,7 @@ func (s *Store) BeginMovieRequest(ctx context.Context, r MovieRequest) (MovieReq
 
 const requestColumns = `id, owner_id, connection_id, arr_generation, tmdb_id, quality_profile_id, root_folder_path, movie, state, action, problem, created_at, updated_at`
 
-func readMovieRequest(row *sql.Row) (MovieRequest, error) {
+func readMovieRequest(row requestRow) (MovieRequest, error) {
 	var r MovieRequest
 	var movie string
 	err := row.Scan(&r.ID, &r.OwnerID, &r.ConnectionID, &r.ArrGeneration, &r.TMDBID, &r.QualityProfileID, &r.RootFolderPath, &movie, &r.State, &r.Action, &r.Problem, &r.CreatedAt, &r.UpdatedAt)

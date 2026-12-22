@@ -471,6 +471,14 @@ func (s *Store) Connections(ctx context.Context) (_ []Connection, err error) {
 		return nil, err
 	}
 	defer rollbackConnection(tx, &err)
+	all, err := s.connections(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	return all, tx.Commit()
+}
+
+func (s *Store) connections(ctx context.Context, tx *sql.Tx) ([]Connection, error) {
 	rows, err := tx.QueryContext(ctx, "SELECT "+connectionColumns+", webhook_auth, arr_generation, arr_removal_revision FROM connections ORDER BY id")
 	if err != nil {
 		return nil, err
@@ -504,7 +512,7 @@ func (s *Store) Connections(ctx context.Context) (_ []Connection, err error) {
 			return nil, err
 		}
 	}
-	return all, tx.Commit()
+	return all, nil
 }
 
 func (s *Store) readWebhookCredentials(id string, encrypted []byte) (*WebhookCredentials, error) {

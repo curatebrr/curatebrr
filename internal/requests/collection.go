@@ -228,9 +228,13 @@ func (s *Service) submitCollection(w http.ResponseWriter, r *http.Request, c sto
 		result.Monitoring, result.Problem = "failed", err.Error()
 	}
 	values := make([]movieRecord, 0, len(records))
-	catalog := s.newRequestCatalog(r.Context())
+	rows := make([]store.SavedRequest, len(records))
+	for i := range records {
+		rows[i] = store.SavedRequest{ID: records[i].ID, Movie: &records[i]}
+	}
+	catalog := s.submittedCatalog(r.Context(), owner, rows...)
 	for _, record := range records {
-		value, err := s.movieRead(r.Context(), record, catalog)
+		value, err := movieRead(record, catalog)
 		if err != nil {
 			s.log.Error().Err(err).Str("requestId", record.ID).Str("kind", "movie").Msg("Saved request enrichment failed")
 		}

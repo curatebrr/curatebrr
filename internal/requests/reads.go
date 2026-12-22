@@ -68,7 +68,7 @@ type musicRecord struct {
 	requestInfo
 }
 
-func (s *Service) movieRead(ctx context.Context, record store.MovieRequest, catalog *requestCatalog) (movieRecord, error) {
+func movieRead(record store.MovieRequest, catalog *requestCatalog) (movieRecord, error) {
 	var movie Movie
 	if err := json.Unmarshal(record.Movie, &movie); err != nil {
 		return movieRecord{}, err
@@ -82,23 +82,14 @@ func (s *Service) movieRead(ctx context.Context, record store.MovieRequest, cata
 		record.Movie = data
 	}
 	info := requestInfo{Kind: "movie", Title: movie.Title, PosterURL: movie.PosterURL}
-	evidence, err := s.libraryInfo(ctx, record.ConnectionID, record.ArrGeneration, "tmdb:"+strconv.FormatInt(record.TMDBID, 10), movie.ID, movie.TitleSlug, nil, &info, catalog)
+	evidence, err := libraryInfo(record.ConnectionID, record.ArrGeneration, "tmdb:"+strconv.FormatInt(record.TMDBID, 10), movie.ID, movie.TitleSlug, nil, &info, catalog)
 	if err == nil {
-		err = s.videoProgress(ctx, evidence, record.State, record.Problem, movie.ID, record.CreatedAt, nil, &info, catalog)
+		err = videoProgress(evidence, record.State, record.Problem, movie.ID, record.CreatedAt, nil, &info, catalog)
 	}
-	watch := catalog.watches[record.ID]
-	var watchErr error
-	if !catalog.watchesLoaded && catalog.runtime.Option(groups.Playback, groups.Recording) {
-		watch, watchErr = s.db.MovieRequestWatch(ctx, record.TMDBID)
-	}
-	if watchErr != nil {
-		s.log.Error().Err(watchErr).Str("requestId", record.ID).Msg("Request watched progress unavailable")
-	} else {
-		info.Watch = watch
-	}
+	info.Watch = catalog.watches[record.ID]
 	return movieRecord{record, info}, err
 }
-func (s *Service) seriesRead(ctx context.Context, record store.SeriesRequest, catalog *requestCatalog) (seriesRecord, error) {
+func seriesRead(record store.SeriesRequest, catalog *requestCatalog) (seriesRecord, error) {
 	var series Series
 	if err := json.Unmarshal(record.Series, &series); err != nil {
 		return seriesRecord{}, err
@@ -112,24 +103,12 @@ func (s *Service) seriesRead(ctx context.Context, record store.SeriesRequest, ca
 		record.Series = data
 	}
 	info := requestInfo{Kind: "series", Title: series.Title, PosterURL: series.PosterURL}
-	scope := &record.Progress
-	if !record.AllSeasons && len(record.Seasons) == 0 {
-		scope = nil
-	}
-	evidence, err := s.libraryInfo(ctx, record.ConnectionID, record.ArrGeneration, "tvdb:"+strconv.FormatInt(record.TVDBID, 10), series.ID, series.TitleSlug, scope, &info, catalog)
+	scope := seriesScope(&record)
+	evidence, err := libraryInfo(record.ConnectionID, record.ArrGeneration, "tvdb:"+strconv.FormatInt(record.TVDBID, 10), series.ID, series.TitleSlug, scope, &info, catalog)
 	if err == nil {
-		err = s.videoProgress(ctx, evidence, record.State, record.Problem, series.ID, record.CreatedAt, &record, &info, catalog)
+		err = videoProgress(evidence, record.State, record.Problem, series.ID, record.CreatedAt, &record, &info, catalog)
 	}
-	watch := catalog.watches[record.ID]
-	var watchErr error
-	if !catalog.watchesLoaded && catalog.runtime.Option(groups.Playback, groups.Recording) {
-		watch, watchErr = s.db.SeriesRequestWatch(ctx, record.TVDBID, record.Seasons, record.Progress.Total)
-	}
-	if watchErr != nil {
-		s.log.Error().Err(watchErr).Str("requestId", record.ID).Msg("Request watched progress unavailable")
-	} else {
-		info.Watch = watch
-	}
+	info.Watch = catalog.watches[record.ID]
 	return seriesRecord{record, info}, err
 }
 func musicRead(record store.MusicRequest, access groups.SourceAccess) (musicRecord, error) {
@@ -163,7 +142,7 @@ func musicRead(record store.MusicRequest, access groups.SourceAccess) (musicReco
 	return musicRecord{record, info}, nil
 }
 
-func (s *Service) libraryInfo(ctx context.Context, connectionID string, generation int64, identity string, arrID int64, slug string, scope *store.SeriesProgress, info *requestInfo, catalog *requestCatalog) (videoEvidence, error) {
+func libraryInfo(connectionID string, generation int64, identity string, arrID int64, slug string, scope *store.SeriesProgress, info *requestInfo, catalog *requestCatalog) (videoEvidence, error) {
 	var evidence videoEvidence
 	if catalog.err != nil {
 		return evidence, catalog.err
@@ -179,39 +158,16 @@ func (s *Service) libraryInfo(ctx context.Context, connectionID string, generati
 	if c.Kind != kind || c.ArrGeneration != generation {
 		return evidence, nil
 	}
-	if len(catalog.servers) == 0 {
-		return s.titleEvidence(ctx, c, identity, arrID, slug, scope, info, catalog)
+	item := catalog.videos[c.ID][identity]
+	if item == nil {
+		return evidence, nil
 	}
-	if catalog.compareTimes == nil {
-		catalog.compareTimes, catalog.err = s.db.RequestCompareTimes(ctx)
-		if catalog.err != nil {
-			return evidence, catalog.err
-		}
+	if item.DecodeErr != nil {
+		return evidence, item.DecodeErr
 	}
-	for {
-		detail := *info
-		evidence, err := s.titleEvidence(ctx, c, identity, arrID, slug, scope, &detail, catalog)
-		if err != nil {
-			return evidence, err
-		}
-		times, err := s.db.RequestCompareTimes(ctx)
-		if err != nil {
-			catalog.err = err
-			return videoEvidence{}, err
-		}
-		if !catalog.comparisonsChanged(times) {
-			*info = detail
-			return evidence, nil
-		}
-	}
-}
-
-func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identity string, arrID int64, slug string, scope *store.SeriesProgress, info *requestInfo, catalog *requestCatalog) (videoEvidence, error) {
-	evidence := videoEvidence{source: c}
-	title, err := s.db.RequestTitle(ctx, c, identity)
-	if err != nil {
-		return evidence, err
-	}
+	evidence.source = c
+	evidence.events = item.Events
+	title := item.Title
 	if title != nil {
 		arrID = title.ID
 		switch {
@@ -227,16 +183,14 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 		info.ArrURL = musicLink(c, info.Kind, slug)
 	}
 	if title == nil {
-		return evidence, s.catalogAgreement(ctx, c, store.ArrTitle{ExternalID: identity}, scope, info, catalog)
+		catalogAgreement(c, store.ArrTitle{ExternalID: identity}, scope, info, catalog)
+		return evidence, nil
 	}
 	evidence.title = title
 	if len(catalog.servers) == 0 && len(catalog.fileServers) == 0 {
 		return evidence, nil
 	}
-	observations, err := s.db.RequestConfirmations(ctx, c, title.ID)
-	if err != nil {
-		return evidence, err
-	}
+	observations := item.Observations
 	for i := range observations {
 		observation := &observations[i]
 		if observation.Title.ExternalID != identity {
@@ -266,41 +220,54 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 		}
 		info.MediaServers = append(info.MediaServers, requestServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), Status: requestServerStatus(state), LibraryID: observation.LibraryID, receipt: observation})
 	}
-	return evidence, s.catalogAgreement(ctx, c, *title, scope, info, catalog)
+	catalogAgreement(c, *title, scope, info, catalog)
+	return evidence, nil
 }
 
 func (s *Service) titleStatus(w http.ResponseWriter, r *http.Request) {
 	connectionID := r.URL.Query().Get("connectionId")
-	catalog := s.newRequestCatalog(r.Context())
-	if catalog.err != nil {
-		respondRequest(w, nil, catalog.err)
+	identity := r.URL.Query().Get("identity")
+	provider, id, valid := strings.Cut(identity, ":")
+	number, parseErr := strconv.ParseInt(id, 10, 64)
+	var catalog *requestCatalog
+	var c store.Connection
+	var refreshOnly bool
+	err := s.db.ReadRequests(r.Context(), func(snapshot *store.RequestSnapshot) error {
+		catalog = s.catalogFor(snapshot, groups.Requests)
+		c = catalog.connections[connectionID]
+		if c.ID == "" && catalog.runtime.Allows(groups.Refreshes, connectionID) {
+			for _, source := range snapshot.Connections {
+				if source.ID == connectionID {
+					c = source
+					refreshOnly = true
+					catalog = &requestCatalog{runtime: snapshot.Runtime, connections: map[string]store.Connection{connectionID: c}}
+					break
+				}
+			}
+		}
+		if c.ID == "" || !valid || parseErr != nil || number <= 0 {
+			return nil
+		}
+		return catalog.loadVideos(r.Context(), snapshot, []videoLookup{{source: c.ID, generation: c.ArrGeneration, identity: identity}})
+	})
+	if err != nil {
+		respondRequest(w, nil, err)
 		return
 	}
-	c, ok := catalog.connections[connectionID]
-	refreshOnly := !ok && catalog.runtime.Allows(groups.Refreshes, connectionID)
-	if refreshOnly {
-		var err error
-		c, err = s.db.Connection(r.Context(), connectionID)
-		ok = err == nil
-		catalog = &requestCatalog{runtime: catalog.runtime, connections: map[string]store.Connection{connectionID: c}}
-	}
-	if !ok {
+	if c.ID == "" {
 		fail(w, 404, errors.New("arr connection unavailable"))
 		return
 	}
-	identity := r.URL.Query().Get("identity")
-	provider, id, valid := strings.Cut(identity, ":")
-	number, err := strconv.ParseInt(id, 10, 64)
 	kind := "movie"
 	if c.Kind == "sonarr" {
 		kind = "series"
 	}
-	if !valid || err != nil || number <= 0 || (c.Kind != "radarr" && c.Kind != "sonarr") || (c.Kind == "radarr" && provider != "tmdb") || (c.Kind == "sonarr" && provider != "tvdb") {
+	if !valid || parseErr != nil || number <= 0 || (c.Kind != "radarr" && c.Kind != "sonarr") || (c.Kind == "radarr" && provider != "tmdb") || (c.Kind == "sonarr" && provider != "tvdb") {
 		fail(w, 400, errors.New("choose a movie or series identity for this arr"))
 		return
 	}
 	info := requestInfo{Kind: kind}
-	evidence, err := s.libraryInfo(r.Context(), c.ID, c.ArrGeneration, identity, 0, r.URL.Query().Get("slug"), nil, &info, catalog)
+	evidence, err := libraryInfo(c.ID, c.ArrGeneration, identity, 0, r.URL.Query().Get("slug"), nil, &info, catalog)
 	if refreshOnly && evidence.title != nil {
 		info.Title = evidence.title.Name
 	}
@@ -331,53 +298,38 @@ func respondRequest(w http.ResponseWriter, value any, err error) {
 }
 
 func (s *Service) list(w http.ResponseWriter, r *http.Request) {
-	owner := auth.CurrentUserID(r.Context())
-	refs, err := s.db.OwnerRequests(r.Context(), owner)
-	if err != nil {
-		fail(w, 500, errors.New("saved requests unavailable"))
-		return
+	ctx := r.Context()
+	owner := auth.CurrentUserID(ctx)
+	var filter store.RequestFilter
+	if values, ok := r.URL.Query()["identity"]; ok {
+		provider, id, _ := strings.Cut(values[0], ":")
+		number, err := strconv.ParseInt(id, 10, 64)
+		if len(values) != 1 || err != nil || number <= 0 || strconv.FormatInt(number, 10) != id || provider != "tmdb" && provider != "tvdb" {
+			fail(w, 400, errors.New("choose one movie or series identity"))
+			return
+		}
+		filter = store.RequestFilter{ID: number, Series: provider == "tvdb"}
 	}
-	catalog := s.newRequestCatalog(r.Context())
-	if catalog.err != nil {
+	rows, catalog, err := s.savedRequests(ctx, owner, filter)
+	if err != nil {
 		fail(w, 500, errors.New("saved request metadata unavailable"))
 		return
 	}
-	catalog.watchesLoaded = true
-	if catalog.runtime.Option(groups.Playback, groups.Recording) {
-		catalog.watches, err = s.db.OwnerRequestWatches(r.Context(), owner)
-	}
-	if err != nil {
-		s.log.Error().Err(err).Msg("Request watched progress unavailable")
-	}
-	result := make([]any, 0, len(refs))
-	for _, ref := range refs {
+	result := make([]any, 0, len(rows))
+	for _, row := range rows {
 		var value any
-		switch ref.Kind {
-		case "movie":
-			var record store.MovieRequest
-			record, err = s.db.MovieRequest(r.Context(), ref.ID, owner)
-			if err == nil {
-				value, err = s.movieRead(r.Context(), record, catalog)
-			}
-		case "series":
-			var record store.SeriesRequest
-			record, err = s.db.SeriesRequest(r.Context(), ref.ID, owner)
-			if err == nil {
-				value, err = s.seriesRead(r.Context(), record, catalog)
-			}
+		switch {
+		case row.DecodeErr != nil:
+			err = row.DecodeErr
+		case row.Movie != nil:
+			value, err = movieRead(*row.Movie, catalog)
+		case row.Series != nil:
+			value, err = seriesRead(*row.Series, catalog)
 		default:
-			var record store.MusicRequest
-			record, err = s.db.MusicRequest(r.Context(), ref.ID, owner)
-			if err == nil {
-				value, err = s.savedMusicRead(record, catalog)
-			}
+			value, err = s.savedMusicRead(*row.Music, catalog)
 		}
 		if err != nil {
-			if catalog.err != nil {
-				fail(w, 500, errors.New("saved request metadata unavailable"))
-				return
-			}
-			s.log.Error().Err(err).Str("requestId", ref.ID).Str("kind", ref.Kind).Msg("Saved request skipped")
+			s.log.Error().Err(err).Str("requestId", row.ID).Msg("Saved request skipped")
 			continue
 		}
 		result = append(result, value)
@@ -424,19 +376,11 @@ func (s *Service) savedMusicRead(record store.MusicRequest, catalog *requestCata
 	return musicRead(record, catalog.runtime.OutsideSources())
 }
 
-func (s *Service) catalogAgreement(ctx context.Context, source store.Connection, title store.ArrTitle, scope *store.SeriesProgress, info *requestInfo, catalog *requestCatalog) error {
+func catalogAgreement(source store.Connection, title store.ArrTitle, scope *store.SeriesProgress, info *requestInfo, catalog *requestCatalog) {
 	files := scopedFiles(title.Files, scope)
 	for _, entry := range catalog.servers {
 		server := entry.connection
-		if catalog.compareTimes != nil && catalog.compareTimes[server.ID] == "" {
-			entry.catalog = store.RequestCatalog{}
-			continue
-		}
 		identity := store.CatalogIdentity{ExternalID: title.ExternalID, Series: info.Kind == "series"}
-		if err := s.loadRequestCatalog(ctx, entry, files, identity); err != nil {
-			catalog.err = err
-			return err
-		}
 		snapshot := entry.catalog.LibraryCompare
 		if snapshot == nil || snapshot.ServerRevision != server.Revision {
 			continue
@@ -468,8 +412,6 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			}
 			agreeing[key.LibraryID] = previous.Combine(result)
 		}
-		// Each season can have its own receipt, even in the same library.
-		// Only a newer match for its own files can replace an Unknown result.
 		if len(matches) > 0 {
 			for i := range info.MediaServers {
 				row := &info.MediaServers[i]
@@ -488,7 +430,7 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 				statuses[library] = requestServerMatched
 			}
 		}
-		identityLibraries := entry.catalog.Libraries
+		identityLibraries := entry.catalog.Libraries[identity]
 		for _, library := range identityLibraries {
 			if slices.Contains(server.SelectedLibraries, library) && statuses[library] == "" {
 				statuses[library] = requestServerPresent
@@ -508,7 +450,6 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			info.MediaServers = append(info.MediaServers, requestServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), Status: statuses[library], InLibrary: identityMatched, LibraryID: library})
 		}
 	}
-	return nil
 }
 
 func (row requestServer) filesMatch(matches map[store.ArrFile]string, scope *store.SeriesProgress) bool {
@@ -530,4 +471,30 @@ func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []st
 	server.Libraries = libraries
 	library := connections.VideoLibrary(server, mapped)
 	return store.CatalogPath{LibraryID: library, Path: mapped}, library != ""
+}
+
+func (s *Service) savedRequests(ctx context.Context, owner string, filter store.RequestFilter) ([]store.SavedRequest, *requestCatalog, error) {
+	var rows []store.SavedRequest
+	var catalog *requestCatalog
+	err := s.db.ReadRequests(ctx, func(snapshot *store.RequestSnapshot) error {
+		var err error
+		rows, err = snapshot.SavedRequests(ctx, owner, filter)
+		if err != nil {
+			return err
+		}
+		catalog = s.catalogFor(snapshot, groups.Requests)
+		return s.prepareSaved(ctx, snapshot, catalog, rows, owner, filter)
+	})
+	return rows, catalog, err
+}
+
+func (s *Service) prepareSaved(ctx context.Context, snapshot *store.RequestSnapshot, catalog *requestCatalog, rows []store.SavedRequest, owner string, filter store.RequestFilter) error {
+	var err error
+	if catalog.runtime.Option(groups.Playback, groups.Recording) {
+		catalog.watches, err = snapshot.OwnerRequestWatches(ctx, owner, filter)
+		if err != nil {
+			s.log.Error().Err(err).Msg("Request watched progress unavailable")
+		}
+	}
+	return catalog.loadVideos(ctx, snapshot, savedVideos(rows))
 }
