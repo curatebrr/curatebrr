@@ -125,6 +125,7 @@ function serve(
   vi.stubGlobal(
     "EventSource",
     class extends EventTarget {
+      static readonly CLOSED = 2
       onopen: (() => void) | null = null
       onerror: (() => void) | null = null
       onmessage: (() => void) | null = null

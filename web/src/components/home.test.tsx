@@ -242,6 +242,7 @@ function serve(routes: Routes = {}, options: { fail?: (keyof Routes)[]; hang?: (
   vi.stubGlobal(
     "EventSource",
     class extends EventTarget {
+      static readonly CLOSED = 2
       onopen: (() => void) | null = null
       onerror: (() => void) | null = null
       onmessage: (() => void) | null = null
@@ -271,26 +272,25 @@ function serve(routes: Routes = {}, options: { fail?: (keyof Routes)[]; hang?: (
       if (key && options.hang?.includes(key)) return never()
       if (key && options.fail?.includes(key)) return new Response(failed().body, { status: 500 })
       if (key) return ok(merged[key](query))
+      const groups = ownerGroups({
+        "silo-1": "silo",
+        "plex-1": "plex",
+        "radarr-1": "radarr",
+        "sonarr-1": "sonarr",
+        "lidarr-1": "lidarr",
+      })
       const data =
-        route === "/auth/status"
-          ? {
-              setupRequired: false,
-              authenticated: true,
-              groups: ownerGroups({
-                "silo-1": "silo",
-                "plex-1": "plex",
-                "radarr-1": "radarr",
-                "sonarr-1": "sonarr",
-                "lidarr-1": "lidarr",
-              }),
-            }
-          : route === "/api/auth/me"
-            ? { username: "owner" }
-            : route === "/api/servers"
-              ? { items: [] }
-              : route === "/api/mismatches"
-                ? { items: [], lastCompare: null }
-                : undefined
+        route === "/api/groups"
+          ? groups
+          : route === "/auth/status"
+            ? { setupRequired: false, authenticated: true, groups }
+            : route === "/api/auth/me"
+              ? { username: "owner" }
+              : route === "/api/servers"
+                ? { items: [] }
+                : route === "/api/mismatches"
+                  ? { items: [], lastCompare: null }
+                  : undefined
       if (data === undefined) throw new Error(`Unexpected request ${url}`)
       return ok(data)
     })

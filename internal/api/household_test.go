@@ -63,7 +63,7 @@ func TestHouseholdJourney(t *testing.T) {
 				return radarrResponse(500, "private-unexpected"), nil
 			}))
 			var err error
-			f.router, err = api.NewRouter(auth.New(f.db, false, auth.WithCookiePath(base)), nil, api.WithBaseURL(base), api.WithGroups(f.db, groups.Providers{TMDB: true}), api.WithRequests(f.requests.Routes()), api.WithHousehold(f.requests.HouseholdRoutes()))
+			f.router, err = api.NewRouter(auth.New(f.db, false, auth.WithCookiePath(base)), nil, api.WithBaseURL(base), api.WithGroups(f.db), api.WithRequests(f.requests.Routes()), api.WithHousehold(f.requests.HouseholdRoutes()))
 			require.NoError(t, err)
 			require.NoError(t, f.db.SaveTMDBKey(ctx, "private-key"))
 			require.NoError(t, f.db.SaveRequestRules(ctx, []store.RequestRule{{Name: "private-rule", Kind: "movie", ConnectionID: f.connection.ID, OriginalLanguage: "de", Tags: []store.RequestTag{{ID: 1, Label: "private-tag"}}}}))

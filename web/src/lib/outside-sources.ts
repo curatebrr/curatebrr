@@ -43,11 +43,19 @@ let current = permissions("")
 let sequence = 0
 let applied = 0
 
-export async function fetchWithSources(input: RequestInfo | URL, init?: RequestInit) {
+export function sourceUpdate() {
   const started = ++sequence
+  return (header: string) => {
+    if (started > applied) applySources(header, started)
+    return current.header === header
+  }
+}
+
+export async function fetchWithSources(input: RequestInfo | URL, init?: RequestInit) {
+  const update = sourceUpdate()
   const response = await fetch(input, init)
   const header = response.headers.get("Curatebrr-Sources")
-  if (header !== null && started > applied) applySources(header, started)
+  if (header !== null) update(header)
   return response
 }
 

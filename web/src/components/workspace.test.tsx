@@ -3031,9 +3031,13 @@ test("a session reset disconnects the restored owner view before clearing its ca
 })
 
 test("an owner response without groups starts no workspace reads", async () => {
+  let available = false
   const { requests } = serve(path =>
-    path === "/auth/status" ? { setupRequired: false, authenticated: true } : undefined
+    path === "/auth/status" && !available ? { setupRequired: false, authenticated: true } : undefined
   )
   await screen.findByRole("button", { name: "Settings unavailable. Reload" })
   expect(requests.map(request => request.path)).toEqual(["/auth/status"])
+  available = true
+  fireEvent(window, new Event("online"))
+  await screen.findByRole("heading", { name: "Activity" })
 })

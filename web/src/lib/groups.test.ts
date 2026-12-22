@@ -2,7 +2,7 @@ import { QueryClient } from "@tanstack/react-query"
 import { afterEach, expect, test, vi } from "vitest"
 import { ownerGroups } from "@/test/groups"
 import { features, groupKey, type GroupResponse, installGroups, readGroups } from "./groups"
-import { outsideSources } from "./outside-sources"
+import { fetchWithSources, outsideSources } from "./outside-sources"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -13,6 +13,7 @@ function radarr(configured: boolean) {
   groups.playback.state = groups.refreshes.state = "off"
   groups.requests.connections = { radarr: true }
   data.resolved.recentlyAdded = {}
+  data.resolved.sources.tmdbImages = configured ? "ready" : "off"
   data.resolved.albumDiscovery = false
   data.resolved.videoDiscovery = configured
   groups.requests.options.discover = data.resolved.sources.tmdbApi = configured ? "ready" : "needsSetup"
@@ -21,7 +22,7 @@ function radarr(configured: boolean) {
 
 function response(configured: boolean) {
   return Response.json(radarr(configured), {
-    headers: { "Curatebrr-Sources": configured ? "selected,tmdbApi" : "selected" },
+    headers: { "Curatebrr-Sources": configured ? "selected,tmdbApi,tmdbImages" : "selected" },
   })
 }
 
@@ -41,7 +42,8 @@ test("an open tab drops cached titles and follows provider restarts without an e
 
 test("a late read cannot undo a newer owner view even when the newer view was unchanged", async () => {
   const client = new QueryClient()
-  installGroups(client, radarr(false))
+  vi.stubGlobal("fetch", async () => response(false))
+  await readGroups(client)
   let finish!: (response: Response) => void
   const slow = new Promise<Response>(resolve => {
     finish = resolve
@@ -52,5 +54,23 @@ test("a late read cannot undo a newer owner view even when the newer view was un
   finish(response(true))
   await reading
   expect(features(client.getQueryData<GroupResponse>(groupKey)).discover).toBe(false)
-  expect(outsideSources().allows("tmdbApi")).toBe(false)
+  expect(outsideSources().allows("tmdbImages")).toBe(false)
+})
+
+test("a group response cannot reopen artwork after a newer catalog response disabled it", async () => {
+  const client = new QueryClient()
+  let finish!: (response: Response) => void
+  const slow = new Promise<Response>(resolve => {
+    finish = resolve
+  })
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockReturnValueOnce(slow).mockResolvedValueOnce(response(false)).mockResolvedValueOnce(response(false))
+  )
+  const reading = readGroups(client)
+  await fetchWithSources("/api/discover")
+  finish(response(true))
+  await reading
+  expect(features(client.getQueryData<GroupResponse>(groupKey)).landing).toEqual("/search")
+  expect(outsideSources().allows("tmdbImages")).toBe(false)
 })

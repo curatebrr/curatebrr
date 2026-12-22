@@ -269,7 +269,7 @@ func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logge
 	signIn := auth.New(db, cfg.SecureCookie, auth.WithPublicURL(cfg.PublicURL), auth.WithCookiePath(cfg.BaseURL), auth.WithLogger(logger))
 	router, err := api.NewRouter(signIn, registry,
 		api.WithBaseURL(cfg.BaseURL),
-		api.WithGroups(db, groups.Providers{TMDB: cfg.TMDBAPIKey != "", Fanart: cfg.FanartAPIKey != "", Anchor: cfg.AnchorPath != ""}),
+		api.WithGroups(db),
 		api.WithMusicArt(db, requestService, musicart.New(filepath.Join(cfg.Dir, "music-art"), cfg.FanartAPIKey, logger)),
 		api.WithPlays(db, requestService),
 		api.WithWatchStats(db, requestService, logger),

@@ -1,4 +1,4 @@
-import { useFeatures, useGroups, readGroups } from "@/lib/groups"
+import { useFeatures, useGroups, readinessKey } from "@/lib/groups"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useLocation, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router"
@@ -100,7 +100,7 @@ const names = {
   artist: "Artist",
   missing: "Page not found",
 }
-function LiveUpdates({ setReady }: { setReady: (ready: boolean) => void }) {
+function LiveUpdates({ setReady, sync }: { setReady: (ready: boolean) => void; sync: () => Promise<boolean> }) {
   const client = useQueryClient()
   const [live, setConnected] = useState<boolean>()
   useEffect(() => {
@@ -129,47 +129,55 @@ function LiveUpdates({ setReady }: { setReady: (ready: boolean) => void }) {
     }
     let opened = false
     let initialMessage = false
+    let checking = false
+    const streams = () => {
+      void client.invalidateQueries({ queryKey: ["streams"] })
+      void client.invalidateQueries({ queryKey: ["plays"] })
+      void client.invalidateQueries({ queryKey: ["stats"] })
+    }
+    const reconnect = async () => {
+      checking = true
+      if (await sync()) {
+        streams()
+        refresh(false)
+      }
+      checking = false
+    }
     source.onopen = () => {
-      initialMessage = !opened
+      initialMessage = true
       if (!opened) refresh(true)
       window.clearTimeout(fallback)
       setReady(true)
       setLive(true)
       setConnected(true)
-      if (opened) {
-        void client.invalidateQueries({ queryKey: ["streams"] })
-        void client.invalidateQueries({ queryKey: ["plays"] })
-        void client.invalidateQueries({ queryKey: ["stats"] })
-      }
+      if (opened) void reconnect()
       opened = true
     }
     source.onerror = () => {
+      opened = true
       window.clearTimeout(fallback)
       setReady(true)
       setLive(false)
       setConnected(false)
+      if (source.readyState === EventSource.CLOSED) void sync()
     }
     source.addEventListener("streams", () => {
-      void client.invalidateQueries({ queryKey: ["streams"] })
-      void client.invalidateQueries({ queryKey: ["plays"] })
-      void client.invalidateQueries({ queryKey: ["stats"] })
+      if (!checking) streams()
     })
-    source.addEventListener("groups", () => {
-      void readGroups(client).catch(() => window.location.reload())
-    })
+    source.addEventListener("groups", () => void sync())
     source.onmessage = () => {
       if (initialMessage) {
         initialMessage = false
         return
       }
-      refresh(false)
+      if (!checking) refresh(false)
     }
     return () => {
       window.clearTimeout(fallback)
       source.close()
       resetLive()
     }
-  }, [client, setReady])
+  }, [client, setReady, sync])
   return (
     <span className="live-status" data-live={live} role="status">
       <span className="live-label">
@@ -243,7 +251,15 @@ function useReturnFocus() {
   }
 }
 
-export function Workspace({ screen, children }: { screen: WorkspaceScreen; children?: ReactNode }) {
+export function Workspace({
+  screen,
+  children,
+  sync,
+}: {
+  screen: WorkspaceScreen
+  children?: ReactNode
+  sync: () => Promise<boolean>
+}) {
   const router = useRouter()
   const rememberLink = useReturnFocus()
   const [period, setPeriod] = useState(storedPeriod)
@@ -570,7 +586,7 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
             </Link>
           )}
           <div className="right">
-            {f.shared && <LiveUpdates key={groups.version} setReady={setReady} />}
+            {f.shared && <LiveUpdates setReady={setReady} sync={sync} />}
             {f.recording && (
               <Link
                 className="history-link"
@@ -647,7 +663,7 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
             ) : (
               (children ?? (
                 <HomeScreen
-                  key={groups.version}
+                  key={readinessKey(groups)}
                   discoveryReady={ready}
                   period={period}
                   onPeriodChange={next => {

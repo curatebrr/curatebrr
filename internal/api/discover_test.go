@@ -142,6 +142,9 @@ func TestReturnVideoDiscoveryOptions(t *testing.T) {
 			if !row.missingKey || row.revokedKey {
 				require.NoError(t, f.db.SaveTMDBKey(t.Context(), "fixture-tmdb-key"))
 			}
+			if row.missingKey {
+				f.restart(store.WithProviders(groups.Providers{}))
+			}
 			if row.revokedKey {
 				require.NoError(t, f.db.DeleteTMDBKey(t.Context()))
 				require.NoError(t, f.db.DeleteTMDBKey(t.Context()))

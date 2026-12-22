@@ -95,16 +95,16 @@ func (s *Store) Runtime(ctx context.Context) (_ Runtime, err error) {
 	return rt, tx.Commit()
 }
 
+func (s *Store) resolve(snap GroupSnapshot) groups.Resolution {
+	return snap.Settings.Resolve(snap.Connections, s.providers)
+}
+
 func (s *Store) runtime(ctx context.Context, tx *sql.Tx) (Runtime, error) {
-	p := s.providers
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM application_secrets WHERE name='tmdb')").Scan(&p.TMDB); err != nil {
-		return Runtime{}, err
-	}
 	snap, err := s.groupSettings(ctx, tx)
 	if err != nil {
 		return Runtime{}, err
 	}
-	return Runtime{Version: snap.Version, Revisions: snap.Revisions, Resolution: snap.Settings.Resolve(snap.Connections, p)}, nil
+	return Runtime{Version: snap.Version, Revisions: snap.Revisions, Resolution: s.resolve(snap)}, nil
 }
 
 // RuntimeHistory reads readiness and pause history in the same transaction.
@@ -156,7 +156,7 @@ func (r Runtime) withHistory(ctx context.Context, tx *sql.Tx) (RuntimeHistory, e
 }
 
 func (s *Store) savePauses(ctx context.Context, tx *sql.Tx, snap GroupSnapshot) error {
-	after := snap.Settings.Resolve(snap.Connections, s.providers)
+	after := s.resolve(snap)
 	at := s.now().UTC().Format(time.RFC3339Nano)
 	for id, c := range snap.Connections {
 		// A shared Arr keeps its cursor. If nobody can poll, restore the

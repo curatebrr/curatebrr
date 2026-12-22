@@ -1,8 +1,8 @@
-import type { QueryClient } from "@tanstack/react-query"
+import { hashKey, type QueryClient } from "@tanstack/react-query"
 import { createContext, useContext } from "react"
 import { z } from "zod"
 import { appBase, appPath } from "@/lib/app-path"
-import { applySources } from "@/lib/outside-sources"
+import { sourceUpdate } from "@/lib/outside-sources"
 
 const group = z.enum(["requests", "playback", "refreshes"])
 const state = z.enum(["ready", "off", "needsSetup"])
@@ -137,34 +137,44 @@ function notify() {
   channel.close()
 }
 
-// A settings read can overlap the response to a save or an event from a different tab.
-// A late response must never restore permissions or repopulate a disabled screen.
+export function readinessKey(data: GroupResponse) {
+  return hashKey([data.version, data.resolved])
+}
+
 let sequence = 0
-export async function readGroups(client: QueryClient, body?: string): Promise<void> {
+export function groupSequence() {
+  return sequence
+}
+
+export async function readGroups(client: QueryClient, body?: string): Promise<"changed" | "unchanged" | undefined> {
   const started = ++sequence
-  const response = await fetch(appPath("/api/groups"), {
-    cache: "no-store",
-    ...(body ? { method: "PUT", headers: { "Content-Type": "application/json" }, body } : {}),
-  })
-  if (response.status === 409) throw new Error("Settings changed elsewhere. Reopen settings before saving.")
-  if (!response.ok) throw new Error("Could not load group settings.")
-  const data = groupSchema.parse(await response.json())
-  if (started !== sequence) {
-    if (body) await readGroups(client)
-    return
+  const update = sourceUpdate()
+  try {
+    const response = await fetch(appPath("/api/groups"), {
+      cache: "no-store",
+      ...(body ? { method: "PUT", headers: { "Content-Type": "application/json" }, body } : {}),
+    })
+    if (response.status === 409) throw new Error("Settings changed elsewhere. Reopen settings before saving.")
+    if (!response.ok) throw new Error("Could not load group settings.")
+    const data = groupSchema.parse(await response.json())
+    if (started !== sequence) return body ? readGroups(client) : undefined
+    if (!update(response.headers.get("Curatebrr-Sources") ?? "")) return readGroups(client)
+    return installGroups(client, data)
+  } catch (error) {
+    if (body || started === sequence) throw error
   }
-  applySources(response.headers.get("Curatebrr-Sources") ?? "")
-  installGroups(client, data)
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
+  sequence++
   const old = client.getQueryData<GroupResponse>(groupKey)
-  if (old?.version === data.version) return
+  if (old && readinessKey(old) === readinessKey(data)) return "unchanged"
   if (old)
     client.removeQueries({
       predicate: q => q.queryKey[0] !== "auth" && q.queryKey[0] !== "groups" && q.queryKey[1] !== "connections",
     })
   client.setQueryData(groupKey, data)
+  return "changed"
 }
 
 export async function refreshGroups(client: QueryClient) {

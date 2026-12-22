@@ -515,7 +515,11 @@ function launchServer(instance, executable, log) {
 }
 
 // Keep the same disposable database, origin and loopback upstream across a clean restart.
-async function restart(instance) {
+async function restart(instance, { tmdb } = {}) {
+  if (tmdb !== undefined) {
+    assert.ok(instance.tmdb, "start with --tmdb to switch the fixture key")
+    instance.launchEnv.CURATEBRR__TMDB_API_KEY = tmdb ? "verify-tmdb-key" : ""
+  }
   const { app, scratch, localURL } = instance
   assert.ok(owned(app))
   process.kill(app.pid, "SIGTERM")
@@ -939,7 +943,7 @@ async function drive() {
     }
     await page.getByRole("heading", { level: 1, name: /^(Home|What should curatebrr do\?|Connections|Playing|Activity|Discover|Search)$/ }).first().waitFor()
     const journey = (await import(pathToFileURL(journeyFile).href)).default
-    await journey({ restart: () => restart(instance), page, context, origin: instance.publicOrigin, appURL, localURL: instance.localURL, capture, navigate, api, upstream, assert, wait, until })
+    await journey({ restart: options => restart(instance, options), page, context, origin: instance.publicOrigin, appURL, localURL: instance.localURL, capture, navigate, api, upstream, assert, wait, until })
     report.status = "PASSED"
   } catch (error) {
     report.status = "FAILED"
