@@ -133,7 +133,7 @@ func run(ctx context.Context, configDir string) (err error) {
 	if err != nil {
 		return err
 	}
-	db, err := store.Open(ctx, filepath.Join(cfg.Dir, "curatebrr.db"), store.WithLocation(schedule.Location), store.WithGroupActivation(groups.Providers{TMDB: cfg.TMDBAPIKey != "", Fanart: cfg.FanartAPIKey != "", Anchor: cfg.AnchorPath != ""}))
+	db, err := store.Open(ctx, filepath.Join(cfg.Dir, "curatebrr.db"), store.WithLocation(schedule.Location), store.WithProviders(groups.Providers{TMDB: cfg.TMDBAPIKey != "", Fanart: cfg.FanartAPIKey != "", Anchor: cfg.AnchorPath != ""}))
 	if err != nil {
 		return err
 	}

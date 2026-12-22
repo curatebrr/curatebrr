@@ -22,9 +22,6 @@ func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 }
 
 func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation) ([]store.RefreshConfirmation, error) {
-	if !rt.Chosen {
-		return targets, nil
-	}
 	valid := targets[:0]
 	for _, row := range targets {
 		if (row.CoveredBeforePause && !row.Redelivery) || !rt.Allows(groups.Refreshes, row.ConnectionID) {
@@ -51,10 +48,7 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 	return valid, nil
 }
 
-func (s *Service) musicDue(ctx context.Context, rt store.Runtime, server store.Connection, folder string) (bool, error) {
-	if !rt.Chosen {
-		return true, nil
-	}
+func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string) (bool, error) {
 	events, err := s.db.LidarrActivities(ctx, folder)
 	if err != nil || len(events) == 0 {
 		return true, err

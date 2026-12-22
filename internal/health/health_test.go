@@ -83,7 +83,7 @@ func (m *memoryStore) Runtime(ctx context.Context) (store.Runtime, error) {
 		inventory[c.ID] = groups.Connection{Kind: c.Kind, Selected: true}
 		settings.Connections[c.ID] = groups.Uses{Refreshes: true}
 	}
-	return store.Runtime{Chosen: true, Resolution: settings.Resolve(inventory, providers)}, nil
+	return store.Runtime{Resolution: settings.Resolve(inventory, providers)}, nil
 }
 
 func newStore() (*memoryStore, store.Connection) {

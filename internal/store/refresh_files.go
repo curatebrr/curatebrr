@@ -19,7 +19,7 @@ type FileChange struct {
 	Sent     bool
 }
 
-func queueFiles(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent, folder string, files []string) error {
+func queueFiles(ctx context.Context, tx *sql.Tx, rt RuntimeHistory, source Connection, event ArrEvent, folder string, files []string) error {
 	if event.Type == "MovieDelete" || event.Type == "SeriesDelete" {
 		var data string
 		err := tx.QueryRowContext(ctx, "SELECT files FROM arr_titles WHERE connection_id=? AND arr_id=?", source.ID, event.TitleID).Scan(&data)

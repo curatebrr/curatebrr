@@ -35,7 +35,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	rt, err := s.runtime(ctx, tx)
+	rt, err := s.runtimeHistory(ctx, tx)
 	if err != nil || !rt.Allows(groups.Refreshes, source.ID) || event.Date.Before(rt.Since(groups.Refreshes, source.ID)) {
 		return err
 	}

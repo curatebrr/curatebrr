@@ -15,7 +15,7 @@ func TestAlbumMigrationAndRestart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "existing.db")
 	db, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	s := &Store{db: db}
+	s := &Store{db: db, now: time.Now}
 	require.NoError(t, s.migrate(t.Context(), migrationsBefore(t, 22)))
 	const folder = "/Music/Artist/Album"
 	const payload = `{"album":{"mbId":"group","title":"Album"},"artist":{"mbId":"artist","name":"Artist"}}`
@@ -56,6 +56,7 @@ func TestAlbumMigrationAndRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, []PendingRefresh{{ConnectionID: "lidarr", Folder: folder, ActivityAt: time.Date(2026, 11, 29, 11, 59, 0, 0, time.UTC), Revision: "pending"}}, pending)
 	at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+	enableAlbumConfirmation(t, s)
 	plex := Connection{ID: "plex", Revision: "server", CredentialRevision: "server"}
 	require.NoError(t, s.RecordAlbumRefreshSent(t.Context(), plex, folder, at, at))
 	checks, err := s.AlbumChecks(t.Context())
@@ -101,6 +102,7 @@ func TestAlbumReadIndexesMigrateExistingLidarrEvents(t *testing.T) {
  VALUES ('lidarr',?,0,0,?,'Download',?,?,FALSE)`, lidarrEventKey(1, "Download", folder, "group"), folder, at.Format(time.RFC3339Nano), string(payload))
 	require.NoError(t, err)
 	require.NoError(t, s.migrate(t.Context(), migrations))
+	enableAlbumConfirmation(t, s)
 	plex := Connection{ID: "plex", Revision: "server", CredentialRevision: "server"}
 	require.NoError(t, s.RecordAlbumRefreshSent(t.Context(), plex, folder, at, at))
 	checks, err := s.AlbumChecks(t.Context())
@@ -112,4 +114,17 @@ func TestAlbumReadIndexesMigrateExistingLidarrEvents(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
 	require.Equal(t, "group", rows[0].ReleaseGroupID)
+}
+
+func enableAlbumConfirmation(t *testing.T, s *Store) {
+	t.Helper()
+	cipher, err := credentialCipher(filepath.Join(t.TempDir(), "legacy.db"), false)
+	require.NoError(t, err)
+	s.credentials = cipher
+	hook := cipher.Seal(nil, nil, []byte(`{"Username":"fixture","PasswordHash":"fixture"}`), []byte("lidarr:webhook")) //nolint:gosec // NewGCMWithRandomNonce supplies the nonce.
+	_, err = s.db.ExecContext(t.Context(), "UPDATE connections SET webhook_auth=? WHERE id='lidarr'", hook)
+	require.NoError(t, err)
+	_, err = s.db.ExecContext(t.Context(), `INSERT INTO connection_libraries (connection_id,id,name,paths,selected,type) VALUES ('plex','music','Music','["/Music"]',TRUE,'artist') ON CONFLICT DO NOTHING`)
+	require.NoError(t, err)
+	require.NoError(t, s.upgradeGroups(t.Context()))
 }

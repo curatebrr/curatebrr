@@ -21,7 +21,7 @@ import (
 
 func albumAllowed(sourceID, serverID string) func(store.Runtime) bool {
 	return func(rt store.Runtime) bool {
-		return !rt.Chosen || rt.Resolution.AlbumConfirmation && rt.Allows(groups.Refreshes, sourceID) && rt.Allows(groups.Refreshes, serverID)
+		return rt.Resolution.AlbumConfirmation && rt.Allows(groups.Refreshes, sourceID) && rt.Allows(groups.Refreshes, serverID)
 	}
 }
 

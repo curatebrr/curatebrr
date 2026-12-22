@@ -237,6 +237,7 @@ const never = () => new Promise<Response>(() => {})
 
 function serve(routes: Routes = {}, options: { fail?: (keyof Routes)[]; hang?: (keyof Routes)[] } = {}) {
   const requests: string[] = []
+  applySources("selected,library,remotePosters,tvdbImages")
   const sources: EventTarget[] = []
   vi.stubGlobal(
     "EventSource",
@@ -690,14 +691,16 @@ test("a recently played track links its artist by name and shows its album cover
   })
   const recent = await row(/^Recently played/)
   await recent.findByRole("heading", { name: "Weird Fishes" })
-  expect(recent.getByRole("img", { name: "Weird Fishes poster" }).getAttribute("src")).toBe(cover)
+  expect(recent.getByRole("img", { name: "Weird Fishes poster" }).getAttribute("src")).toBe(
+    `${cover}?sources=selected%2Clibrary%2CremotePosters%2CtvdbImages`
+  )
   const now = await row(/^Now playing/)
   expect(
     now
       .getByRole("article", { name: /^Weird Fishes/ })
       .querySelector("img.watch-art.square")
       ?.getAttribute("src")
-  ).toBe(cover)
+  ).toBe(`${cover}?sources=selected%2Clibrary%2CremotePosters%2CtvdbImages`)
   expect(recent.getByRole("link", { name: artist.artistName }).getAttribute("href")).toBe(
     `/artist/${artist.foreignArtistId}`
   )

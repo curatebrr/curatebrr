@@ -92,13 +92,11 @@ func (s *Service) householdTitle(ctx context.Context, kind string, id int64) (ho
 
 func (s *Service) householdDiscover(ctx context.Context, kind string) ([]householdTitle, error) {
 	rt, err := s.db.Runtime(ctx)
-	if err != nil || !rt.Option(groups.Requests, groups.Household) || rt.Chosen && !rt.Resolution.VideoDiscovery {
+	if err != nil || !rt.Option(groups.Requests, groups.Household) || !rt.Resolution.VideoDiscovery {
 		return nil, errCatalogUnavailable
 	}
-	if rt.Chosen {
-		if _, err := s.db.HouseholdSource(ctx, kind); err != nil {
-			return nil, errCatalogUnavailable
-		}
+	if _, err := s.db.HouseholdSource(ctx, kind); err != nil {
+		return nil, errCatalogUnavailable
 	}
 	client := s.videoClient(ctx)
 	if client == nil {

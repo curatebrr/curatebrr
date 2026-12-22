@@ -27,6 +27,20 @@ node "$V" stop
 trap - EXIT
 ```
 
+To check delivery by destination, use a separate seeded instance. Pause Silo while Plex receives two Radarr imports. Restart, resume and replay the same history. Only the third, new import should reach both servers. The final trace checks the exact folder and result for all four attempts after another restart.
+
+```sh
+V=.agents/skills/verify-curatebrr/scripts/verify.mjs
+node "$V" start --no-build --quiet-period 400ms
+trap 'node "$V" stop' EXIT
+node "$V" doctor
+node "$V" fixture managed-title
+node "$V" drive destinations
+node "$V" doctor
+node "$V" stop
+trap - EXIT
+```
+
 ## Gotchas
 
 The journey builds the existing Go fixture writer once for delayed history. It changes only the disposable database and stub routes. The browser keeps the same signed-in session over restart. Check the report and upstream log for one POST each to the movie and scan paths. The separate [upgrade journey](groups.md) checks preservation of existing connections.

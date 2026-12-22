@@ -22,7 +22,7 @@ import (
 
 func chooseUses(t *testing.T, db *store.Store, change func(groups.Settings)) {
 	t.Helper()
-	snap, err := db.GroupSettings(t.Context(), groups.Providers{})
+	snap, err := db.GroupSettings(t.Context())
 	require.NoError(t, err)
 	change(snap.Settings)
 	require.NoError(t, db.SaveGroupSettings(t.Context(), snap, snap.Settings))
@@ -214,7 +214,7 @@ func TestTautulliPauseInFlightAndResume(t *testing.T) {
 				data = `{"pms_identifier":"server"}`
 			case "get_history":
 				if pause.CompareAndSwap(true, false) {
-					snap, e := db.GroupSettings(ctx, groups.Providers{})
+					snap, e := db.GroupSettings(ctx)
 					if e == nil {
 						snap.Settings.Connections[source.ID] = groups.Uses{Playback: true, Paused: true}
 						e = db.SaveGroupSettings(ctx, snap, snap.Settings)

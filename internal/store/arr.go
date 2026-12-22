@@ -168,7 +168,7 @@ func (s *Store) ArrTitles(ctx context.Context, id string) ([]ArrTitle, error) {
 	return all, rows.Err()
 }
 
-func (r Runtime) trigger(id string, at time.Time) bool {
+func (r RuntimeHistory) trigger(id string, at time.Time) bool {
 	return r.Allows(groups.Refreshes, id) && !at.Before(r.Since(groups.Refreshes, id))
 }
 
@@ -181,7 +181,7 @@ func (s *Store) InventoryDue(ctx context.Context, id string) (bool, error) {
 
 // RestoreInventory refreshes stored titles without synthesizing events or
 // moving the incremental cursor. Late history still goes through trigger.
-func (s *Store) RestoreInventory(ctx context.Context, source Connection, titles []ArrTitle, observed Runtime) error {
+func (s *Store) RestoreInventory(ctx context.Context, source Connection, titles []ArrTitle, observed RuntimeHistory) error {
 	return s.saveArrPoll(ctx, source, time.Time{}, nil, titles, false, &observed)
 }
 
@@ -191,14 +191,14 @@ func (s *Store) SaveArrPoll(ctx context.Context, source Connection, cursor time.
 	return s.saveArrPoll(ctx, source, cursor, events, titles, backfill, nil)
 }
 
-func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.Time, events []ArrEvent, titles []ArrTitle, backfill bool, restore *Runtime) (err error) {
+func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.Time, events []ArrEvent, titles []ArrTitle, backfill bool, restore *RuntimeHistory) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer rollbackConnection(tx, &err)
 	id := source.ID
-	rt, err := s.runtime(ctx, tx)
+	rt, err := s.runtimeHistory(ctx, tx)
 	if err != nil {
 		return err
 	}
@@ -287,7 +287,7 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 	return nil
 }
 
-func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent, queue bool) error {
+func (s *Store) insertArrEvent(ctx context.Context, tx *sql.Tx, rt RuntimeHistory, source Connection, event ArrEvent, queue bool) error {
 	id := source.ID
 	if event.HistoryID != 0 {
 		var count int
@@ -338,7 +338,7 @@ func (s *Store) SaveArrWebhook(ctx context.Context, source Connection, event Arr
 	if generation != source.ArrGeneration {
 		return ErrArrPollStale
 	}
-	rt, err := s.runtime(ctx, tx)
+	rt, err := s.runtimeHistory(ctx, tx)
 	if err != nil {
 		return err
 	}

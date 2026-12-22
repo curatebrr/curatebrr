@@ -30,7 +30,7 @@ func TestRefreshPauseKeepsInventoryAndRechecksOlderWork(t *testing.T) {
 			ctx := t.Context()
 			f := newPassFixture(t)
 			save := func(paused bool) {
-				snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+				snap, err := f.db.GroupSettings(ctx)
 				require.NoError(t, err)
 				for id, c := range snap.Connections {
 					if c.Kind == "silo" {
@@ -100,7 +100,7 @@ func TestAcceptedDispatchFinishesAcrossPause(t *testing.T) {
 	ctx := t.Context()
 	f := newPassFixture(t)
 	save := func(enabled bool) {
-		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		snap, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		choice := snap.Settings.Groups[groups.Refreshes]
 		choice.Enabled = enabled
@@ -141,7 +141,7 @@ func TestPauseDuringInventoryRecheckHoldsUntilNextResume(t *testing.T) {
 	_, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://other.invalid", Name: "Other movies"}, "other")
 	require.NoError(t, err)
 	choose := func(paused bool) {
-		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		snap, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Connections[f.source.ID] = groups.Uses{Refreshes: true, Paused: paused}
 		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
@@ -196,7 +196,7 @@ func TestPausedAlbumRechecksReleaseBeforeSending(t *testing.T) {
 	source, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", URL: "http://music.invalid", Name: "Albums", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
 	require.NoError(t, err)
 	choose := func(paused bool) {
-		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		snap, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Connections[source.ID] = groups.Uses{Refreshes: true, Paused: paused}
 		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
@@ -227,7 +227,7 @@ func TestPausedSourceDoesNotBlockAnotherArrInSameFolder(t *testing.T) {
 	require.NoError(t, err)
 	f.importTitle(t)
 	f.now = f.now.Add(time.Minute)
-	snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+	snap, err := f.db.GroupSettings(ctx)
 	require.NoError(t, err)
 	snap.Settings.Connections[f.source.ID] = groups.Uses{Refreshes: true, Paused: true}
 	require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
@@ -250,7 +250,7 @@ func (f *passFixture) pauseFirstServer(t *testing.T, confirmation bool) func(boo
 		Libraries: []store.Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "silo-b")
 	require.NoError(t, err)
 	return func(paused bool) {
-		snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+		snap, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		for id, c := range snap.Connections {
 			if c.Kind == "silo" {
@@ -406,7 +406,7 @@ func TestPauseKeepsSeparateConfirmationRetry(t *testing.T) {
 			})
 			f.service = newRecoveryService(f, f.db, transport)
 			save := func(paused, retries bool) {
-				snap, err := f.db.GroupSettings(ctx, groups.Providers{})
+				snap, err := f.db.GroupSettings(ctx)
 				require.NoError(t, err)
 				for id, c := range snap.Connections {
 					if c.Kind == "silo" {

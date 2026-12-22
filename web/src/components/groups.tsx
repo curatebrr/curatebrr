@@ -293,13 +293,12 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
 
 export function GroupChooser() {
   const data = useGroups()
-  return data ? <GroupEditor initial={data} /> : null
+  return <GroupEditor initial={data} />
 }
 
 export function ManageGroups() {
   const data = useGroups()
   const [open, setOpen] = useState(false)
-  if (!data) return null
   return (
     <>
       <button type="button" className="btn" onClick={() => setOpen(true)}>
@@ -313,7 +312,6 @@ export function ManageGroups() {
 
 export function SetupHints() {
   const data = useGroups()
-  if (!data) return null
   const missing = groups.filter(group => data.resolved.groups[group].state === "needsSetup")
   if (!missing.length) return null
   return (

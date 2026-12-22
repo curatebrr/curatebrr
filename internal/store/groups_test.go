@@ -56,13 +56,13 @@ func TestGroupInstallOrigin(t *testing.T) {
 			require.NoError(t, db.Close())
 			providers := groups.Providers{Fanart: true}
 			for range 2 {
-				db, err = Open(ctx, path, WithGroupActivation(providers))
+				db, err = Open(ctx, path, WithProviders(providers))
 				require.NoError(t, err)
 				require.False(t, db.FreshSchema())
-				snap, err := db.GroupSettings(ctx, providers)
+				snap, err := db.GroupSettings(ctx)
 				require.NoError(t, err)
 				require.Equal(t, tc.origin, snap.Origin)
-				require.True(t, snap.Chosen)
+				require.True(t, snap.View(providers).Chosen)
 				require.False(t, snap.SetupPending)
 				require.True(t, snap.Settings.Groups[groups.Playback].Enabled)
 				require.Len(t, snap.Revisions, 3)
@@ -99,12 +99,12 @@ func TestGroupSettingsRetainWorkAndFenceChanges(t *testing.T) {
 	pending, err := db.PendingRefreshes(ctx)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
-	before, err := db.GroupSettings(ctx, groups.Providers{})
+	before, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	next := before.Settings
 	next.Connections[server.ID] = groups.Uses{Playback: true}
 	require.NoError(t, db.SaveGroupSettings(ctx, before, next))
-	first, err := db.GroupSettings(ctx, groups.Providers{})
+	first, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	next.Groups[groups.Requests].Options[groups.Discover] = false
 	next.Connections[server.ID] = groups.Uses{Playback: true, Paused: true}
@@ -115,13 +115,13 @@ func TestGroupSettingsRetainWorkAndFenceChanges(t *testing.T) {
 	db, err = openTestStore(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	after, err := db.GroupSettings(ctx, groups.Providers{TMDB: true, Fanart: true})
+	after, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
-	require.True(t, after.Chosen)
+	require.True(t, after.View(groups.Providers{}).Chosen)
 	require.Equal(t, next, after.Settings)
 	require.Equal(t, map[groups.Group]int64{groups.Requests: before.Revisions[groups.Requests] + 2, groups.Playback: before.Revisions[groups.Playback] + 1, groups.Refreshes: before.Revisions[groups.Refreshes] + 1}, after.Revisions)
 	require.NoError(t, db.SaveGroupSettings(ctx, after, next))
-	again, err := db.GroupSettings(ctx, groups.Providers{})
+	again, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, after, again)
 	saved, err := db.Connection(ctx, arr.ID)
@@ -140,16 +140,16 @@ func TestGroupSettingsRetainWorkAndFenceChanges(t *testing.T) {
 func TestGroupSourceEditDoesNotOverwriteNewerSettings(t *testing.T) {
 	db, _ := siloSyncStore(t)
 	ctx := t.Context()
-	initial, err := db.GroupSettings(ctx, groups.Providers{})
+	initial, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	require.NoError(t, db.SaveGroupSettings(ctx, initial, initial.Settings))
-	before, err := db.GroupSettings(ctx, groups.Providers{})
+	before, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	next := before.Settings
 	next.Sources[groups.TMDBImages] = false
 	require.NoError(t, db.SaveGroupSettings(ctx, before, next))
 	require.ErrorIs(t, db.SaveGroupSettings(ctx, before, initial.Settings), ErrGroupsChanged)
-	current, err := db.GroupSettings(ctx, groups.Providers{})
+	current, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	require.Equal(t, before.Revisions, current.Revisions)
 	require.False(t, current.Settings.Sources[groups.TMDBImages])
@@ -161,13 +161,13 @@ func TestGroupActivationSurvivesInterruptedSetup(t *testing.T) {
 	providers := groups.Providers{TMDB: true, Fanart: true, Anchor: true}
 	open := func() *Store {
 		t.Helper()
-		db, err := Open(ctx, path, WithGroupActivation(providers))
+		db, err := Open(ctx, path, WithProviders(providers))
 		require.NoError(t, err)
 		return db
 	}
 	raw, err := sql.Open("sqlite", path)
 	require.NoError(t, err)
-	failed := &Store{db: raw, activateGroups: true}
+	failed := &Store{db: raw, now: time.Now}
 	broken := migrationsBefore(t, 55)
 	broken["migrations/0055_break.sql"] = &fstest.MapFile{Data: []byte("SELECT * FROM missing_table")}
 	require.Error(t, failed.migrate(ctx, broken))
@@ -190,7 +190,7 @@ func TestGroupActivationSurvivesInterruptedSetup(t *testing.T) {
 	restored, err := db.OwnerGroups(ctx)
 	require.NoError(t, err)
 	require.Equal(t, first, restored)
-	snap, err := db.GroupSettings(ctx, providers)
+	snap, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
 	require.ErrorIs(t, db.SaveGroupSettings(ctx, snap, groups.Defaults(groups.Requests)), ErrGroupsChanged)
@@ -210,12 +210,12 @@ func TestConnectionUsesAtFirstReadAndAfterRestart(t *testing.T) {
 	now := time.Now().UTC()
 	open := func() *Store {
 		t.Helper()
-		db, err := Open(ctx, path, WithGroupActivation(groups.Providers{}), WithClock(func() time.Time { return now }))
+		db, err := Open(ctx, path, WithProviders(groups.Providers{}), WithClock(func() time.Time { return now }))
 		require.NoError(t, err)
 		return db
 	}
 	db := open()
-	snap, err := db.GroupSettings(ctx, groups.Providers{})
+	snap, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	require.NoError(t, db.SaveGroupSettings(ctx, snap, groups.Existing(groups.Providers{})))
 	arr, err := db.CreateConnection(ctx, Connection{Kind: "radarr", URL: "http://arr.test", Uses: &groups.Uses{Requests: true, Refreshes: true}}, "key")
@@ -245,7 +245,7 @@ func TestConnectionUsesAtFirstReadAndAfterRestart(t *testing.T) {
 		}
 	}
 	defer func() { require.NoError(t, db.Close()) }()
-	before, err := db.GroupSettings(ctx, groups.Providers{})
+	before, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	arr.Uses = &groups.Uses{Requests: true}
 	saved, err := db.UpdateConnection(ctx, arr, nil)
@@ -264,7 +264,7 @@ func TestConnectionUsesAtFirstReadAndAfterRestart(t *testing.T) {
 	arr.Uses.Refreshes = true
 	_, err = db.UpdateConnection(ctx, arr, nil)
 	require.NoError(t, err)
-	after, err := db.Runtime(ctx)
+	after, err := db.RuntimeHistory(ctx)
 	require.NoError(t, err)
 	require.Equal(t, now, after.Since(groups.Refreshes, arr.ID))
 	require.True(t, after.Since(groups.Requests, arr.ID).IsZero())
@@ -276,7 +276,7 @@ func TestSavedGroupCombinationsOnRestart(t *testing.T) {
 	providers := groups.Providers{}
 	open := func() *Store {
 		t.Helper()
-		db, err := Open(ctx, path, WithGroupActivation(providers))
+		db, err := Open(ctx, path, WithProviders(providers))
 		require.NoError(t, err)
 		return db
 	}
@@ -294,7 +294,7 @@ func TestSavedGroupCombinationsOnRestart(t *testing.T) {
 		{false, false, false}, {true, false, false}, {false, true, false}, {false, false, true},
 		{true, true, false}, {true, false, true}, {false, true, true}, {true, true, true},
 	} {
-		snap, err := db.GroupSettings(ctx, providers)
+		snap, err := db.GroupSettings(ctx)
 		require.NoError(t, err)
 		next := snap.Settings
 		for g, enabled := range map[groups.Group]bool{groups.Requests: tc.requests, groups.Playback: tc.playback, groups.Refreshes: tc.refreshes} {

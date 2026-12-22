@@ -17,11 +17,11 @@ import (
 // Open completes the chooser on first use. Reopening preserves saved settings and pauses.
 func Open(ctx context.Context, path string, options ...store.Option) (*store.Store, error) {
 	providers := groups.Providers{Anchor: true, TMDB: true, Fanart: true}
-	db, err := store.Open(ctx, path, append([]store.Option{store.WithGroupActivation(providers)}, options...)...)
+	db, err := store.Open(ctx, path, append([]store.Option{store.WithProviders(providers)}, options...)...)
 	if err != nil || !db.FreshSchema() {
 		return db, err
 	}
-	snap, err := db.GroupSettings(ctx, providers)
+	snap, err := db.GroupSettings(ctx)
 	if err == nil {
 		err = db.SaveGroupSettings(ctx, snap, groups.Existing(providers))
 	}

@@ -21,11 +21,14 @@ function openApp(path: string, authenticated: boolean) {
     requests.push(url)
     switch (url) {
       case "/media/apps/curate/auth/status":
-        return Response.json({
-          setupRequired: false,
-          authenticated,
-          groups: authenticated ? ownerGroups({ "radarr/one": "radarr" }) : undefined,
-        })
+        return Response.json(
+          {
+            setupRequired: false,
+            authenticated,
+            groups: authenticated ? ownerGroups({ "radarr/one": "radarr" }) : undefined,
+          },
+          authenticated ? { headers: { "Curatebrr-Sources": "selected,tmdbApi" } } : undefined
+        )
       case "/media/apps/curate/auth/sign-in":
         authenticated = true
         return Response.json({ username: "owner" })

@@ -170,7 +170,7 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 		return Connection{}, err
 	}
 	defer rollbackConnection(tx, &err)
-	old, err := s.groupSettings(ctx, tx, s.providers)
+	old, err := s.groupSettings(ctx, tx)
 	if err != nil {
 		return Connection{}, err
 	}
@@ -586,7 +586,7 @@ func (s *Store) DeleteConnection(ctx context.Context, id string) (err error) {
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	old, err := s.groupSettings(ctx, tx, s.providers)
+	old, err := s.groupSettings(ctx, tx)
 	if err != nil {
 		return err
 	}

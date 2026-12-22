@@ -189,7 +189,7 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	db.NotifyUI()
 	readEvent()
 
-	snap, err := db.GroupSettings(ctx, groups.Providers{})
+	snap, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	for g, choice := range snap.Settings.Groups {
 		choice.Enabled = false

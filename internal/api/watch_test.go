@@ -40,7 +40,7 @@ func TestManualImportRequiresEligibleSource(t *testing.T) {
 		{true, true, true, http.StatusNotFound},
 		{true, true, false, http.StatusAccepted},
 	} {
-		snap, err := db.GroupSettings(ctx, groups.Providers{})
+		snap, err := db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Groups[groups.Playback].Options[groups.Recording] = tc.record
 		snap.Settings.Groups[groups.Playback].Options[groups.Tautulli] = tc.enabled

@@ -20,9 +20,10 @@ test("mounted posters and their fallbacks follow the latest permissions", () => 
     </>
   )
   const poster = () => screen.queryByRole("img", { name: "Snow poster" })
-  expect(poster()?.getAttribute("src")).toBe(musicUrl)
+  expect(poster()).toBeNull()
   update("selected,coverArtArchive,remotePosters")
   const cached = poster()?.getAttribute("src")
+  expect(cached).toBe(`${musicUrl}&sources=selected%2CcoverArtArchive%2CremotePosters`)
   update("selected,remotePosters")
   expect(poster()?.getAttribute("src")).not.toBe(cached)
   fireEvent.error(screen.getByRole("img", { name: "Snow poster" }))

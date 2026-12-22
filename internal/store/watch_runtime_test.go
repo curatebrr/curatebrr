@@ -31,7 +31,7 @@ func TestPlaybackQueriesFollowEachServer(t *testing.T) {
 		record, paused bool
 		want           int
 	}{{true, true, 1}, {false, false, 0}, {true, false, 2}} {
-		snap, err := db.GroupSettings(ctx, groups.Providers{})
+		snap, err := db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Groups[groups.Playback].Options[groups.Recording] = tc.record
 		snap.Settings.Connections[b.ID] = groups.Uses{Playback: true, Paused: tc.paused}

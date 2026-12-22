@@ -570,7 +570,7 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
             </Link>
           )}
           <div className="right">
-            {f.shared && <LiveUpdates key={groups?.version} setReady={setReady} />}
+            {f.shared && <LiveUpdates key={groups.version} setReady={setReady} />}
             {f.recording && (
               <Link
                 className="history-link"
@@ -647,7 +647,7 @@ export function Workspace({ screen, children }: { screen: WorkspaceScreen; child
             ) : (
               (children ?? (
                 <HomeScreen
-                  key={groups?.version}
+                  key={groups.version}
                   discoveryReady={ready}
                   period={period}
                   onPeriodChange={next => {

@@ -211,7 +211,7 @@ func TestHouseholdJourney(t *testing.T) {
 			screens := call(two, "GET", root+"screens", "", 200)
 			require.Equal(t, "selected,tmdbApi", screens.Header().Get("Curatebrr-Sources"))
 			require.JSONEq(t, `{"paused":false,"discover":true,"movies":true,"tv":false,"downloads":true}`, screens.Body.String())
-			snap, err := f.db.GroupSettings(ctx, groups.Providers{TMDB: true})
+			snap, err := f.db.GroupSettings(ctx)
 			require.NoError(t, err)
 			snap.Settings.Groups[groups.Requests].Options[groups.Household] = false
 			require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))

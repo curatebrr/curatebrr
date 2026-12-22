@@ -24,6 +24,7 @@ import (
 
 // Store supplies durable folder activity and committed media-server snapshots.
 type Store interface {
+	RuntimeHistory(context.Context) (store.RuntimeHistory, error)
 	health.Store
 	RecordPlexGUIDs(context.Context, string, []store.PlexGUID, time.Time) error
 	LidarrActivities(context.Context, string) ([]store.LidarrActivity, error)
@@ -364,11 +365,11 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: fmt.Errorf("read media-server connection %s: %w", id, err)}
 	}
 	defer func() { result.connection = &connection }()
-	rt, err := s.db.Runtime(ctx)
+	rt, err := s.db.RuntimeHistory(ctx)
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	if rt.Chosen && !slices.ContainsFunc(group.rows, func(p store.PendingRefresh) bool { return rt.Owed(id, p) }) {
+	if !slices.ContainsFunc(group.rows, func(p store.PendingRefresh) bool { return rt.Owed(id, p) }) {
 		return serverResult{}
 	}
 	connection = rt.RefreshServer(connection)
@@ -376,14 +377,11 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if !eligible {
 		return serverResult{}
 	}
-	if connection.FileRefreshServer() || rt.Chosen {
-		// Read file and pre-pause receipts after any overlapping attempt.
-		unlock, err := s.lockDelivery(ctx, "delivery:"+connection.ID+":"+group.folder)
-		if err != nil {
-			return serverResult{storageErr: err}
-		}
-		defer unlock()
+	unlock, err := s.lockDelivery(ctx, "delivery:"+connection.ID+":"+group.folder)
+	if err != nil {
+		return serverResult{storageErr: err}
 	}
+	defer unlock()
 	targets, err := s.db.RefreshTargets(ctx, connection, group.folder, group.rows)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
@@ -398,7 +396,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
-	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt, group.rows) {
+	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt.Runtime, group.rows) {
 		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	available, err := s.gate.Available(ctx, connection)
@@ -425,15 +423,15 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
-	rt, err = s.db.Runtime(ctx)
+	rt, err = s.db.RuntimeHistory(ctx)
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt, group.rows) {
+	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt.Runtime, group.rows) {
 		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt, connection, targets)
+	targets, err = s.recheck(ctx, rt.Runtime, connection, targets)
 	if err != nil {
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
@@ -449,7 +447,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if before != 0 && len(targets) == 0 {
 		return serverResult{}
 	}
-	d := s.delivery(rt)
+	d := s.delivery(rt.Runtime)
 	sentAt := s.now()
 	var retriedAt time.Time
 	guard := s.refreshRetryGuard(connection, group.folder, group.rows)
@@ -476,7 +474,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var confirmationErr error
 	if ctx.Err() == nil && (err == nil || ordinaryGone) {
-		confirmationErr = s.recordDelivery(ctx, rt, connection, targets, sentAt, ordinaryGone)
+		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone)
 		if confirmationErr == nil {
 			confirmationErr = s.recordUISent(ctx, connection, group.folder, sentAt, ordinaryGone)
 		}
@@ -542,7 +540,7 @@ func (s *Service) recordDelivery(ctx context.Context, rt store.Runtime, server s
 }
 
 func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time.Time) (error, error) {
-	rt, err := s.db.Runtime(ctx)
+	rt, err := s.db.RuntimeHistory(ctx)
 	if err != nil || !rt.AllowsHold(h) {
 		return nil, err
 	}
@@ -558,7 +556,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if !eligible {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
-	if c.FileRefreshServer() || rt.Chosen && !h.Retry {
+	if c.FileRefreshServer() || !h.Retry {
 		unlock, err := s.lockDelivery(ctx, "delivery:"+c.ID+":"+h.Folder)
 		if err != nil {
 			return nil, err
@@ -585,37 +583,35 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if err != nil {
 		return nil, err
 	}
-	if rt.Chosen {
-		for _, row := range targets {
-			if !rt.Allows(groups.Refreshes, row.ConnectionID) || (row.Redelivery && !rt.Option(groups.Refreshes, groups.Retries)) {
-				return nil, nil
-			}
+	for _, row := range targets {
+		if !rt.Allows(groups.Refreshes, row.ConnectionID) || (row.Redelivery && !rt.Option(groups.Refreshes, groups.Retries)) {
+			return nil, nil
 		}
-		before := len(targets)
-		targets, err = s.recheck(ctx, rt, c, targets)
+	}
+	before := len(targets)
+	targets, err = s.recheck(ctx, rt.Runtime, c, targets)
+	if err != nil {
+		return err, nil
+	}
+	if before == 0 {
+		due, err := s.musicDue(ctx, rt, c, h.Folder)
+		if errors.Is(err, store.ErrPaused) {
+			return nil, nil
+		}
 		if err != nil {
 			return err, nil
 		}
-		if before == 0 {
-			due, err := s.musicDue(ctx, rt, c, h.Folder)
-			if errors.Is(err, store.ErrPaused) {
-				return nil, nil
-			}
-			if err != nil {
-				return err, nil
-			}
-			if !due {
-				return nil, s.retireUnsentHeld(ctx, c, h)
-			}
-		}
-		if before > 0 && len(targets) == 0 {
+		if !due {
 			return nil, s.retireUnsentHeld(ctx, c, h)
 		}
+	}
+	if before > 0 && len(targets) == 0 {
+		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
 	if h.CompareOnly && !h.Retry && len(targets) == 0 {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
-	d := s.delivery(rt)
+	d := s.delivery(rt.Runtime)
 	sentAt := s.now()
 	switch {
 	case c.FileRefreshServer():
@@ -643,7 +639,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	// Save both receipts before retiring the claimed delivery.
 	var completeErr error
 	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
-		completeErr = s.recordDelivery(ctx, rt, c, targets, sentAt, ordinaryGone)
+		completeErr = s.recordDelivery(ctx, rt.Runtime, c, targets, sentAt, ordinaryGone)
 		if completeErr == nil {
 			completeErr = s.recordUISent(ctx, c, h.Folder, sentAt, ordinaryGone)
 		}

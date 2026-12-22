@@ -105,7 +105,7 @@ func (s *Store) RecordAlbumRefreshSent(ctx context.Context, server Connection, f
 		return err
 	}
 	rt, err := s.runtime(ctx, tx)
-	if err != nil || !rt.Allows(groups.Refreshes, server.ID) || rt.Chosen && !rt.Resolution.AlbumConfirmation {
+	if err != nil || !rt.Allows(groups.Refreshes, server.ID) || !rt.Resolution.AlbumConfirmation {
 		return err
 	}
 	type download struct {

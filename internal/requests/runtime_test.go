@@ -17,7 +17,7 @@ import (
 
 func (f *approvalFixture) choose(t *testing.T, edit func(groups.Settings)) {
 	t.Helper()
-	snapshot, err := f.db.GroupSettings(t.Context(), groups.Providers{})
+	snapshot, err := f.db.GroupSettings(t.Context())
 	require.NoError(t, err)
 	next := snapshot.Settings
 	edit(next)

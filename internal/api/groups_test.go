@@ -71,7 +71,7 @@ func TestGroupPreviewIsLocalAndReadOnly(t *testing.T) {
 func TestOwnerGroupActivation(t *testing.T) {
 	ctx := t.Context()
 	providers := groups.Providers{Fanart: true}
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "groups.db"), store.WithGroupActivation(providers))
+	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "groups.db"), store.WithProviders(providers))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(ctx, "owner", "owner", "test-hash")

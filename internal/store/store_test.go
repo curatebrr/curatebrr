@@ -121,11 +121,11 @@ func TestMigrationsRejectDuplicateVersionsBeforeApplyingScripts(t *testing.T) {
 
 func openTestStore(ctx context.Context, path string, options ...Option) (*Store, error) {
 	providers := groups.Providers{TMDB: true, Fanart: true}
-	db, err := Open(ctx, path, append([]Option{WithGroupActivation(providers)}, options...)...)
+	db, err := Open(ctx, path, append([]Option{WithProviders(providers)}, options...)...)
 	if err != nil || !db.FreshSchema() {
 		return db, err
 	}
-	snap, err := db.GroupSettings(ctx, providers)
+	snap, err := db.GroupSettings(ctx)
 	if err == nil {
 		err = db.SaveGroupSettings(ctx, snap, groups.Existing(providers))
 	}

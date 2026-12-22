@@ -35,7 +35,7 @@ func (s *Store) RecordObservations(ctx context.Context, c Connection, server, pr
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	rt, err := s.recording(ctx, tx, c)
+	rt, err := s.recordingHistory(ctx, tx, c)
 	if err != nil {
 		return err
 	}

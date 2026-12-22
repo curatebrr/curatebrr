@@ -246,7 +246,7 @@ func (s *Service) activity(ctx context.Context, since time.Time) (activityDigest
 			}
 		}
 	}
-	if catalog.runtime.Chosen && !catalog.runtime.Resolution.AlbumConfirmation {
+	if !catalog.runtime.Resolution.AlbumConfirmation {
 		return result, nil
 	}
 	rows, err := s.db.AlbumConfirmations(ctx, since)

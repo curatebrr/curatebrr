@@ -17,7 +17,7 @@ func TestReportOnlyReconcilesWithoutSchedulingOrNotifying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		f := newCompareFixture(t, nil, nil, nil, nil)
-		settings, err := f.db.GroupSettings(ctx, groups.Providers{})
+		settings, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		opts := settings.Settings.Groups[groups.Refreshes].Options
 		opts[groups.ReportOnly] = true
@@ -48,7 +48,7 @@ func TestReportOnlyReconcilesWithoutSchedulingOrNotifying(t *testing.T) {
 		held, err := f.db.HeldRefreshes(ctx)
 		require.NoError(t, err)
 		require.Empty(t, held)
-		settings, err = f.db.GroupSettings(ctx, groups.Providers{})
+		settings, err = f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		settings.Settings.Groups[groups.Refreshes].Options[groups.Comparison] = false
 		require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))

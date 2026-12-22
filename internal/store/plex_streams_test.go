@@ -68,6 +68,7 @@ func TestPlexPlayerMigrationPreservesOpenStream(t *testing.T) {
  VALUES ('plex','machine','legacy-stream','39','1','1','Owner','2026-12-05T00:00:00.000000000Z','2026-12-05T00:00:10.000000000Z','playing',10)`)
 	require.NoError(t, err)
 	require.NoError(t, s.migrate(t.Context(), migrations))
+	require.NoError(t, s.upgradeGroups(t.Context()))
 	c := Connection{ID: "plex", Revision: "server", CredentialRevision: "server"}
 	row := PlexStream{ConnectionID: c.ID, SessionID: "legacy-stream", SessionKey: "39", RatingKey: "1", Viewer: Viewer{NativeID: "1", Name: "Owner"}, Play: Play{ServerKind: "plex", ServerID: "machine", Source: "recorder", StartedAt: "2026-12-05T00:00:00.000000000Z", Measured: new(true)}, LastState: "playing", LastSeenAt: "2026-12-05T00:00:10.000000000Z", LastPosition: new(10.0)}
 	restored, err := s.PlexStreams(t.Context(), c.ID)

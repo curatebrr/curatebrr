@@ -40,7 +40,7 @@ The separate `model/Destinations.tla` checks which servers a coalesced folder st
 | --- | --- |
 | `savePauses` saves files and target revisions per destination | `Pause`, `Resume` |
 | `queueFolder`, `retainedServers`, `queueArrEvent` | `Import`, `latest`, `retained` |
-| `Runtime.Owed`, `lockDelivery`, `recheck`, `RefreshStillDue` | `Pending`, `Due`, `Start` |
+| `RuntimeHistory.Owed`, `lockDelivery`, `recheck`, `RefreshStillDue` | `Pending`, `Due`, `Start` |
 | `AdvanceConfirmation` or `ResetMismatch` queues a separate retry of the current target | `ReserveRetry` |
 | `RefreshTargets` identifies a held retry and `recheck` distinguishes it from the original receipt | `RetryDue`, `Due` |
 | `RecordRefreshSent`, `RecordRetrySent` and `RecordUIRefreshSent` credit the observed destination and attempt | `Accept` |

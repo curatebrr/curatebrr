@@ -113,7 +113,9 @@ function serve(
                             : undefined
       if (data === undefined) throw new Error(`Unexpected request ${input}`)
       if (data instanceof Response) return data
-      return new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } })
+      return new Response(JSON.stringify(data), {
+        headers: { "Content-Type": "application/json", "Curatebrr-Sources": "selected,library" },
+      })
     })
   )
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -577,7 +579,7 @@ test("duration boards keep popularity in people, link known artists and preserve
   const popular = within(boards.getByRole("region", { name: "Most popular artists" }))
   expect(popular.getByRole("list", { name: "People" }).textContent).toContain("Radiohead2")
   expect(popular.getByRole("presentation").getAttribute("src")).toBe(
-    "/api/music-art/artist/radiohead-id?name=Radiohead"
+    "/api/music-art/artist/radiohead-id?name=Radiohead&sources=selected%2Clibrary"
   )
   expect(boards.getAllByText("Unknown")).toHaveLength(2)
   expect(boards.getByText("Unknown library")).toBeTruthy()
@@ -599,7 +601,7 @@ test("A track credit without an artist ID searches music history with the curren
   const url = new URL(link.getAttribute("href") ?? "", window.location.origin)
   expect(url.pathname).toBe("/watching")
   expect(link.closest("tr")?.querySelector("img")?.getAttribute("src")).toBe(
-    "/api/music-art/artist/unknown?name=Echo+%26+Air"
+    "/api/music-art/artist/unknown?name=Echo+%26+Air&sources=selected%2Clibrary"
   )
   expect(Object.fromEntries(url.searchParams)).toEqual({ q: "Echo & Air", type: "track", range: "7d", viewer: "1" })
   expect(url.hash).toBe("#history-heading")

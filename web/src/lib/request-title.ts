@@ -14,7 +14,7 @@ export function useTitleSources() {
   const features = useFeatures()
   const groups = useGroups()
   function uses(kind: string, group: "refreshes" | "requests") {
-    return !groups || Object.entries(groups.kinds).some(([id, name]) => name === kind && features.allows(group, id))
+    return Object.entries(groups.kinds).some(([id, name]) => name === kind && features.allows(group, id))
   }
   return { uses, musicAvailability: features.availability && uses("plex", "requests") }
 }

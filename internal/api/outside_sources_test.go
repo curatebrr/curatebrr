@@ -18,7 +18,7 @@ import (
 
 func chooseSources(t *testing.T, db *store.Store, enabled ...groups.Source) {
 	t.Helper()
-	snap, err := db.GroupSettings(t.Context(), groups.Providers{})
+	snap, err := db.GroupSettings(t.Context())
 	require.NoError(t, err)
 	next := snap.Settings
 	for source := range next.Sources {
