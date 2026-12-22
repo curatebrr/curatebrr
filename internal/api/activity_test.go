@@ -16,7 +16,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -109,7 +108,7 @@ func TestReadConfirmedActivity(t *testing.T) {
 					w := f.call("POST", "/api/requests", seriesInput(f, true), true)
 					require.Equal(t, 200, w.Code, w.Body.String())
 				}
-				poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+				poll := f.poller()
 				require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
 				_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/tv"}}}, SelectedLibraries: []string{"tv"}}, "secret")
 				require.NoError(t, err)
@@ -236,7 +235,7 @@ func TestReadConfirmedActivity(t *testing.T) {
 				require.NoError(t, err)
 				corruptServer = other.ID
 			}
-			poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+			poll := f.poller()
 			require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
 			if row.phase != "unrequested" {
 				w := f.call("POST", "/api/requests", map[string]any{"connectionId": f.connection.ID, "tmdbId": 329865, "qualityProfileId": 4, "rootFolderPath": "/movies"}, true)

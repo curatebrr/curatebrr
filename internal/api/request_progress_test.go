@@ -15,7 +15,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
@@ -111,7 +110,7 @@ func TestProjectVideoProgressFromEvidence(t *testing.T) {
 			f = newMovieAPI(t, remote)
 			owner, err := f.db.OwnerID(t.Context())
 			require.NoError(t, err)
-			poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+			poll := f.poller()
 			siloConnection, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
 			if row.phase == "plex" {
@@ -295,7 +294,7 @@ func TestKeepSuccessOutcomesInUI(t *testing.T) {
 			require.NoError(t, err)
 			_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
-			poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+			poll := f.poller()
 			require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
 			w := f.call("POST", "/api/requests", map[string]any{"connectionId": f.connection.ID, "tmdbId": 329865, "qualityProfileId": 4, "rootFolderPath": "/movies"}, true)
 			require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
@@ -429,7 +428,7 @@ func TestProjectRequestedTVCompletionScope(t *testing.T) {
 			require.Equal(t, 200, w.Code, w.Body.String())
 			var submitted map[string]any
 			require.NoError(t, json.Unmarshal(w.Body.Bytes(), &submitted))
-			poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+			poll := f.poller()
 			require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
 			libraries := []store.Library{{ID: "tv", Paths: []string{"/tv"}}}
 			selected := []string{"tv"}

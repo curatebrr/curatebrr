@@ -16,7 +16,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
-	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -63,7 +62,7 @@ func TestActivitySeriesIdentityDoesNotMatchMovie(t *testing.T) {
 	var err error
 	f.connection, err = f.db.UpdateConnection(t.Context(), c, nil)
 	require.NoError(t, err)
-	poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
+	poll := f.poller()
 	require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
 	_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/tv"}}}, SelectedLibraries: []string{"tv"}}, "secret")
 	require.NoError(t, err)
