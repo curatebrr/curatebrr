@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -182,30 +183,27 @@ func closed(ch <-chan struct{}) bool {
 	}
 }
 
+type receiptKey struct {
+	server, source, folder string
+	title                  int64
+}
+
+func receiptOf(row store.RefreshConfirmation) receiptKey {
+	return receiptKey{row.ServerID, row.ConnectionID, row.Folder, row.TitleID}
+}
+
 type snapshot struct {
 	runtime       store.Runtime
-	historical    map[mismatchID]store.RefreshConfirmation
+	historical    map[receiptKey]store.RefreshConfirmation
 	connections   []store.Connection
 	confirmations []store.RefreshConfirmation
 	pending       []store.PendingRefresh
 	held          []store.HeldRefresh
 	receipts      []store.LidarrSentReceipt
-	fallback      map[string]bool
+	fallback      map[receiptKey]bool
 }
 
-type snapshotView int
-
-const (
-	currentView snapshotView = iota
-	serverView
-	historyView
-)
-
-func (s *Service) snapshot(ctx context.Context) (snapshot, error) {
-	return s.readSnapshot(ctx, currentView)
-}
-func (s *Service) readSnapshot(ctx context.Context, view snapshotView) (snapshot, error) {
-	servers := view == serverView
+func (s *Service) configuration(ctx context.Context, servers bool) (snapshot, error) {
 	var data snapshot
 	var err error
 	if data.connections, err = s.db.Connections(ctx); err != nil {
@@ -225,82 +223,85 @@ func (s *Service) readSnapshot(ctx context.Context, view snapshotView) (snapshot
 	for i, c := range data.connections {
 		data.connections[i] = rt.RefreshServer(c)
 	}
-	if !rt.Ready(groups.Refreshes) {
-		return data, nil
-	}
-	if !servers {
-		if data.confirmations, err = s.db.RefreshConfirmationSnapshot(ctx); err != nil {
-			return data, err
-		}
-		data.confirmations = slices.DeleteFunc(data.confirmations, func(row store.RefreshConfirmation) bool {
-			option := groups.Confirmation
-			if row.Origin == "compare" {
-				option = groups.Comparison
-			}
-			return (row.State != store.ConfirmationSent && !rt.Option(groups.Refreshes, option)) || !rt.Allows(groups.Refreshes, row.ConnectionID) || !rt.Allows(groups.Refreshes, row.ServerID)
-		})
-	}
-	if data.pending, err = s.db.PendingRefreshes(ctx); err != nil {
-		return data, err
-	}
-	if data.held, err = s.db.HeldRefreshes(ctx); err != nil {
-		return data, err
-	}
-	data.pending = slices.DeleteFunc(data.pending, func(row store.PendingRefresh) bool {
-		return !rt.AllowsPending(row)
-	})
-	data.held = slices.DeleteFunc(data.held, func(h store.HeldRefresh) bool { return !rt.AllowsHold(h) })
-	if servers {
-		return data, nil
-	}
-	data.receipts, err = s.db.LidarrSent(ctx)
+	return data, nil
+}
+
+func (s *Service) queue(ctx context.Context, data *snapshot, scope store.QueueScope) error {
+	var err error
+	data.pending, data.held, err = s.db.VisibleQueue(ctx, data.runtime, scope)
+	return err
+}
+
+func (s *Service) current(ctx context.Context, data *snapshot, scope store.QueueScope, mismatches bool) error {
+	rt := data.runtime
+	rows, err := s.db.CurrentRefreshes(ctx, rt, scope, mismatches)
 	if err != nil {
-		return data, err
+		return err
 	}
-	data.fallback = make(map[string]bool)
+	data.confirmations = rows
 	byID := make(map[string]store.Connection, len(data.connections))
 	for _, server := range data.connections {
 		byID[server.ID] = server
 	}
-	data.historical = make(map[mismatchID]store.RefreshConfirmation)
+	data.historical = make(map[receiptKey]store.RefreshConfirmation)
 	for i := range data.confirmations {
 		row := &data.confirmations[i]
 		server := byID[row.ServerID]
-		if view == historyView {
-			row.State = connections.RecordedState(server, *row)
-			continue
-		}
 		original := *row
 		if row.Superseded {
-			original.State = connections.RecordedState(server, original)
-			data.historical[mismatchID{row.ServerID, store.UIRefreshTitleID(*row)}] = original
-			// The earlier files are history, not candidates for a catalog
-			// lookup or an owner's retry against the new target.
 			row.State, row.Expected, row.Absent = "unknown", nil, nil
-			continue
+		} else {
+			row.State = connections.DisplayState(server, *row)
 		}
-		row.State = connections.DisplayState(server, *row)
-		if row.State == "unknown" && row.Origin == "" && server.Kind == "plex" {
+		if row.Superseded || row.State == "unknown" && row.Origin == "" && server.Kind == "plex" {
 			original.State = connections.RecordedState(server, original)
-			data.historical[mismatchID{row.ServerID, store.UIRefreshTitleID(*row)}] = original
+			data.historical[receiptOf(*row)] = original
 		}
-		if !rt.Option(groups.Refreshes, groups.Retries) || row.RetryFolder == "" || row.FirstSentAt.IsZero() {
+	}
+	if len(data.historical) > 0 && rt.Option(groups.Refreshes, groups.Comparison) {
+		if err := connections.CurrentConfirmations(ctx, s.db, byID, data.confirmations); err != nil {
+			return err
+		}
+	}
+	if mismatches || !rt.Option(groups.Refreshes, groups.Retries) {
+		return nil
+	}
+	return s.retryLocations(ctx, data, byID)
+}
+
+func (s *Service) retryLocations(ctx context.Context, data *snapshot, byID map[string]store.Connection) error {
+	batches := map[string]map[string][]int{}
+	for i, row := range data.confirmations {
+		if row.RetryFolder == "" || row.FirstSentAt.IsZero() || (row.State != store.ConfirmationPending && row.State != store.ConfirmationRetry) {
 			continue
 		}
-		mapped, eligible := connections.EligiblePath(server, row.RetryFolder)
+		mapped, eligible := connections.EligiblePath(byID[row.ServerID], row.RetryFolder)
 		if !eligible {
 			continue
 		}
-		at, readErr := s.db.RetryReceipt(ctx, server, mapped)
-		if readErr != nil {
-			return data, readErr
+		folders := batches[row.ServerID]
+		if folders == nil {
+			folders = make(map[string][]int)
+			batches[row.ServerID] = folders
 		}
-		data.fallback[server.ID+"\x00"+row.Folder] = !at.IsZero() && !at.Before(row.FirstSentAt)
+		folders[mapped] = append(folders[mapped], i)
 	}
-	if len(data.historical) > 0 && rt.Option(groups.Refreshes, groups.Comparison) {
-		err = connections.CurrentConfirmations(ctx, s.db, byID, data.confirmations)
+	data.fallback = make(map[receiptKey]bool)
+	for server, folders := range batches {
+		receipts, err := s.db.RetryReceipts(ctx, byID[server], slices.Collect(maps.Keys(folders)))
+		if err != nil {
+			return err
+		}
+		for folder, at := range receipts {
+			for _, i := range folders[folder] {
+				row := data.confirmations[i]
+				if !at.IsZero() && !at.Before(row.FirstSentAt) {
+					data.fallback[receiptOf(row)] = true
+				}
+			}
+		}
 	}
-	return data, err
+	return nil
 }
 
 type activityID struct{ Source, Key, TitleKey, Server string }
@@ -358,18 +359,17 @@ func sourceName(c store.Connection) string {
 	}
 	return "Removed source"
 }
+
+var activityLabels = map[string]string{
+	"downloadFolderImported": "Import", "movieFolderImported": "Import", "seriesFolderImported": "Import", "Download": "Import",
+	"movieFileRenamed": "Rename", "episodeFileRenamed": "Rename", "Rename": "Rename",
+	"movieFileDeleted": "File removal", "episodeFileDeleted": "File removal", "TrackDelete": "File removal", "AlbumDelete": "File removal",
+	"MovieDelete": "Title removal", "SeriesDelete": "Title removal", "ArtistDelete": "Title removal",
+}
+
 func eventLabel(event store.ArrEvent) string {
-	label := ""
-	switch event.Type {
-	case "downloadFolderImported", "movieFolderImported", "seriesFolderImported", "Download":
-		label = "Import"
-	case "movieFileRenamed", "episodeFileRenamed", "Rename":
-		label = "Rename"
-	case "movieFileDeleted", "episodeFileDeleted", "TrackDelete", "AlbumDelete":
-		label = "File removal"
-	case "MovieDelete", "SeriesDelete", "ArtistDelete":
-		label = "Title removal"
-	default:
+	label := activityLabels[event.Type]
+	if label == "" {
 		return ""
 	}
 	var payload struct {
@@ -418,7 +418,7 @@ func rowState(data snapshot, source store.Connection, event store.ArrEvent, serv
 	if row == nil {
 		return "", ""
 	}
-	if data.fallback[server.ID+"\x00"+row.Folder] && (row.State == store.ConfirmationPending || row.State == store.ConfirmationRetry) {
+	if data.fallback[receiptOf(*row)] && (row.State == store.ConfirmationPending || row.State == store.ConfirmationRetry) {
 		return "Sent to new location", "Old folder missing. New folder refreshed."
 	}
 	return confirmationState(*row)
@@ -451,7 +451,16 @@ func confirmationState(row store.RefreshConfirmation) (string, string) {
 var statePriority = []string{"Held", "Waiting", "Mismatch", "Retried", "Sent", "Sent to new location", "Left to Silo's daily scan", "Unknown", "Confirmed"}
 
 func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
-	data, err := s.snapshot(r.Context())
+	ctx := r.Context()
+	filters := r.URL.Query()
+	serverFilter, arrFilter := filters.Get("server"), filters.Get("arr")
+	data, err := s.configuration(ctx, false)
+	if err == nil {
+		err = s.current(ctx, &data, store.QueueScope{}, false)
+	}
+	if err == nil {
+		err = s.queue(ctx, &data, store.QueueScope{})
+	}
 	if err != nil {
 		unavailable(w)
 		return
@@ -460,11 +469,6 @@ func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
 	result.Summary.Held = len(data.held)
 	today := time.Now().UTC().Format(time.DateOnly)
 	for _, row := range data.confirmations {
-		if !slices.ContainsFunc(data.connections, func(server store.Connection) bool {
-			return server.ID == row.ServerID && server.Revision == row.ServerRevision
-		}) {
-			continue
-		}
 		switch row.State {
 		case store.ConfirmationConfirmed, store.ConfirmationDeleted:
 			if row.FinishedAt.UTC().Format(time.DateOnly) == today {
@@ -489,20 +493,23 @@ func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
 		}
 		arr := sourceName(source)
 		result.Arrs = append(result.Arrs, arr)
-		events, err := s.db.ArrEvents(r.Context(), source.ID)
-		if err != nil {
-			unavailable(w)
-			return
+		if arrFilter != "" && arrFilter != arr {
+			continue
 		}
-		titles, err := s.db.ArrTitles(r.Context(), source.ID)
-		if err != nil {
-			unavailable(w)
-			return
-		}
-		for _, event := range events {
-			if eventLabel(event) == "" {
-				continue
+		if source.Kind == "lidarr" && data.receipts == nil {
+			data.receipts, err = s.db.MusicReceipts(ctx, data.runtime, store.QueueScope{ServerID: serverFilter})
+			if err != nil {
+				unavailable(w)
+				return
 			}
+		}
+		events, err := s.db.ActivityEvents(ctx, source.ID, slices.Collect(maps.Keys(activityLabels)))
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		for _, item := range events {
+			event := item.ArrEvent
 			folders := []string{event.TitleKey}
 			if source.Kind != "lidarr" {
 				folders, err = store.ArrEventFolders(source, event)
@@ -511,15 +518,12 @@ func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			title, external := path.Base(event.TitleKey), ""
-			for _, candidate := range titles {
-				if candidate.ID == event.TitleID && candidate.Name != "" {
-					title, external = candidate.Name, candidate.ExternalID
-					break
-				}
-			}
-			ref := eventTitle(source, external, event)
+			title := cmp.Or(item.Name, path.Base(event.TitleKey))
+			ref := eventTitle(source, item.ExternalID, event)
 			for _, server := range data.connections {
+				if !server.MediaServer() || serverFilter != "" && serverFilter != server.ID {
+					continue
+				}
 				state, note := "", ""
 				for _, folder := range folders {
 					if server.FileRefreshServer() {
@@ -540,13 +544,7 @@ func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
 				if state == "" || (source.Kind == "lidarr" && state != "Sent") {
 					continue
 				}
-				if filter := r.URL.Query().Get("arr"); filter != "" && filter != arr {
-					continue
-				}
-				if filter := r.URL.Query().Get("server"); filter != "" && filter != server.ID {
-					continue
-				}
-				if filter := r.URL.Query().Get("state"); filter != "" && filter != state {
+				if filter := filters.Get("state"); filter != "" && filter != state {
 					continue
 				}
 				result.Items = append(result.Items, activityRow{encodeID(activityID{source.ID, event.Key, event.TitleKey, server.ID}), title, eventLabel(event), arr, source.Kind, server.ID, server.Name, state, event.Date, note, ref})
@@ -576,29 +574,28 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	rt, err := s.db.Runtime(r.Context())
+	ctx := r.Context()
+	data, err := s.configuration(ctx, false)
 	if err != nil {
 		unavailable(w)
 		return
 	}
+	rt := data.runtime
 	if !rt.Allows(groups.Refreshes, id.Source) || id.Server != "" && !rt.Allows(groups.Refreshes, id.Server) {
 		http.NotFound(w, r)
 		return
 	}
-	events, err := s.db.ArrEvents(r.Context(), id.Source)
-	if err != nil {
-		unavailable(w)
-		return
-	}
-	data, err := s.readSnapshot(r.Context(), historyView)
+	events, err := s.db.ArrTitleEvents(ctx, id.Source, id.TitleKey)
 	if err != nil {
 		unavailable(w)
 		return
 	}
 	server := "Removed media server"
+	var destination store.Connection
 	for _, c := range data.connections {
 		if c.ID == id.Server {
 			server = c.Name
+			destination = c
 		}
 	}
 	result := struct {
@@ -606,20 +603,15 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		Detail string          `json:"detail"`
 		Events []timelineEvent `json:"events"`
 	}{path.Base(id.TitleKey), server, []timelineEvent{}}
-	titles, err := s.db.ArrTitles(r.Context(), id.Source)
+	name, err := s.db.ActivityTitleName(ctx, id.Source, id.TitleKey)
 	if err != nil {
 		unavailable(w)
 		return
 	}
-	for _, title := range titles {
-		if title.Key == id.TitleKey && title.Name != "" {
-			result.Title = title.Name
-			break
-		}
-	}
+	result.Title = cmp.Or(name, result.Title)
 	found := false
 	for _, event := range events {
-		if event.TitleKey != id.TitleKey || eventLabel(event) == "" {
+		if eventLabel(event) == "" {
 			continue
 		}
 		if id.Key == "" || event.Key == id.Key {
@@ -631,16 +623,24 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		if source.ID != id.Source || source.Kind != "lidarr" || !found {
 			continue
 		}
-		for _, receipt := range data.receipts {
-			if receipt.ServerID == id.Server && receipt.Folder == id.TitleKey {
+		receipts, err := s.db.MusicReceipts(ctx, rt, store.QueueScope{ServerID: id.Server, Folders: []string{id.TitleKey}})
+		if err != nil {
+			unavailable(w)
+			return
+		}
+		for _, receipt := range receipts {
+			if receipt.ServerID == id.Server {
 				result.Events = append(result.Events, timelineEvent{"sent:" + receipt.Folder, receipt.SentAt, server, "Refresh sent", "Targeted folder refresh recorded."})
 			}
 		}
 	}
-	for _, row := range data.confirmations {
-		if row.ConnectionID != id.Source || row.ServerID != id.Server || row.Title.Key != id.TitleKey {
-			continue
-		}
+	history, err := s.db.RefreshHistory(ctx, rt, id.Source, id.Server, id.TitleKey)
+	if err != nil {
+		unavailable(w)
+		return
+	}
+	for _, row := range history {
+		row.State = connections.RecordedState(destination, row)
 		found = true
 		if row.Title.Name != "" {
 			result.Title = row.Title.Name
@@ -681,7 +681,10 @@ type mismatch struct {
 }
 
 func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
-	data, err := s.snapshot(r.Context())
+	data, err := s.configuration(r.Context(), false)
+	if err == nil {
+		err = s.current(r.Context(), &data, store.QueueScope{}, true)
+	}
 	if err != nil {
 		unavailable(w)
 		return
@@ -792,7 +795,10 @@ type serverInfo struct {
 }
 
 func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
-	data, err := s.readSnapshot(r.Context(), serverView)
+	data, err := s.configuration(r.Context(), true)
+	if err == nil {
+		err = s.queue(r.Context(), &data, store.QueueScope{HeldFoldersOnly: true})
+	}
 	if err != nil {
 		unavailable(w)
 		return
@@ -805,6 +811,10 @@ func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
 	result := struct {
 		Items []serverInfo `json:"items"`
 	}{[]serverInfo{}}
+	pending := make(map[string]bool, len(data.pending))
+	for _, row := range data.pending {
+		pending[row.Folder] = true
+	}
 	for _, server := range data.connections {
 		if !server.MediaServer() {
 			continue
@@ -852,12 +862,7 @@ func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
 			}
 			info.HeldCount++
 			ready := held.Retry || !held.ActivityAt.Add(s.quiet).After(time.Now())
-			for _, p := range data.pending {
-				if p.Folder == held.Folder {
-					ready = false
-				}
-			}
-			if ready && info.Healthy {
+			if ready && info.Healthy && !pending[held.Folder] {
 				info.ReadyCount++
 			}
 		}

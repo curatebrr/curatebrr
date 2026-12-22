@@ -120,6 +120,74 @@ func (s *Store) ArrTitleEvents(ctx context.Context, id, titleKey string) ([]ArrE
 		FROM arr_events WHERE connection_id = ? AND title_key = ? ORDER BY occurred_at, event_key`, id, titleKey)
 }
 
+// ArtistEvents reads imports, renames and deletions for one Lidarr artist.
+func (s *Store) ArtistEvents(ctx context.Context, source, artist string) ([]ArrEvent, error) {
+	return s.arrEvents(ctx, `SELECT event_key,history_id,title_id,title_key,event_type,occurred_at,payload,backfill
+ FROM arr_events WHERE connection_id=? AND json_valid(payload)
+ AND lower(trim(json_extract(payload,'$.artist.mbId'),char(9,10,11,12,13,32)))=?
+ ORDER BY occurred_at,event_key`, source, strings.ToLower(artist))
+}
+
+// ActivityTitleName looks up the first named title for a recorded Arr path.
+func (s *Store) ActivityTitleName(ctx context.Context, source, key string) (string, error) {
+	var name string
+	err := s.db.QueryRowContext(ctx, `SELECT name FROM arr_titles WHERE connection_id=? AND title_key=? AND name<>'' ORDER BY arr_id LIMIT 1`, source, key).Scan(&name)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return name, err
+}
+
+// ActivityEvent carries the current title label and link without the file inventory.
+type ActivityEvent struct {
+	ArrEvent
+	Name, ExternalID string
+}
+
+// ActivityEvents reads the event types shown on Activity in occurrence order.
+func (s *Store) ActivityEvents(ctx context.Context, source string, types []string) ([]ActivityEvent, error) {
+	if len(types) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 1, len(types)+1)
+	args[0] = source
+	for _, kind := range types {
+		args = append(args, kind)
+	}
+	//nolint:gosec // Only placeholders are joined.
+	query := `SELECT e.event_key,e.history_id,e.title_id,e.title_key,e.event_type,e.occurred_at,e.payload,e.backfill,
+ COALESCE(t.name,''),COALESCE(t.external_id,'') FROM arr_events e LEFT JOIN arr_titles t
+ ON t.connection_id=e.connection_id AND t.arr_id=e.title_id AND t.name<>''
+ WHERE e.connection_id=? AND e.event_type IN ` + inList(len(types)) + ` ORDER BY e.occurred_at,e.event_key`
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var events []ActivityEvent
+	for rows.Next() {
+		var event ActivityEvent
+		if err := scanEvent(rows, &event.ArrEvent, &event.Name, &event.ExternalID); err != nil {
+			return nil, err
+		}
+		events = append(events, event)
+	}
+	return events, rows.Err()
+}
+
+func scanEvent(rows *sql.Rows, event *ArrEvent, extra ...any) error {
+	var date, payload string
+	fields := make([]any, 0, 8+len(extra))
+	fields = append(fields, &event.Key, &event.HistoryID, &event.TitleID, &event.TitleKey, &event.Type, &date, &payload, &event.Backfill)
+	if err := rows.Scan(append(fields, extra...)...); err != nil {
+		return err
+	}
+	var err error
+	event.Date, err = time.Parse(time.RFC3339Nano, date)
+	event.Payload = json.RawMessage(payload)
+	return err
+}
+
 func (s *Store) arrEvents(ctx context.Context, query string, args ...any) ([]ArrEvent, error) {
 	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -129,15 +197,9 @@ func (s *Store) arrEvents(ctx context.Context, query string, args ...any) ([]Arr
 	all := make([]ArrEvent, 0)
 	for rows.Next() {
 		var event ArrEvent
-		var date, payload string
-		if err := rows.Scan(&event.Key, &event.HistoryID, &event.TitleID, &event.TitleKey, &event.Type, &date, &payload, &event.Backfill); err != nil {
+		if err := scanEvent(rows, &event); err != nil {
 			return nil, err
 		}
-		event.Date, err = time.Parse(time.RFC3339Nano, date)
-		if err != nil {
-			return nil, err
-		}
-		event.Payload = json.RawMessage(payload)
 		all = append(all, event)
 	}
 	return all, rows.Err()

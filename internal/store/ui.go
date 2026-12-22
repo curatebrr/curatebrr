@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
@@ -253,9 +254,106 @@ type LidarrSentReceipt struct {
 	SentAt   time.Time
 }
 
+// QueueScope limits visible work to an Arr source, a server and either a
+// video title tree or the exact folders of an artist's releases.
+type QueueScope struct {
+	SourceID, ServerID string
+	Title              *ArrTitle
+	Folders            []string
+	HeldFoldersOnly    bool
+}
+
+func refreshIDs(rt Runtime) []any {
+	var ids []any
+	for id := range rt.Resolution.Groups[groups.Refreshes].Connections {
+		if rt.Allows(groups.Refreshes, id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+func inList(n int) string {
+	return "(?" + strings.Repeat(",?", n-1) + ")"
+}
+
+func folderFilter(root string) (string, []any) {
+	base := strings.TrimRight(root, "/")
+	return " AND (folder = ? OR (folder >= ? AND folder < ?))", []any{root, base + "/", base + "0"}
+}
+
+func (q QueueScope) filter(ids []any, column, id string) (string, []any) {
+	where := " WHERE " + column + " IN " + inList(len(ids))
+	args := ids
+	if id != "" {
+		where += " AND " + column + " = ?"
+		args = append(args, id)
+	}
+	if q.Title != nil {
+		clause, values := folderFilter(q.Title.Path)
+		where += clause
+		args = append(args, values...)
+	}
+	if q.Folders != nil {
+		where += " AND folder IN (SELECT value FROM json_each(?))"
+		folders, _ := json.Marshal(q.Folders)
+		args = append(args, string(folders))
+	}
+	return where, args
+}
+
+// VisibleQueue excludes paused work before reading its timestamps and payloads.
+func (s *Store) VisibleQueue(ctx context.Context, rt Runtime, q QueueScope) ([]PendingRefresh, []HeldRefresh, error) {
+	ids := refreshIDs(rt)
+	if len(ids) == 0 || q.Folders != nil && len(q.Folders) == 0 {
+		return nil, nil, nil
+	}
+	where, args := q.filter(ids, "server_id", q.ServerID)
+	if !rt.CompareWrites() {
+		where += " AND NOT compare_only"
+	}
+	if !rt.Option(groups.Refreshes, groups.Retries) {
+		where += " AND NOT retry"
+	}
+	held, err := s.heldRefreshes(ctx, where, args...)
+	if err != nil {
+		return nil, nil, err
+	}
+	if q.HeldFoldersOnly {
+		if len(held) == 0 {
+			return nil, nil, nil
+		}
+		q.Folders = make([]string, len(held))
+		for i, h := range held {
+			q.Folders[i] = h.Folder
+		}
+	}
+	where, args = q.filter(ids, "connection_id", q.SourceID)
+	if !rt.CompareWrites() {
+		where += " AND NOT compare_only"
+	}
+	pending, err := s.pendingRefreshes(ctx, pendingSelect+where+" ORDER BY folder, connection_id", args...)
+	return pending, held, err
+}
+
 // LidarrSent lists music refresh deliveries, newest first.
 func (s *Store) LidarrSent(ctx context.Context) ([]LidarrSentReceipt, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT server_id, folder, sent_at FROM lidarr_refresh_receipts ORDER BY sent_at DESC, server_id, folder")
+	return s.lidarrSent(ctx, "")
+}
+
+// MusicReceipts reads Lidarr deliveries on enabled servers for the requested folders.
+func (s *Store) MusicReceipts(ctx context.Context, rt Runtime, q QueueScope) ([]LidarrSentReceipt, error) {
+	ids := refreshIDs(rt)
+	if len(ids) == 0 || q.Folders != nil && len(q.Folders) == 0 {
+		return nil, nil
+	}
+	where, args := q.filter(ids, "server_id", q.ServerID)
+	return s.lidarrSent(ctx, where, args...)
+}
+
+func (s *Store) lidarrSent(ctx context.Context, where string, args ...any) ([]LidarrSentReceipt, error) {
+	query := "SELECT server_id, folder, sent_at FROM lidarr_refresh_receipts" + where + " ORDER BY sent_at DESC, server_id, folder" //nolint:gosec // QueueScope binds all values.
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

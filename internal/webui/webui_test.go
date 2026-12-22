@@ -5,6 +5,7 @@ package webui_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -503,5 +504,58 @@ func TestTitleRefreshArtistShowsWorkANewerImportOwes(t *testing.T) {
 			require.Equal(t, test.state, result.Rows[0].State)
 			require.Contains(t, result.Events, struct{ State, Detail string }{"Import", "lidarr imported First light."})
 		})
+	}
+}
+
+func TestArtistTimelineSeparatesSourcesAndReleases(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t, "lidarr")
+	other, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", Name: "Second", URL: "http://other", Webhook: &store.WebhookCredentials{Username: "second", PasswordHash: "test"}}, "secret")
+	require.NoError(t, err)
+	const artist = "aaaaaaaa-1111-2222-3333-444444444444"
+	for i, tc := range []struct {
+		source        store.Connection
+		artist, title string
+	}{
+		{f.source, artist, "First"},
+		{f.source, strings.ToUpper(artist), "Second"},
+		{f.source, "bbbbbbbb-1111-2222-3333-444444444444", "Different"},
+		{other, "cccccccc-1111-2222-3333-444444444444", "Unrelated"},
+	} {
+		at := f.at.Add(time.Duration(i) * time.Hour)
+		folder := "/Media/" + tc.title
+		payload := json.RawMessage(fmt.Sprintf(`{"artist":{"mbId":"%s","name":"Artist"},"album":{"mbId":"%08d-1111-2222-3333-444444444444","title":"%s"}}`, tc.artist, i, tc.title))
+		require.NoError(t, f.db.SaveLidarrWebhook(ctx, tc.source, store.ArrEvent{Type: "Download", Date: at, Payload: payload}, []string{folder}))
+		require.NoError(t, f.db.RecordAlbumRefreshSent(ctx, f.server, folder, at, at))
+		checks, err := f.db.AlbumChecks(ctx)
+		require.NoError(t, err)
+		require.Len(t, checks, 1)
+		require.NoError(t, f.db.ConfirmAlbum(ctx, checks[0], at.Add(time.Minute), 1, 1, store.AlbumMatch{}))
+		pending, err := f.db.PendingRefreshFolder(ctx, folder)
+		require.NoError(t, err)
+		require.NoError(t, f.db.CompleteRefresh(ctx, pending, nil))
+	}
+	all, err := f.db.AlbumConfirmations(ctx, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, all, 4)
+	var result struct {
+		Rows []struct {
+			State  string
+			Albums struct {
+				Confirmed int
+				Latest    string
+			}
+		}
+		Events []struct{ Detail string }
+	}
+	f.get(t, "/titles/artist/"+artist+"/refresh", &result)
+	require.Len(t, result.Rows, 1)
+	require.Equal(t, "Confirmed", result.Rows[0].State)
+	require.Equal(t, 2, result.Rows[0].Albums.Confirmed)
+	require.Equal(t, "Second", result.Rows[0].Albums.Latest)
+	require.Len(t, result.Events, 4)
+	for _, event := range result.Events {
+		require.NotContains(t, event.Detail, "Different")
+		require.NotContains(t, event.Detail, "Unrelated")
 	}
 }
