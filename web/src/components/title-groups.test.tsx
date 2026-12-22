@@ -8,6 +8,7 @@ import { RequestsScreen } from "@/components/requests"
 import { SearchScreen } from "@/components/search"
 import { MoviePage, SeriesPage } from "@/components/title-page"
 import { GroupContext, type GroupResponse } from "@/lib/groups"
+import { applySources } from "@/lib/outside-sources"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -74,6 +75,7 @@ function open(
       ...options,
     },
   }
+  applySources(value.resolved.sources.tmdbApi === "ready" ? "selected,tmdbApi" : "selected")
   const reads: string[] = []
   vi.stubGlobal("fetch", async (path: string) => {
     reads.push(path)

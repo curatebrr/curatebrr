@@ -297,7 +297,7 @@ func (s *Store) WatchStats(ctx context.Context, q StatsQuery) (_ WatchStats, err
 }
 
 func (q StatsQuery) where(since *int64) (string, []any) {
-	clauses := []string{longPlay, `p.started_unix IS NOT NULL`, `p.ended_unix IS NOT NULL`, eligiblePlay}
+	clauses := []string{longPlay, `p.started_unix IS NOT NULL`, `p.ended_unix IS NOT NULL`, eligiblePlay + " IS TRUE"}
 	var args []any
 	if since != nil {
 		clauses[2] = `p.ended_unix + 0 >= ?`

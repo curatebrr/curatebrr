@@ -630,7 +630,7 @@ async function start() {
       CURATEBRR__WATCH_POLL_INTERVAL: option("--watch-interval") || "24h",
       CURATEBRR__WATCH_PLEX_POLL_INTERVAL: option("--plex-interval") || "10s",
       CURATEBRR__PASS_INTERVAL: "24h",
-      CURATEBRR__REFRESH_QUIET_PERIOD: "2m",
+      CURATEBRR__REFRESH_QUIET_PERIOD: option("--quiet-period") || "2m",
       CURATEBRR__COMPARE_TIME: "23:59",
       CURATEBRR__TIME_ZONE: zone,
       ...(flag("--bundled-keys") ? {} : { CURATEBRR__TMDB_API_KEY: tmdb ? "verify-tmdb-key" : "" }),

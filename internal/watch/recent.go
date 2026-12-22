@@ -61,7 +61,7 @@ func (s *Service) RecentlyAdded(ctx context.Context, filter string) ([]Addition,
 	var pages []*recentPage
 	var wg sync.WaitGroup
 	for _, source := range connections {
-		if (source.Kind != "plex" && source.Kind != "silo") || rt.Chosen && !rt.Resolution.RecentlyAdded[source.ID] {
+		if (source.Kind != "plex" && source.Kind != "silo") || !rt.Resolution.RecentlyAdded[source.ID] {
 			continue
 		}
 		c, key, err := s.db.ConnectionWithCredential(ctx, source.ID)
@@ -108,7 +108,7 @@ func (s *Service) RecentlyAdded(ctx context.Context, filter string) ([]Addition,
 	if err != nil {
 		return nil, nil, err
 	}
-	if current.Chosen && (!rt.Chosen || !maps.Equal(rt.Resolution.RecentlyAdded, current.Resolution.RecentlyAdded)) {
+	if !maps.Equal(rt.Resolution.RecentlyAdded, current.Resolution.RecentlyAdded) {
 		return nil, nil, store.ErrPaused
 	}
 	return merged, unavailable, nil

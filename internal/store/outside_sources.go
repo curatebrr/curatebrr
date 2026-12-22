@@ -19,9 +19,5 @@ func (s *Store) OutsideSources(ctx context.Context) (groups.SourceAccess, error)
 
 // OutsideSources uses the same settings snapshot as the catalog supplying the images.
 func (rt Runtime) OutsideSources() groups.SourceAccess {
-	r := rt.Resolution
-	if !rt.Chosen {
-		r.VideoDiscovery, r.AlbumDiscovery = true, true
-	}
-	return groups.SourceAccess{Resolution: r, Legacy: !rt.Chosen}
+	return groups.SourceAccess{Resolution: rt.Resolution}
 }

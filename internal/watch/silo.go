@@ -92,19 +92,24 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 	if err != nil {
 		return err
 	}
+	if connection.Kind == "plex" || connection.Kind == "tautulli" {
+		history, err := s.db.RuntimeHistory(ctx)
+		if err != nil || !pollingAllowed(history.Runtime, connection) {
+			return err
+		}
+		ctx = history.PlaybackContext(ctx)
+		if connection.Kind == "tautulli" {
+			return s.importTautulli(ctx, connection, credential, history)
+		}
+		return s.pollPlex(ctx, connection, credential, history)
+	}
 	rt, err := s.db.Runtime(ctx)
 	if err != nil || !pollingAllowed(rt, connection) {
 		return err
 	}
 	ctx = rt.PlaybackContext(ctx)
-	if connection.Kind == "tautulli" {
-		return s.importTautulli(ctx, connection, credential, rt)
-	}
 	if connection.Kind == "jellyfin" || connection.Kind == "emby" {
 		return s.pollObservations(ctx, connection, credential, rt)
-	}
-	if connection.Kind == "plex" {
-		return s.pollPlex(ctx, connection, credential, rt)
 	}
 	defer func() {
 		if err != nil && ctx.Err() == nil && !errors.Is(err, store.ErrConnectionChanged) && !errors.Is(err, store.ErrPaused) {

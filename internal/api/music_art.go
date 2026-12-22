@@ -89,9 +89,6 @@ func artworkProviders(access groups.SourceAccess) string {
 			enabled = append(enabled, string(source))
 		}
 	}
-	if access.Legacy {
-		return ""
-	}
 	return "|" + strings.Join(enabled, ",")
 }
 

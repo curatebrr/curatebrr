@@ -15,11 +15,11 @@ function subscribe(notify: () => void) {
   return () => subscribers.delete(notify)
 }
 
-function permissions(header: string | null) {
-  const ready = new Set(header?.split(","))
-  const allows = (name: string) => header === null || ready.has(name)
+function permissions(header: string) {
+  const ready = new Set(header.split(","))
+  const allows = (name: string) => ready.has(name)
   function image(value?: string | null) {
-    if (!value || header === null) return value || undefined
+    if (!value || !header) return undefined
     if (value.startsWith(appPath("/api/music-art/"))) {
       const track = value.startsWith(appPath("/api/music-art/track/"))
       return track || allows("library") || allows("fanart") || allows("coverArtArchive") || allows("remotePosters")
@@ -38,7 +38,7 @@ function permissions(header: string | null) {
   return { header, allows, image }
 }
 
-let current = permissions(null)
+let current = permissions("")
 
 let sequence = 0
 let applied = 0

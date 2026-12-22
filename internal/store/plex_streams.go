@@ -78,7 +78,7 @@ func (s *Store) SavePlexPoll(ctx context.Context, c Connection, serverID, expect
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	rt, err := s.recording(ctx, tx, c)
+	rt, err := s.recordingHistory(ctx, tx, c)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func (s *Store) SavePlexPoll(ctx context.Context, c Connection, serverID, expect
 		return err
 	}
 	for _, r := range streams {
-		if r.ConnectionID != c.ID || r.Play.ServerID != serverID || rt.Chosen && r.Play.StartedAt < rt.Since(groups.Playback, c.ID).UTC().Format(WatchTimeFormat) {
+		if r.ConnectionID != c.ID || r.Play.ServerID != serverID || r.Play.StartedAt < rt.Since(groups.Playback, c.ID).UTC().Format(WatchTimeFormat) {
 			return ErrConnectionChanged
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO plex_streams(connection_id,server_id,session_id,session_key,rating_key,viewer_native_id,viewer_name,media_type,tmdb_id,tvdb_id,season_number,episode_number,musicbrainz_id,plex_guid,native_item_id,title,series_title,player,platform,client_ip,stream_location,play_method,duration_seconds,start_position_seconds,started_at,last_seen_at,last_state,last_position,watched_seconds,paused_seconds,missed_polls,first_missing_at,player_id,library_id,library_name,position_lag_seconds,position_stalled,uncounted_start_seconds,position_interrupted,reclaimable_pause_seconds) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, r.ConnectionID, r.Play.ServerID, r.SessionID, r.SessionKey, r.RatingKey, r.Viewer.NativeID, r.Viewer.Name, r.Play.MediaType, r.Play.TMDBID, r.Play.TVDBID, r.Play.SeasonNumber, r.Play.EpisodeNumber, r.Play.MusicBrainzID, r.Play.PlexGUID, r.Play.NativeItemID, r.Play.Title, r.Play.SeriesTitle, r.Play.Player, r.Play.Platform, r.Play.ClientIP, r.Play.StreamLocation, r.Play.PlayMethod, r.Play.DurationSeconds, r.Play.StartPositionSeconds, r.Play.StartedAt, r.LastSeenAt, r.LastState, r.LastPosition, r.Play.WatchedSeconds, r.Play.PausedSeconds, r.MissedPolls, r.FirstMissingAt, r.PlayerID, r.Play.LibraryID, r.Play.LibraryName, r.PositionLag, r.PositionStalled, r.UncountedStart, r.PositionInterrupted, r.ReclaimablePause); err != nil {

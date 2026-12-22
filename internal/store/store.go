@@ -29,16 +29,15 @@ var migrations embed.FS
 
 // Store owns the application database and encrypted connection credentials.
 type Store struct {
-	providers      groups.Providers
-	activateGroups bool
-	db             *sql.DB
-	freshSchema    bool
-	credentials    cipher.AEAD
-	now            func() time.Time
-	location       *time.Location
-	refreshWake    chan struct{}
-	uiMu           sync.Mutex
-	uiChange       chan struct{}
+	providers   groups.Providers
+	db          *sql.DB
+	freshSchema bool
+	credentials cipher.AEAD
+	now         func() time.Time
+	location    *time.Location
+	refreshWake chan struct{}
+	uiMu        sync.Mutex
+	uiChange    chan struct{}
 }
 
 // Option configures a store before migrations and credential loading.
@@ -90,7 +89,7 @@ func Open(ctx context.Context, path string, options ...Option) (*Store, error) {
 	if err != nil {
 		return nil, errors.Join(err, db.Close())
 	}
-	if s.activateGroups && !s.freshSchema {
+	if !s.freshSchema {
 		if err := s.upgradeGroups(ctx); err != nil {
 			return nil, errors.Join(err, db.Close())
 		}
@@ -149,11 +148,6 @@ func (s *Store) migrate(ctx context.Context, source fs.FS) (err error) {
 			return fmt.Errorf("apply migration %s: %w", m.name, err)
 		}
 	}
-	if s.freshSchema && s.activateGroups {
-		if err := s.writeGroups(ctx, tx, GroupSnapshot{}, groups.Defaults(), true); err != nil {
-			return err
-		}
-	}
 	return tx.Commit()
 }
 
@@ -171,6 +165,11 @@ func (s *Store) applyMigration(ctx context.Context, tx *sql.Tx, source fs.FS, m 
 	}
 	if _, err := tx.ExecContext(ctx, string(script)); err != nil {
 		return err
+	}
+	if m.version == 54 && s.freshSchema {
+		if err := s.writeGroups(ctx, tx, GroupSnapshot{}, groups.Defaults(), true); err != nil {
+			return err
+		}
 	}
 	if m.version == 52 {
 		origin := "existing"

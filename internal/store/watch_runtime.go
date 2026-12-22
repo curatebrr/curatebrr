@@ -11,15 +11,14 @@ import (
 )
 
 const (
-	playbackUnchosen    = "NOT EXISTS (SELECT 1 FROM feature_groups)"
-	recordingConnection = `(` + playbackUnchosen + ` OR (c.use_playback AND NOT c.paused
+	recordingConnection = `(c.use_playback AND NOT c.paused
  AND (c.kind NOT IN ('jellyfin','emby') OR EXISTS (SELECT 1 FROM connection_libraries l WHERE l.connection_id=c.id AND l.selected))
  AND EXISTS (SELECT 1 FROM feature_groups g JOIN group_options o ON o.group_name=g.name
- WHERE g.name='playback' AND g.enabled AND o.name='recording' AND o.enabled)))`
+ WHERE g.name='playback' AND g.enabled AND o.name='recording' AND o.enabled))`
 	recordedServers = `SELECT c.kind,w.server_id FROM watch_sync w JOIN connections c ON c.id=w.connection_id
  WHERE ` + recordingConnection
-	eligiblePlay   = `(` + playbackUnchosen + ` OR (p.server_kind,p.server_id) IN (` + recordedServers + `))`
-	eligibleViewer = `(` + playbackUnchosen + ` OR (v.server_kind,v.server_id) IN (` + recordedServers + `))`
+	eligiblePlay   = `(p.server_kind,p.server_id) IN (` + recordedServers + `)`
+	eligibleViewer = `(v.server_kind,v.server_id) IN (` + recordedServers + `)`
 )
 
 func (s *Store) recording(ctx context.Context, tx *sql.Tx, c Connection) (Runtime, error) {
@@ -36,10 +35,15 @@ func (s *Store) recording(ctx context.Context, tx *sql.Tx, c Connection) (Runtim
 	return rt, nil
 }
 
-func recordedPlay(rt Runtime, id string, p Play) bool {
-	if !rt.Chosen {
-		return true
+func (s *Store) recordingHistory(ctx context.Context, tx *sql.Tx, c Connection) (RuntimeHistory, error) {
+	rt, err := s.recording(ctx, tx, c)
+	if err != nil {
+		return RuntimeHistory{}, err
 	}
+	return rt.withHistory(ctx, tx)
+}
+
+func recordedPlay(rt RuntimeHistory, id string, p Play) bool {
 	start, err := time.Parse(time.RFC3339Nano, p.StartedAt)
 	if err != nil {
 		return false

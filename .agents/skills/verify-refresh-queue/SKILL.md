@@ -40,7 +40,7 @@ The separate `model/Destinations.tla` checks which servers a coalesced folder st
 | --- | --- |
 | `savePauses` saves files and target revisions per destination | `Pause`, `Resume` |
 | `queueFolder`, `retainedServers`, `queueArrEvent` | `Import`, `latest`, `retained` |
-| `Runtime.Owed`, `lockDelivery`, `recheck`, `RefreshStillDue` | `Pending`, `Due`, `Start` |
+| `RuntimeHistory.Owed`, `lockDelivery`, `recheck`, `RefreshStillDue` | `Pending`, `Due`, `Start` |
 | `AdvanceConfirmation` or `ResetMismatch` queues a separate retry of the current target | `ReserveRetry` |
 | `RefreshTargets` identifies a held retry and `recheck` distinguishes it from the original receipt | `RetryDue`, `Due` |
 | `RecordRefreshSent`, `RecordRetrySent` and `RecordUIRefreshSent` credit the observed destination and attempt | `Accept` |
@@ -171,7 +171,7 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 - The exact interval calculation, mapping and file matching. Destinations treats eligibility and replacement as inputs. RefreshQueue starts with eligible activity for one folder and keeps its obligations valid. It treats a pause as affecting that entire queue. Before the model starts, the scheduler selects the active sources. `matchesPending` checks those sources in the target or hold transaction while leaving an unrelated paused source untouched. Go tests cover shared folders, late events, overlapping uses, stale targets, shared polling and connection selection. The Pause configuration excludes retry creation and credential edits, which have separate coverage below.
 
-- Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches and chosen ordinary deliveries per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
+- Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches and ordinary deliveries per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
 
 - Retry HTTP details (`retryRefresh`, fallback folders, and retry receipt timestamps), compare-only holds (`SaveLibraryCompare`), manual selection (`RefreshNow`) and `RestoreManualMismatch`. Destinations covers the separate held attempt created by `ResetMismatch`. Go tests cover the retry option. The shared retry flag rule is modelled. The compare-only flag and its send eligibility are not.
 - Individual stale-send and quiet-period guards are not negative controls: the `ClaimHeldRefresh` revision and pending-row fences, the stale activity result that keeps `CompleteRefresh` from running on its own, and the observed-activity checks (`FirstCheck`, `SecondCheck`, `HoldIfObserved`). The atomic `CompleteRefresh` connection fence is a negative control through `complete-ignores-connection-fence`, which drops pending work after an old-credential rejection. That mutant removes both stale activity and connection fencing together; it does not isolate the stale-activity guard. The atomic `CompleteHeldRefresh` connection fence has its own `held-complete-ignores-connection-fence` negative control. In particular, the model reads the retry flag from the revision-matched row instead of retaining a separate flag snapshot in the held worker. That abstraction is valid with the revision fence present; it cannot establish what happens if that fence is removed.
@@ -190,7 +190,7 @@ The models include pauses before a send, during an outstanding call and across a
 
 Sync commit: `root`
 
-Sync fingerprint: ce0be4e60cba8a65a296d90fa0d017641644fa86eb200d4bed1b19aa31498c1d
+Sync fingerprint: 21469c8da1ff69dd0197a1eb7d6edff3405e2f9222edc44e956be156ee6c7c3d
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 

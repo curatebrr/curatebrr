@@ -342,7 +342,7 @@ func (s *Service) artistRefresh(ctx context.Context, data snapshot, source store
 		}
 	}
 	var albums []store.AlbumConfirmation
-	if !data.runtime.Chosen || data.runtime.Resolution.AlbumConfirmation {
+	if data.runtime.Resolution.AlbumConfirmation {
 		albums, err = s.db.AlbumConfirmations(ctx, time.Time{})
 	}
 	if err != nil {

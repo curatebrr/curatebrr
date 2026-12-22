@@ -16,6 +16,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // TestUIFixture is an opt-in fixture writer for the real-binary browser test.
@@ -35,7 +36,7 @@ func TestUIFixture(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(encoded), &config))
 	require.NotEmpty(t, config.Directory)
 	clock := time.Now().UTC()
-	db, err := store.Open(t.Context(), filepath.Join(config.Directory, "curatebrr.db"), store.WithClock(func() time.Time { return clock }))
+	db, err := storetest.Open(t.Context(), filepath.Join(config.Directory, "curatebrr.db"), store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	if config.Mode == "runtime-history" {
@@ -231,12 +232,15 @@ func TestUIFixture(t *testing.T) {
 		t.Fatal("Silo fixture connection not found")
 	}
 	require.Equal(t, "seed", config.Mode)
+	now := clock
+	clock = now.Add(-24 * time.Hour)
 	_, err = db.CreateOwner(t.Context(), "ui-owner", "owner", auth.HashPassword("test-only-owner-password"))
 	require.NoError(t, err)
 	create := func(kind, name, suffix string, libraries []store.Library, selected []string) store.Connection {
 		t.Helper()
+		uses := groups.Supported(kind)
 		connection, err := db.CreateConnection(t.Context(), store.Connection{
-			Kind: kind, Name: name, URL: config.Upstream + suffix, ProfileID: "admin-profile",
+			Uses: &uses, Kind: kind, Name: name, URL: config.Upstream + suffix, ProfileID: "admin-profile",
 			Libraries: libraries, SelectedLibraries: selected,
 			Webhook: &store.WebhookCredentials{Username: "fixture-webhook-user", PasswordHash: auth.HashPassword("fixture-webhook-password")},
 		}, "fixture-"+kind+"-secret")
@@ -251,9 +255,9 @@ func TestUIFixture(t *testing.T) {
 	radarr := create("radarr", "Radarr", "/radarr", nil, nil)
 	sonarr := create("sonarr", "Sonarr", "/sonarr", nil, nil)
 	lidarr := create("lidarr", "Music imports", "/lidarr", nil, nil)
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", Name: "Discord"}, config.Upstream+"/discord/api/webhooks/fixture/token")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", Name: "Discord", Uses: new(groups.Supported("discord"))}, config.Upstream+"/discord/api/webhooks/fixture/token")
 	require.NoError(t, err)
-	now := clock
+	clock = now
 	for _, source := range []store.Connection{radarr, sonarr} {
 		require.NoError(t, db.SaveArrPoll(t.Context(), source, now, nil, nil, true))
 	}

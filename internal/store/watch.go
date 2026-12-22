@@ -140,13 +140,11 @@ func (s *Store) SaveWatchPage(ctx context.Context, c Connection, serverID string
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	rt, err := s.recording(ctx, tx, c)
+	rt, err := s.recordingHistory(ctx, tx, c)
 	if err != nil {
 		return err
 	}
-	if rt.Chosen {
-		plays = slices.DeleteFunc(slices.Clone(plays), func(entry ViewerPlay) bool { return !recordedPlay(rt, c.ID, entry.Play) })
-	}
+	plays = slices.DeleteFunc(slices.Clone(plays), func(entry ViewerPlay) bool { return !recordedPlay(rt, c.ID, entry.Play) })
 	if err := saveWatchPlays(ctx, tx, c, serverID, plays); err != nil {
 		return err
 	}

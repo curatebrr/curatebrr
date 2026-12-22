@@ -39,5 +39,5 @@ func (s *Service) playbackTransport(rt store.Runtime, ids ...string) http.RoundT
 }
 
 func (s *Service) recentTransport(id string) http.RoundTripper {
-	return store.Guard(s.db, s.transport, func(rt store.Runtime) bool { return !rt.Chosen || rt.Resolution.RecentlyAdded[id] })
+	return store.Guard(s.db, s.transport, func(rt store.Runtime) bool { return rt.Resolution.RecentlyAdded[id] })
 }

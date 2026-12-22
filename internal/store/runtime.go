@@ -20,13 +20,17 @@ type use struct {
 
 type pause struct{ start, end time.Time }
 
-// Runtime is a committed snapshot of feature readiness and pause history.
+// Runtime is a committed snapshot of feature readiness and revisions.
 type Runtime struct {
 	Version    string
-	Chosen     bool
 	Resolution groups.Resolution
 	Revisions  map[groups.Group]int64
-	gaps       map[use][]pause
+}
+
+// RuntimeHistory includes the pause intervals needed to determine owed work and recorded plays.
+type RuntimeHistory struct {
+	Runtime
+	gaps map[use][]pause
 }
 
 // WithProviders supplies the provider configuration from the running server.
@@ -36,19 +40,16 @@ func WithProviders(p groups.Providers) Option {
 
 // Ready reports whether the group can run its core work.
 func (r Runtime) Ready(g groups.Group) bool {
-	return !r.Chosen || r.Resolution.Groups[g].State == groups.Ready
+	return r.Resolution.Groups[g].State == groups.Ready
 }
 
 // Allows checks both group readiness and the selected connection use.
 func (r Runtime) Allows(g groups.Group, id string) bool {
-	return !r.Chosen || r.Resolution.Allows(g, id)
+	return r.Resolution.Allows(g, id)
 }
 
-// Option applies dependencies and keeps the legacy defaults until activation.
+// Option checks the resolved option including its dependencies.
 func (r Runtime) Option(g groups.Group, o groups.Option) bool {
-	if !r.Chosen {
-		return o != groups.ReportOnly
-	}
 	return r.Resolution.Groups[g].Options[o] == groups.Ready
 }
 
@@ -58,7 +59,7 @@ func (r Runtime) Active(id string) bool {
 }
 
 // Since returns the latest resume boundary for an active use.
-func (r Runtime) Since(g groups.Group, id string) time.Time {
+func (r RuntimeHistory) Since(g groups.Group, id string) time.Time {
 	gaps := r.gaps[use{g, id}]
 	if len(gaps) == 0 {
 		return time.Time{}
@@ -67,11 +68,11 @@ func (r Runtime) Since(g groups.Group, id string) time.Time {
 }
 
 // Recorded excludes plays that overlap a recording gap.
-func (r Runtime) Recorded(id string, start, end time.Time) bool {
+func (r RuntimeHistory) Recorded(id string, start, end time.Time) bool {
 	return r.outsidePauses(groups.Playback, id, start, end)
 }
 
-func (r Runtime) outsidePauses(g groups.Group, id string, start, end time.Time) bool {
+func (r RuntimeHistory) outsidePauses(g groups.Group, id string, start, end time.Time) bool {
 	for _, gap := range r.gaps[use{g, id}] {
 		if !end.Before(gap.start) && (gap.end.IsZero() || start.Before(gap.end)) {
 			return false
@@ -80,7 +81,7 @@ func (r Runtime) outsidePauses(g groups.Group, id string, start, end time.Time) 
 	return true
 }
 
-// Runtime reads settings, connection setup and resume times in one transaction.
+// Runtime reads current settings and connection setup in one transaction.
 func (s *Store) Runtime(ctx context.Context) (_ Runtime, err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -95,20 +96,42 @@ func (s *Store) Runtime(ctx context.Context) (_ Runtime, err error) {
 }
 
 func (s *Store) runtime(ctx context.Context, tx *sql.Tx) (Runtime, error) {
-	var chosen bool
-	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM feature_groups)").Scan(&chosen); err != nil || !chosen {
-		return Runtime{}, err
-	}
 	p := s.providers
 	if err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM application_secrets WHERE name='tmdb')").Scan(&p.TMDB); err != nil {
 		return Runtime{}, err
 	}
-	snap, err := s.groupSettings(ctx, tx, p)
+	snap, err := s.groupSettings(ctx, tx)
 	if err != nil {
 		return Runtime{}, err
 	}
-	rt := Runtime{Chosen: true, Version: snap.Version, Revisions: snap.Revisions, Resolution: snap.Settings.Resolve(snap.Connections, p), gaps: make(map[use][]pause)}
-	err = groupRows(ctx, tx, "SELECT group_name,connection_id,paused_at,resumed_at FROM use_pauses ORDER BY revision", func(rows *sql.Rows) error {
+	return Runtime{Version: snap.Version, Revisions: snap.Revisions, Resolution: snap.Settings.Resolve(snap.Connections, p)}, nil
+}
+
+// RuntimeHistory reads readiness and pause history in the same transaction.
+func (s *Store) RuntimeHistory(ctx context.Context) (_ RuntimeHistory, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RuntimeHistory{}, err
+	}
+	defer rollbackConnection(tx, &err)
+	rt, err := s.runtimeHistory(ctx, tx)
+	if err != nil {
+		return RuntimeHistory{}, err
+	}
+	return rt, tx.Commit()
+}
+
+func (s *Store) runtimeHistory(ctx context.Context, tx *sql.Tx) (RuntimeHistory, error) {
+	current, err := s.runtime(ctx, tx)
+	if err != nil {
+		return RuntimeHistory{}, err
+	}
+	return current.withHistory(ctx, tx)
+}
+
+func (r Runtime) withHistory(ctx context.Context, tx *sql.Tx) (RuntimeHistory, error) {
+	rt := RuntimeHistory{Runtime: r, gaps: make(map[use][]pause)}
+	err := groupRows(ctx, tx, "SELECT group_name,connection_id,paused_at,resumed_at FROM use_pauses ORDER BY revision", func(rows *sql.Rows) error {
 		var key use
 		var from string
 		var to sql.NullString
@@ -255,7 +278,7 @@ func (r Runtime) Notify(server, destination string) bool {
 }
 
 // Owed preserves work queued before a pause and rejects late history across it.
-func (r Runtime) Owed(server string, row PendingRefresh) bool {
+func (r RuntimeHistory) Owed(server string, row PendingRefresh) bool {
 	at := row.OccurredAt
 	if at.IsZero() {
 		at = row.ActivityAt

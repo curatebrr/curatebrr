@@ -216,7 +216,7 @@ func plexSample(c store.Connection, serverID string, item plex.WatchItem, identi
 	return store.PlexStream{ConnectionID: c.ID, SessionID: item.Session.ID, SessionKey: item.SessionKey, PlayerID: item.Player.MachineIdentifier, RatingKey: item.RatingKey, Viewer: store.Viewer{NativeID: item.User.ID.String(), Name: item.User.Title}, Play: p, LastState: item.Player.State, LastPosition: seconds(item.ViewOffset)}
 }
 
-func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential string, rt store.Runtime) (err error) {
+func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential string, rt store.RuntimeHistory) (err error) {
 	var live []Stream
 	var locked string
 	defer func() {
@@ -225,7 +225,7 @@ func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential s
 			s.unlock(locked)
 		}
 	}()
-	client, err := plex.New(c, credential, 15*time.Second, s.log, s.playbackTransport(rt, c.ID))
+	client, err := plex.New(c, credential, 15*time.Second, s.log, s.playbackTransport(rt.Runtime, c.ID))
 	if err != nil {
 		return err
 	}
@@ -238,7 +238,7 @@ func (s *Service) pollPlex(ctx context.Context, c store.Connection, credential s
 	}
 	locked = "plex-server:" + serverID
 	if !rt.Option(groups.Playback, groups.Recording) {
-		if !s.livePlexOwner(rt, c.ID, serverID) {
+		if !s.livePlexOwner(rt.Runtime, c.ID, serverID) {
 			return nil
 		}
 		poll, err := client.Sessions(ctx)

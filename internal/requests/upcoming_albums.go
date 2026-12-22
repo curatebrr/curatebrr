@@ -17,7 +17,7 @@ type upcomingAlbum struct {
 func (s *Service) upcomingAlbums(ctx context.Context) discoveryRow {
 	row := discoveryRow{Name: "Upcoming albums", Kind: "album", Row: "upcoming", Status: "unknown", Cards: []discoveryCard{}, Albums: []upcomingAlbum{}, Source: "Lidarr calendar", Coverage: "Lidarr-only: releases by artists already known to your connected Lidarr instances, including unmonitored artists", Window: "Lidarr default calendar window: today through two days from today, using each Lidarr server's local date"}
 	rt, err := s.db.Runtime(ctx)
-	if err != nil || rt.Chosen && !rt.Resolution.AlbumDiscovery {
+	if err != nil || !rt.Resolution.AlbumDiscovery {
 		return row
 	}
 	ctx = pinRequest(ctx, rt)

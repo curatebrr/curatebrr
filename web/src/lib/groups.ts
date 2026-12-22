@@ -38,7 +38,9 @@ export type Settings = GroupResponse["settings"]
 export type Uses = z.infer<typeof uses>
 export const GroupContext = createContext<GroupResponse | undefined>(undefined)
 export function useGroups() {
-  return useContext(GroupContext)
+  const data = useContext(GroupContext)
+  if (!data) throw new Error("Group settings unavailable")
+  return data
 }
 export function useFeatures() {
   return features(useGroups())
@@ -46,20 +48,20 @@ export function useFeatures() {
 
 export function features(data?: GroupResponse) {
   const resolved = data?.resolved
-  const ready = (g: Group) => !resolved || resolved.groups[g].state === "ready"
-  const option = (g: Group, name: string) => !resolved || resolved.groups[g].options[name] === "ready"
-  const allows = (g: Group, id: string) => ready(g) && (!resolved || !!resolved.groups[g].connections[id])
+  const ready = (g: Group) => resolved?.groups[g].state === "ready"
+  const option = (g: Group, name: string) => resolved?.groups[g].options[name] === "ready"
+  const allows = (g: Group, id: string) => ready(g) && !!resolved?.groups[g].connections[id]
   const requests = ready("requests"),
     playback = ready("playback"),
     refreshes = ready("refreshes")
   const has = (kind: string) =>
-    !data || Object.entries(data.kinds).some(([id, k]) => k === kind && allows("requests", id))
+    !!data && Object.entries(data.kinds).some(([id, k]) => k === kind && allows("requests", id))
   const movie = has("radarr"),
     tv = has("sonarr"),
     artist = has("lidarr")
   const recording = option("playback", "recording")
   const discover = option("requests", "discover")
-  const recentlyAdded = !resolved || Object.keys(resolved.recentlyAdded).length > 0
+  const recentlyAdded = !!resolved && Object.keys(resolved.recentlyAdded).length > 0
   const confirmation = option("refreshes", "confirmation"),
     comparison = option("refreshes", "comparison")
   const availability = option("requests", "availability")
@@ -103,14 +105,14 @@ export function features(data?: GroupResponse) {
     comparison,
     tautulli: option("playback", "tautulli"),
     retries: option("refreshes", "retries"),
-    reportOnly: !!resolved && option("refreshes", "reportOnly"),
+    reportOnly: option("refreshes", "reportOnly"),
     household: option("requests", "household"),
     tags: option("requests", "tags"),
     rules: option("requests", "rules"),
-    videoDiscovery: resolved?.videoDiscovery ?? true,
-    albumDiscovery: resolved?.albumDiscovery ?? true,
-    albumConfirmation: resolved?.albumConfirmation ?? true,
-    tmdb: !resolved || resolved.sources.tmdbApi === "ready",
+    videoDiscovery: resolved?.videoDiscovery ?? false,
+    albumDiscovery: resolved?.albumDiscovery ?? false,
+    albumConfirmation: resolved?.albumConfirmation ?? false,
+    tmdb: resolved?.sources.tmdbApi === "ready",
   }
 }
 

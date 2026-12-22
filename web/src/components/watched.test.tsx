@@ -5,9 +5,11 @@ import type { TitleRef } from "@/components/title-link"
 import { WatchedView } from "@/components/watched"
 import { GroupContext } from "@/lib/groups"
 import type { TitlePlay, TitleWatch } from "@/lib/titles"
+import { applySources } from "@/lib/outside-sources"
 import { ownerGroups } from "@/test/groups"
 
 function renderWatched(view: ReactElement) {
+  applySources("selected,library")
   return render(<GroupContext.Provider value={ownerGroups()}>{view}</GroupContext.Provider>)
 }
 
@@ -152,7 +154,7 @@ test("an artist counts tracks played and groups track plays by album, Album unkn
   const albums = screen.getAllByRole("heading", { level: 3 })
   expect(albums.map(album => album.textContent)).toEqual(["In Rainbows", "Kid A", "Album unknown"])
   expect(albums[0].querySelector("img")?.getAttribute("src")).toBe(
-    "/api/music-art/album/unknown?name=In+Rainbows&artistId=a74b1b7f-71a5-4011-9441-d0b5e4122711&artist=Radiohead"
+    "/api/music-art/album/unknown?name=In+Rainbows&artistId=a74b1b7f-71a5-4011-9441-d0b5e4122711&artist=Radiohead&sources=selected%2Clibrary"
   )
   expect(albums[2].querySelector("img")).toBeNull()
   const tracks = (album: string) =>

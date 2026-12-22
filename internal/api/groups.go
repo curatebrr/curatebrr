@@ -25,7 +25,7 @@ func WithGroups(db *store.Store, providers groups.Providers) Option {
 			if r.Method == http.MethodPut && !saveGroups(w, r, db) {
 				return
 			}
-			snapshot, err := db.GroupSettings(r.Context(), providers)
+			snapshot, err := db.GroupSettings(r.Context())
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Group settings unavailable"})
 				return

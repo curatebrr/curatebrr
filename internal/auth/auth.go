@@ -314,10 +314,8 @@ func (s *service) ownerResponse(w http.ResponseWriter, r *http.Request, body map
 		failure(w, http.StatusInternalServerError, "Group settings unavailable")
 		return
 	}
-	if view.Chosen {
-		body["groups"] = view
-		w.Header().Set("Curatebrr-Sources", view.BrowserSources())
-	}
+	body["groups"] = view
+	w.Header().Set("Curatebrr-Sources", view.BrowserSources())
 	respond(w, http.StatusOK, body)
 }
 

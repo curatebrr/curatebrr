@@ -98,13 +98,11 @@ func featureGate(router chi.Router, db *store.Store) func(http.Handler) http.Han
 				http.Error(w, "Settings unavailable", http.StatusServiceUnavailable)
 				return
 			}
-			if rt.Chosen {
-				pattern := router.Find(chi.NewRouteContext(), r.Method, r.URL.EscapedPath())
-				allowed := routeRequirement(pattern)
-				if allowed == nil || !allowed(rt) {
-					http.NotFound(w, r)
-					return
-				}
+			pattern := router.Find(chi.NewRouteContext(), r.Method, r.URL.EscapedPath())
+			allowed := routeRequirement(pattern)
+			if allowed == nil || !allowed(rt) {
+				http.NotFound(w, r)
+				return
 			}
 			next.ServeHTTP(w, r)
 		})

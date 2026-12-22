@@ -31,6 +31,7 @@ import { additionsOptions, dateRanges, type DateRange } from "@/lib/watch"
 import { statsGroups, statsPeriods, statsShows, statsSplits, type StatsSearch } from "@/lib/stats"
 import type { initialStatus } from "@/lib/startup"
 
+const missingGroups = new Error("Group settings unavailable")
 type InitialStatus = typeof initialStatus
 const rootRoute = createRootRouteWithContext<{
   queryClient: QueryClient
@@ -56,6 +57,7 @@ const rootRoute = createRootRouteWithContext<{
     }
     const current = context.queryClient.getQueryData<GroupResponse>(groupKey)
     const groups = current !== previous ? current : status.groups
+    if (status.authenticated && !groups) throw missingGroups
     if (groups) installGroups(context.queryClient, groups)
     const access = features(groups)
     if (groups && !groups.setupPending && location.pathname === "/" && !location.searchStr && access.landing !== "/")
@@ -63,8 +65,13 @@ const rootRoute = createRootRouteWithContext<{
     return { startup: read.startup, groups }
   },
   pendingComponent: () => createElement(AuthLayout, { title: "Checking sign-in", description: "Please wait." }),
-  errorComponent: () =>
-    createElement(AuthLayout, { title: "Unable to check sign-in", description: "Sign-in is currently unavailable." }),
+  errorComponent: ({ error }) =>
+    error === missingGroups
+      ? createElement(SettingsUnavailable)
+      : createElement(AuthLayout, {
+          title: "Unable to check sign-in",
+          description: "Sign-in is currently unavailable.",
+        }),
 })
 const householdRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -95,6 +102,14 @@ function HouseholdPage() {
 }
 
 const GroupChooser = lazy(async () => ({ default: (await import("@/components/groups")).GroupChooser }))
+function SettingsUnavailable() {
+  return createElement(
+    "button",
+    { type: "button", className: "btn", onClick: () => window.location.reload() },
+    "Settings unavailable. Reload"
+  )
+}
+
 function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
   const client = useQueryClient()
   const { data } = useQuery<GroupResponse>({ queryKey: groupKey, queryFn: skipToken })
@@ -111,20 +126,16 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
   return createElement(
     GroupContext.Provider,
     { value: data },
-    failed
-      ? createElement(
-          "button",
-          { type: "button", className: "btn", onClick: () => window.location.reload() },
-          "Settings unavailable. Reload"
-        )
-      : data?.setupPending
+    failed || !data
+      ? createElement(SettingsUnavailable)
+      : data.setupPending
         ? createElement(Suspense, null, createElement(GroupChooser))
         : createElement(
             Workspace,
             { screen },
             screen === "home"
               ? undefined
-              : createElement(Outlet, { key: screen === "connections" ? screen : data?.version })
+              : createElement(Outlet, { key: screen === "connections" ? screen : data.version })
           )
   )
 }
@@ -143,7 +154,7 @@ const indexRoute = createRoute({
   staticData: { screen: "home" },
   loaderDeps: ({ search }) => ({ added: search.added }),
   loader: ({ context, deps }) => {
-    if ("groups" in context && (context.groups?.setupPending || !features(context.groups).recentlyAdded)) return
+    if (!("groups" in context) || context.groups?.setupPending || !features(context.groups).recentlyAdded) return
     const options = additionsOptions(deps.added ?? "all")
     if ("startup" in context && context.startup && context.queryClient.getQueryState(options.queryKey)) return
     void context.queryClient.prefetchQuery(options)
@@ -282,7 +293,9 @@ const requestsRoute = createRoute({
   beforeLoad: async ({ context, search }) => {
     if (
       !search.requestId ||
-      ("groups" in context && (context.groups?.setupPending || !features(context.groups).requests))
+      !("groups" in context) ||
+      context.groups?.setupPending ||
+      !features(context.groups).requests
     )
       return
     const { recordTitleRef, requestRecord } = await import("@/lib/requests")

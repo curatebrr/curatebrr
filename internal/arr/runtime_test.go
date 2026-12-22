@@ -69,7 +69,7 @@ func TestFullyStoppedPollRestoresInventoryOnceAcrossRestart(t *testing.T) {
 			other, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Other server", URL: "http://other.test", SelectedLibraries: server.SelectedLibraries, Libraries: server.Libraries}, "other")
 			require.NoError(t, err)
 			choose := func(paused bool) {
-				snap, err := db.GroupSettings(ctx, groups.Providers{})
+				snap, err := db.GroupSettings(ctx)
 				require.NoError(t, err)
 				snap.Settings.Connections[source.ID] = groups.Uses{Refreshes: true, Paused: paused && tc.pauseSource}
 				snap.Settings.Connections[server.ID] = groups.Uses{Refreshes: true, Paused: paused && tc.pauseServer}
@@ -111,7 +111,7 @@ func TestFullyStoppedPollRestoresInventoryOnceAcrossRestart(t *testing.T) {
 				return
 			}
 			require.Len(t, pending, 1)
-			rt, err := db.Runtime(ctx)
+			rt, err := db.RuntimeHistory(ctx)
 			require.NoError(t, err)
 			require.Equal(t, tc.owed, rt.Owed(server.ID, pending[0]))
 			require.True(t, rt.Owed(other.ID, pending[0]))

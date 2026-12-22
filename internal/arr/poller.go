@@ -102,19 +102,24 @@ func (s *Service) Poll(ctx context.Context, id string) (err error) {
 		return err
 	}
 	if ready {
-		if rt.Chosen {
-			due, err := s.db.InventoryDue(ctx, id)
+		due, readErr := s.db.InventoryDue(ctx, id)
+		if readErr != nil {
+			return readErr
+		}
+		if due {
+			observed, err := s.db.RuntimeHistory(ctx)
 			if err != nil {
 				return err
 			}
-			if due {
-				titles, err := c.currentTitles(ctx)
-				if err != nil {
-					return err
-				}
-				if err := s.db.RestoreInventory(ctx, connection, titles, rt); err != nil {
-					return err
-				}
+			if observed.Revisions[groups.Requests] != rt.Revisions[groups.Requests] || observed.Revisions[groups.Refreshes] != rt.Revisions[groups.Refreshes] {
+				return store.ErrArrPollStale
+			}
+			titles, err := c.currentTitles(ctx)
+			if err != nil {
+				return err
+			}
+			if err := s.db.RestoreInventory(ctx, connection, titles, observed); err != nil {
+				return err
 			}
 		}
 		err = s.pollSince(ctx, c, cursor)

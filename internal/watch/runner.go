@@ -151,7 +151,7 @@ func (s *Service) pollAll(ctx context.Context, start func(string), kind string) 
 			return
 		}
 		live := c.Kind == "plex" || c.Kind == "jellyfin" || c.Kind == "emby"
-		history := c.Kind == "silo" || rt.Chosen && c.Kind == "tautulli"
+		history := c.Kind == "silo" || c.Kind == "tautulli"
 		if kind == "" || c.Kind == kind || kind == "sessions" && live || kind == "history" && history {
 			start(c.ID)
 		}

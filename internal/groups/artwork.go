@@ -8,27 +8,18 @@ import (
 	"strings"
 )
 
-// SourceAccess keeps the pre-chooser behavior until the owner saves a selection.
+// SourceAccess applies resolved permissions to lookups and artwork.
 type SourceAccess struct {
 	Resolution
-	Legacy bool
 }
 
-// Enabled permits legacy lookups until a selection makes source readiness mandatory.
+// Enabled reports whether the source has permission and its required setup.
 func (a SourceAccess) Enabled(source Source) bool {
-	return a.Legacy || a.Sources[source] == Ready
-}
-
-// Allows preserves legacy connection use until the owner chooses groups.
-func (a SourceAccess) Allows(group Group, id string) bool {
-	return a.Legacy || a.Resolution.Allows(group, id)
+	return a.Sources[source] == Ready
 }
 
 // BrowserSources lists usable sources without connection or account details.
 func (a SourceAccess) BrowserSources(household bool) string {
-	if a.Legacy {
-		return ""
-	}
 	var ready []string
 	for _, s := range sources {
 		if household && s != TMDBAPI && s != TMDBImages {
@@ -72,7 +63,7 @@ var imageDomains = map[string]Source{
 
 // Poster applies current permission to both stored posters and new lookup results.
 func (a SourceAccess) Poster(raw string) string {
-	if raw == "" || a.Legacy {
+	if raw == "" {
 		return raw
 	}
 	u, err := url.Parse(raw)

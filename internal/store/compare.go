@@ -141,7 +141,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	if err := currentConnection(ctx, tx, server); err != nil {
 		return err
 	}
-	rt, err := s.runtime(ctx, tx)
+	rt, err := s.runtimeHistory(ctx, tx)
 	if err != nil {
 		return err
 	}

@@ -513,7 +513,7 @@ func TestAcceptancePlexPauseKeepsRetryReceiptAcrossRestart(t *testing.T) {
 	require.Equal(t, 2, f.refreshCount())
 	pause := func(paused bool) {
 		t.Helper()
-		snap, err := f.db.GroupSettings(ctx, groups.Providers{Anchor: true})
+		snap, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Connections[receipt.ServerID] = groups.Uses{Refreshes: true, Paused: paused}
 		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))

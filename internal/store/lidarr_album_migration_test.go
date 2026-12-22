@@ -15,7 +15,7 @@ func TestLegacyLidarrAlbumEventConfirmsAfterMigration(t *testing.T) {
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "legacy.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	s := &Store{db: db}
+	s := &Store{db: db, now: time.Now}
 	require.NoError(t, s.migrate(t.Context(), migrationsBefore(t, 25)))
 	const folder = "/Music/Artist"
 	const occurred = "2026-11-30T12:00:00Z"
@@ -39,6 +39,7 @@ func TestLegacyLidarrAlbumEventConfirmsAfterMigration(t *testing.T) {
 	require.NoError(t, s.migrate(t.Context(), migrations))
 
 	at := time.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	enableAlbumConfirmation(t, s)
 	server := Connection{ID: "plex", Revision: "server", CredentialRevision: "server"}
 	require.NoError(t, s.RecordAlbumRefreshSent(t.Context(), server, folder, at, at))
 	checks, err := s.AlbumChecks(t.Context())

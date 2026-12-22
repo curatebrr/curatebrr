@@ -2489,7 +2489,7 @@ components:
         origin: {type: string, enum: [fresh, existing], description: Schema origin when migration 0052 ran}
         revisions:
           type: object
-          description: Empty until chosen. Each group's revision is independent of connection identity.
+          description: Each group has its own revision starting at 1, even while setup is pending. Revisions are independent of connection identity.
           additionalProperties: {type: integer, format: int64}
         settings: {$ref: "#/components/schemas/GroupSettings"}
         resolved:

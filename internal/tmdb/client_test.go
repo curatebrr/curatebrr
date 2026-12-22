@@ -112,6 +112,6 @@ func TestMovieAndCollectionRequireExactIdentity(t *testing.T) {
 
 func testClient(rt http.RoundTripper) *tmdb.Client {
 	return tmdb.New("secret", rt, func(context.Context) groups.SourceAccess {
-		return groups.SourceAccess{Legacy: true}
+		return groups.SourceAccess{Resolution: groups.Resolution{Sources: map[groups.Source]groups.State{groups.TMDBAPI: groups.Ready, groups.TMDBImages: groups.Ready}}}
 	})
 }

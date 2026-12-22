@@ -22,7 +22,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/tautulli"
 )
 
-func (s *Service) importTautulli(ctx context.Context, source store.Connection, key string, rt store.Runtime) (err error) {
+func (s *Service) importTautulli(ctx context.Context, source store.Connection, key string, rt store.RuntimeHistory) (err error) {
 	state, err := s.db.TautulliImport(ctx, source.ID)
 	if err != nil || state.Status != "running" {
 		return err
@@ -41,7 +41,7 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 		state.Offset, state.PassNew, state.PassTotal, state.PassChanged = 0, 0, 0, false
 		state.Pass++
 	}
-	client := tautulli.New(source.URL, key, s.playbackTransport(rt, source.ID), tautulli.WithRequestInterval(s.tautulliInterval))
+	client := tautulli.New(source.URL, key, s.playbackTransport(rt.Runtime, source.ID), tautulli.WithRequestInterval(s.tautulliInterval))
 	serverID, err := client.Identity(ctx)
 	if err != nil {
 		return err
@@ -55,14 +55,14 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 	}
 	var pc *plex.Client
 	for _, c := range connections {
-		if c.Kind != "plex" || !pollingAllowed(rt, c) {
+		if c.Kind != "plex" || !pollingAllowed(rt.Runtime, c) {
 			continue
 		}
 		current, credential, e := s.db.ConnectionWithCredential(ctx, c.ID)
 		if e != nil {
 			return fmt.Errorf("read Plex connection %s: %w", c.ID, e)
 		}
-		candidate, e := plex.New(current, credential, 15*time.Second, s.log, s.playbackTransport(rt, source.ID, c.ID))
+		candidate, e := plex.New(current, credential, 15*time.Second, s.log, s.playbackTransport(rt.Runtime, source.ID, c.ID))
 		if e != nil {
 			return e
 		}
@@ -91,14 +91,14 @@ func (s *Service) importTautulli(ctx context.Context, source store.Connection, k
 		state.SiloOverlap = &overlap
 		state.SiloOverlapNote = "Silo-created Plex history entries across configured Silo connections. Potential overlap, not matched individual plays."
 		for _, c := range connections {
-			if c.Kind != "silo" || !pollingAllowed(rt, c) {
+			if c.Kind != "silo" || !pollingAllowed(rt.Runtime, c) {
 				continue
 			}
 			sc, secret, e := s.db.ConnectionWithCredential(ctx, c.ID)
 			if e != nil {
 				return e
 			}
-			remote, e := silo.New(sc, secret, 15*time.Second, s.log, s.playbackTransport(rt, source.ID, c.ID))
+			remote, e := silo.New(sc, secret, 15*time.Second, s.log, s.playbackTransport(rt.Runtime, source.ID, c.ID))
 			if e != nil {
 				return e
 			}

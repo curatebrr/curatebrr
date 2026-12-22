@@ -38,7 +38,7 @@ type albumStore interface {
 // storage error leaves the refresh queued for another attempt.
 func (s *Service) recordAlbumsSent(ctx context.Context, c store.Connection, folder string, sentAt time.Time) error {
 	rt, err := s.db.Runtime(ctx)
-	if err != nil || rt.Chosen && !rt.Resolution.AlbumConfirmation {
+	if err != nil || !rt.Resolution.AlbumConfirmation {
 		return err
 	}
 	db, ok := s.db.(albumStore)
@@ -93,7 +93,7 @@ func (s *Service) CheckAlbums(ctx context.Context, now time.Time) (time.Time, er
 		return time.Time{}, nil
 	}
 	rt, err := s.db.Runtime(ctx)
-	if err != nil || rt.Chosen && !rt.Resolution.AlbumConfirmation {
+	if err != nil || !rt.Resolution.AlbumConfirmation {
 		return time.Time{}, err
 	}
 	ctx = rt.PinRefresh(ctx)

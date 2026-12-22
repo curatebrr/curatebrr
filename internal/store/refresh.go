@@ -128,7 +128,7 @@ func (s *Store) signalRefresh() {
 	}
 }
 
-func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, rt Runtime, id, folder string, occurred time.Time) error {
+func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, rt RuntimeHistory, id, folder string, occurred time.Time) error {
 	if !path.IsAbs(folder) || path.Clean(folder) == "/" {
 		return nil
 	}
@@ -148,7 +148,7 @@ func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, rt Runtime, id, fol
 
 // A new event owns the quiet deadline. For destinations excluded from that
 // event, carry forward any earlier obligation in the same transaction.
-func (r Runtime) retainedServers(ctx context.Context, tx *sql.Tx, id, folder string, occurred, received time.Time) (string, error) {
+func (r RuntimeHistory) retainedServers(ctx context.Context, tx *sql.Tx, id, folder string, occurred, received time.Time) (string, error) {
 	var retained []string
 	var previous PendingRefresh
 	for key := range r.gaps {
@@ -298,7 +298,7 @@ func resolveArrRefresh(source Connection, event ArrEvent) (arrRefresh, error) {
 	return arrRefresh{files, cleaned, absent, fallback, removal}, nil
 }
 
-func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, rt Runtime, source Connection, event ArrEvent) error {
+func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, rt RuntimeHistory, source Connection, event ArrEvent) error {
 	if event.Backfill {
 		return nil
 	}

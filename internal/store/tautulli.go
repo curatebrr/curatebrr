@@ -221,7 +221,7 @@ func (s *Store) SaveTautulli(ctx context.Context, source, plex Connection, state
 		return err
 	}
 	defer rollbackConnection(tx, &err)
-	rt, err := s.recording(ctx, tx, source)
+	rt, err := s.recordingHistory(ctx, tx, source)
 	if err != nil {
 		return err
 	}
@@ -310,10 +310,8 @@ func (s *Store) SaveTautulli(ctx context.Context, source, plex Connection, state
 			}
 		}
 		if len(kept) > 0 {
-			if rt.Chosen {
-				if _, err = tx.ExecContext(ctx, `INSERT INTO watch_sync(connection_id,server_id,last_status,updated_at) VALUES(?,?,?,?) ON CONFLICT(connection_id) DO NOTHING`, plex.ID, state.ServerID, "Imported", s.now().UTC().Format(WatchTimeFormat)); err != nil {
-					return err
-				}
+			if _, err = tx.ExecContext(ctx, `INSERT INTO watch_sync(connection_id,server_id,last_status,updated_at) VALUES(?,?,?,?) ON CONFLICT(connection_id) DO NOTHING`, plex.ID, state.ServerID, "Imported", s.now().UTC().Format(WatchTimeFormat)); err != nil {
+				return err
 			}
 			if err = saveWatchPlays(ctx, tx, plex, state.ServerID, kept); err != nil {
 				return err

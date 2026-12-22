@@ -21,7 +21,7 @@ func TestPlaybackGapsSurviveRestart(t *testing.T) {
 	server, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Name: "Silo", Kind: "silo", URL: "http://silo.test"}, "key")
 	require.NoError(t, err)
 	for _, record := range []bool{true, false, true, false, true} {
-		snap, err := db.GroupSettings(ctx, groups.Providers{})
+		snap, err := db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Groups[groups.Playback].Options[groups.Recording] = record
 		require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
@@ -31,7 +31,7 @@ func TestPlaybackGapsSurviveRestart(t *testing.T) {
 	db, err = openTestStore(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	rt, err := db.Runtime(ctx)
+	rt, err := db.RuntimeHistory(ctx)
 	require.NoError(t, err)
 	require.Equal(t, at.Add(-time.Hour), rt.Since(groups.Playback, server.ID))
 	for _, tc := range []struct {
@@ -54,27 +54,27 @@ func TestLibraryEditResumesRefreshOnly(t *testing.T) {
 	require.NoError(t, err)
 	server, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.test", Libraries: []Library{{ID: "1", Paths: []string{"/Movies"}}}}, "key")
 	require.NoError(t, err)
-	snap, err := db.GroupSettings(ctx, groups.Providers{})
+	snap, err := db.GroupSettings(ctx)
 	require.NoError(t, err)
 	require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
 	at = at.Add(time.Minute)
 	server.SelectedLibraries = []string{"1"}
 	_, err = db.UpdateConnection(ctx, server, nil)
 	require.NoError(t, err)
-	rt, err := db.Runtime(ctx)
+	rt, err := db.RuntimeHistory(ctx)
 	require.NoError(t, err)
 	require.Equal(t, at, rt.Since(groups.Refreshes, arr.ID))
 	require.True(t, rt.Since(groups.Requests, arr.ID).IsZero())
 	extra, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{}, Kind: "radarr", Name: "Other", URL: "http://other.test"}, "key")
 	require.NoError(t, err)
-	rt, err = db.Runtime(ctx)
+	rt, err = db.RuntimeHistory(ctx)
 	require.NoError(t, err)
 	require.False(t, rt.Active(extra.ID))
 }
 
 func TestDestinationGapExcludesLateHistory(t *testing.T) {
 	now := time.Now().UTC()
-	rt := Runtime{Chosen: true, gaps: map[use][]pause{{groups.Refreshes, "silo"}: {{now, now.Add(time.Hour)}}}}
+	rt := RuntimeHistory{gaps: map[use][]pause{{groups.Refreshes, "silo"}: {{now, now.Add(time.Hour)}}}}
 	for _, tc := range []struct {
 		event, received int
 		owed            bool
@@ -100,7 +100,7 @@ func TestPausedDestinationKeepsOnlyEarlierFileChanges(t *testing.T) {
 		servers = append(servers, server)
 	}
 	save := func(paused bool) {
-		snap, err := db.GroupSettings(ctx, groups.Providers{})
+		snap, err := db.GroupSettings(ctx)
 		require.NoError(t, err)
 		snap.Settings.Connections[servers[0].ID] = groups.Uses{Refreshes: true, Paused: paused}
 		require.NoError(t, db.SaveGroupSettings(ctx, snap, snap.Settings))
@@ -124,4 +124,26 @@ func TestPausedDestinationKeepsOnlyEarlierFileChanges(t *testing.T) {
 		require.Len(t, targets[0].Changes, i+1, server.Kind)
 		require.Equal(t, "/TV/Test/a.mkv", targets[0].Changes[0].Path)
 	}
+}
+
+func TestMissingChoicesNeverEnableWork(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "choices.db")
+	db, err := Open(ctx, path)
+	require.NoError(t, err)
+	view, err := db.OwnerGroups(ctx)
+	require.NoError(t, err)
+	require.True(t, view.SetupPending)
+	require.Equal(t, groups.Defaults(), view.Settings)
+	_, err = db.db.ExecContext(ctx, "DELETE FROM group_options; DELETE FROM feature_groups")
+	require.NoError(t, err)
+	rt, err := db.Runtime(ctx)
+	require.Error(t, err)
+	require.False(t, rt.Ready(groups.Requests))
+	require.False(t, rt.Allows(groups.Refreshes, "silo"))
+	require.False(t, rt.Option(groups.Playback, groups.Recording))
+	require.False(t, rt.OutsideSources().Enabled(groups.TMDBAPI))
+	require.NoError(t, db.Close())
+	_, err = Open(ctx, path)
+	require.Error(t, err)
 }
