@@ -31,6 +31,9 @@ MUTANTS = [
     ("resolved-retry-cancels-sibling", "Destinations", "RetryHeld",
      "skip an independent reserved attempt after a sibling resolves",
      r"delivered[v] # current[v] \/ RetryDue(v)", r'delivered[v] # current[v] \/ (RetryDue(v) /\ retry[1] # "resolved")'),
+    ("catalog-cancels-ordinary", "Destinations", "CatalogOnly",
+     "apply a catalog update to a retry proven by a pass",
+     r'retry[k] = "catalog" /\ "A" \in Active', r'retry[k] \in Open /\ "A" \in Active'),
     ("paused-folder-sent", "Pause", "NoPausedSend",
      "refreshServer starts another request after a pause",
      'IF phase = "paused" THEN "failhold" ELSE "await"', '"await"'),
@@ -95,7 +98,7 @@ def main() -> int:
                              capture_output=True, text=True)
         text = run.stdout + run.stderr
         temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
-        action = prop == "NoPausedSend" and "Action property NoPausedSend is violated" in text
+        action = prop in ("NoPausedSend", "CatalogOnly") and f"Action property {prop} is violated" in text
         if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal or action):
             print(f"MUTANT {name}: caught by {prop} ({code_break})")
             shutil.rmtree(work)

@@ -116,5 +116,9 @@ NoLostRefresh == \A v \in Servers :
     required[v] > delivered[v] => v \in (Pending \cup held)
 RetryHeld == RetryDue("A") => "A" \in held
 OnlyOwed == \A v \in Servers : Due(v) => required[v] > delivered[v] \/ RetryDue(v)
+\* Only a reservation whose sole evidence is the catalog can resolve
+\* without a send or a superseding target. Check its kind before the step.
+CatalogOnly == [][\A k \in Attempts :
+    retry'[k] = "resolved" /\ retry[k] # "resolved" => retry[k] = "catalog"]_vars
 EventuallyDelivered == <>[](~RetryDue("A") /\ (\A v \in Servers : required[v] <= delivered[v]))
 =============================================================================
