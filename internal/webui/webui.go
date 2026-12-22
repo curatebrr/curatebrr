@@ -229,7 +229,7 @@ func (s *Service) readSnapshot(ctx context.Context, view snapshotView) (snapshot
 		return data, nil
 	}
 	if !servers {
-		if data.confirmations, err = s.db.RefreshConfirmations(ctx); err != nil {
+		if data.confirmations, err = s.db.RefreshConfirmationSnapshot(ctx); err != nil {
 			return data, err
 		}
 		data.confirmations = slices.DeleteFunc(data.confirmations, func(row store.RefreshConfirmation) bool {
@@ -271,6 +271,14 @@ func (s *Service) readSnapshot(ctx context.Context, view snapshotView) (snapshot
 			continue
 		}
 		original := *row
+		if row.Superseded {
+			original.State = connections.RecordedState(server, original)
+			data.historical[mismatchID{row.ServerID, store.UIRefreshTitleID(*row)}] = original
+			// The earlier files are history, not candidates for a catalog
+			// lookup or an owner's retry against the new target.
+			row.State, row.Expected, row.Absent = "unknown", nil, nil
+			continue
+		}
 		row.State = connections.DisplayState(server, *row)
 		if row.State == "unknown" && row.Origin == "" && server.Kind == "plex" {
 			original.State = connections.RecordedState(server, original)

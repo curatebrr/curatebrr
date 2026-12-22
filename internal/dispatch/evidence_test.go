@@ -551,6 +551,7 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 		incoming       string
 		wantHosts      []string
 	}{
+		{"disabled retry with owner click", store.ConfirmationRetry, false, true, "disabled with click", []string{"silo.invalid"}},
 		{"disabled retry and Silo comparison", store.ConfirmationRetry, false, true, "disabled", []string{"silo.invalid"}},
 		{"import delivers automatic retry", store.ConfirmationRetry, false, true, "import", []string{"media.invalid"}},
 		{"comparison delivers automatic retry", store.ConfirmationRetry, false, true, "compare", []string{"media.invalid"}},
@@ -664,10 +665,20 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 				require.NoError(t, err)
 				return silo
 			}
+			disabled := tc.incoming == "disabled" || tc.incoming == "disabled with click"
+			reserve := func() {
+				t.Helper()
+				compare(plex, false, true)
+				quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+				require.NoError(t, quiet.RefreshNow(ctx, plex.ID, store.UIRefreshTitleID(old)))
+			}
 			switch tc.incoming {
-			case "disabled":
-				compare(addSilo(), false, true)
+			case "disabled", "disabled with click":
+				if tc.incoming == "disabled with click" {
+					reserve()
+				}
 				setRetries(false)
+				compare(addSilo(), false, true)
 			case "import", "compare":
 				f.source, err = f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://third.invalid", Uses: &groups.Uses{Refreshes: true}}, "fixture")
 				require.NoError(t, err)
@@ -688,9 +699,7 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 					require.NoError(t, f.db.SaveLibraryCompare(ctx, plex, []store.CompareSource{source}, nil, []store.RefreshConfirmation{missing}, false, f.now, "", nil, ""))
 				}
 			default:
-				compare(plex, false, true)
-				quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
-				require.NoError(t, quiet.RefreshNow(ctx, plex.ID, store.UIRefreshTitleID(old)))
+				reserve()
 				if tc.sibling == store.ConfirmationRetry {
 					compare(plex, tc.resolved, true)
 				} else {
@@ -715,7 +724,7 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 			require.ElementsMatch(t, tc.wantHosts, f.refreshHosts[from:])
 			after := read()
 			switch {
-			case tc.incoming == "disabled":
+			case disabled:
 				require.Equal(t, prior, after)
 				setRetries(true)
 				f.dispatch(t)
@@ -725,9 +734,7 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 				require.True(t, after.RetryAt.After(prior.RetryAt))
 				// Once the mixed send has been accepted, another owner hold
 				// must not see the earlier automatic reservation as unpaid.
-				compare(plex, false, true)
-				again := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
-				require.NoError(t, again.RefreshNow(ctx, plex.ID, store.UIRefreshTitleID(old)))
+				reserve()
 				compare(plex, true, true)
 				n := f.refreshCount()
 				require.NoError(t, f.service.SendHeldNow(ctx, plex.ID))
@@ -750,6 +757,93 @@ func TestPlexSharedFolderReceipts(t *testing.T) {
 			default:
 				require.Equal(t, prior, after)
 			}
+		})
+	}
+}
+
+// A second server can save the replacement before Plex proves it missing.
+// The new delivery then shares the old target revision, even after restart.
+func TestReplacementPreservesSiblingReceipt(t *testing.T) {
+	for _, state := range []store.ConfirmationState{store.ConfirmationPending, store.ConfirmationConfirmed, store.ConfirmationMismatch} {
+		t.Run(string(state), func(t *testing.T) {
+			ctx := t.Context()
+			f := newAcceptanceFixture(t, "plex", time.Hour)
+			title := f.title()
+			first := title.Files[0]
+			save := func(id int64, file store.ArrFile) {
+				t.Helper()
+				f.save(t, id, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": file.Path}})
+				f.dispatch(t)
+			}
+			pass := func() {
+				t.Helper()
+				f.now = f.now.Add(time.Hour)
+				require.NoError(t, f.service.Pass(ctx, f.now))
+			}
+			save(1, first)
+			f.files = []store.ArrFile{{Path: fileRoot + "/movie.mkv", Size: first.Size}}
+			pass()
+			firstAt := f.now
+			second := store.ArrFile{Path: title.Path + "/second.mkv", Size: 200}
+			title.Files = []store.ArrFile{first, second}
+			save(2, second)
+			switch state {
+			case store.ConfirmationConfirmed:
+				f.files = append(f.files, store.ArrFile{Path: fileRoot + "/second.mkv", Size: second.Size})
+				pass()
+			case store.ConfirmationMismatch:
+				pass()
+				pass()
+			}
+			prior := f.records(t)[0]
+			require.Equal(t, state, prior.State)
+			require.Equal(t, firstAt, prior.ConfirmedAt(first))
+			plex, err := f.db.Connection(ctx, prior.ServerID)
+			require.NoError(t, err)
+			silo, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: plex.Mapping, Libraries: plex.Libraries, SelectedLibraries: plex.SelectedLibraries}, "fixture")
+			require.NoError(t, err)
+			second.Size = 210
+			title.Files = []store.ArrFile{first, second}
+			compare := func(server store.Connection, missing ...store.RefreshConfirmation) {
+				t.Helper()
+				f.now = f.now.Add(5 * time.Minute)
+				before, err := f.db.ArrTitles(ctx, f.source.ID)
+				require.NoError(t, err)
+				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, missing, false, f.now, "", nil, ""))
+			}
+			compare(silo)
+			miss := store.RefreshConfirmation{ServerID: plex.ID, ServerRevision: plex.Revision, ConnectionID: f.source.ID, SourceKind: f.source.Kind,
+				LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: []store.ArrFile{second},
+				State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now}
+			compare(plex, miss)
+			if state == store.ConfirmationMismatch {
+				deny := dispatch.New(f.db, time.Minute, zerolog.Nop(), dispatchTransport(func(*http.Request) (*http.Response, error) {
+					return &http.Response{StatusCode: http.StatusForbidden, Body: http.NoBody}, nil
+				}), dispatch.WithAnchorPath(f.anchor), dispatch.WithClock(f.db.RequestTime))
+				f.now = f.now.Add(2 * time.Minute)
+				require.Error(t, deny.Dispatch(ctx, f.now))
+				require.NoError(t, f.db.Close())
+				f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+				require.NoError(t, err)
+				f.newService()
+				require.Equal(t, []store.RefreshConfirmation{prior}, f.records(t))
+				require.ErrorIs(t, f.service.RefreshNow(ctx, plex.ID, store.UIRefreshTitleID(prior)), store.ErrNotMismatch)
+				compare(plex, miss)
+			}
+			f.dispatch(t)
+			f.files = []store.ArrFile{{Path: fileRoot + "/movie.mkv", Size: first.Size}, {Path: fileRoot + "/second.mkv", Size: second.Size}}
+			pass()
+			for _, row := range f.records(t) {
+				if row.ServerID == plex.ID {
+					require.Equal(t, store.ConfirmationConfirmed, row.State)
+					require.Equal(t, title.Files, row.Expected)
+					require.Equal(t, firstAt, row.ConfirmedAt(first))
+					require.Equal(t, f.now, row.ConfirmedAt(second))
+					return
+				}
+			}
+			t.Fatal("missing Plex receipt")
 		})
 	}
 }

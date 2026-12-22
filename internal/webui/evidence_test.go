@@ -216,6 +216,16 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 				check("Unknown")
 			} else {
 				check("Mismatch")
+
+				// Another server already saved the replacement. Its old
+				// mismatch stays in history, never on the current retry list.
+				fresh.Files = []store.ArrFile{title.Files[0], {Path: title.Files[1].Path, Size: 21}}
+				source.Before, source.Titles = source.Titles, []store.ArrTitle{fresh}
+				save(at.Add(4*time.Minute), nil, first, second)
+				source.Before = source.Titles
+				miss.Title, miss.Expected = fresh, fresh.Files[1:]
+				save(at.Add(5*time.Minute), []store.RefreshConfirmation{miss}, first)
+				check("Waiting")
 			}
 		})
 	}

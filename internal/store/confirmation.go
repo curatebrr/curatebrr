@@ -55,6 +55,7 @@ type RefreshConfirmation struct {
 	// CatalogRetry carries the original receipt only while processing a held
 	// manual retry. The state column owns the reservation, not this JSON.
 	CatalogRetry       *RefreshConfirmation `json:"-"`
+	Superseded         bool                 `json:"-"`
 	AutomaticRetryAt   time.Time            `json:"-"`
 	Redelivery         bool                 `json:"-"`
 	CoveredBeforePause bool                 `json:"-"`
@@ -360,13 +361,13 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		for _, r := range records {
 			// An owner reservation needs its own evidence check before
 			// delivery. Its earlier pass cannot cover the new attempt.
-			if hasCatalogRetry && r.Redelivery {
+			if r.CatalogRetry != nil {
 				filtered = append(filtered, r)
 				continue
 			}
 			var data string
 			var state ConfirmationState
-			err := tx.QueryRowContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND server_revision = ?`, server.ID, r.ConnectionID, folder, r.TitleID, server.Revision).Scan(&data, &state)
+			err := tx.QueryRowContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND server_revision = ? AND target_revision <> ''`, server.ID, r.ConnectionID, folder, r.TitleID, server.Revision).Scan(&data, &state)
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return nil, err
 			}
@@ -483,13 +484,22 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 // RefreshConfirmations returns every stored confirmation record, ordered by
 // server, folder, connection and title.
 func (s *Store) RefreshConfirmations(ctx context.Context) ([]RefreshConfirmation, error) {
-	return s.refreshConfirmations(ctx, "SELECT record, '',state FROM refresh_confirmations ORDER BY server_id, folder, connection_id, title_id")
+	return s.refreshConfirmations(ctx, "SELECT record, '',state,FALSE FROM refresh_confirmations ORDER BY server_id, folder, connection_id, title_id")
+}
+
+// RefreshConfirmationSnapshot keeps historical receipts for the event log
+// and flags those that can no longer describe the current target.
+func (s *Store) RefreshConfirmationSnapshot(ctx context.Context) ([]RefreshConfirmation, error) {
+	return s.refreshConfirmations(ctx, `SELECT r.record, '', r.state,
+	 r.origin = '' AND EXISTS (SELECT 1 FROM refresh_targets t
+	  WHERE t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision <> r.target_revision)
+	 FROM refresh_confirmations r ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`)
 }
 
 // PendingConfirmations excludes obsolete revisions, terminal records and folders
 // receiving fresh activity. Its indexed state filter does not read event history.
 func (s *Store) PendingConfirmations(ctx context.Context) ([]RefreshConfirmation, error) {
-	return s.refreshConfirmations(ctx, `SELECT r.record, c.credential_revision,r.state FROM refresh_confirmations r
+	return s.refreshConfirmations(ctx, `SELECT r.record, c.credential_revision,r.state,FALSE FROM refresh_confirmations r
 	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
 	 JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
 	 WHERE r.state IN ('pending', 'retry') AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = r.folder)
@@ -500,7 +510,7 @@ func (s *Store) PendingConfirmations(ctx context.Context) ([]RefreshConfirmation
 // RetryConfirmations returns active retries covered by a folder delivery,
 // including retries sharing ordinary pending or held work.
 func (s *Store) RetryConfirmations(ctx context.Context, server Connection, folder string) ([]RefreshConfirmation, error) {
-	return s.refreshConfirmations(ctx, `SELECT r.record, c.credential_revision,r.state FROM refresh_confirmations r
+	return s.refreshConfirmations(ctx, `SELECT r.record, c.credential_revision,r.state,FALSE FROM refresh_confirmations r
 	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
 	 JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
 	 WHERE r.server_id = ? AND r.server_revision = ? AND r.folder = ? AND r.state = 'retry'
@@ -517,7 +527,8 @@ func (s *Store) refreshConfirmations(ctx context.Context, query string, args ...
 	for rows.Next() {
 		var data, credentialRevision string
 		var state ConfirmationState
-		if err := rows.Scan(&data, &credentialRevision, &state); err != nil {
+		var superseded bool
+		if err := rows.Scan(&data, &credentialRevision, &state, &superseded); err != nil {
 			return nil, err
 		}
 		var r RefreshConfirmation
@@ -526,6 +537,7 @@ func (s *Store) refreshConfirmations(ctx context.Context, query string, args ...
 		}
 		r.State = state
 		r.CredentialRevision = credentialRevision
+		r.Superseded = superseded
 		if (state == ConfirmationPending && r.FinishedAt.IsZero()) || state == ConfirmationRetry {
 			r.passRecord = data
 		}

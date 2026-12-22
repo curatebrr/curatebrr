@@ -444,7 +444,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	for _, r := range observations {
 		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ?`, server.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ? AND target_revision <> ''`, server.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -567,7 +567,12 @@ func unavailableCompareTitle(sources []CompareSource, connectionID string, title
 // still be in use by another server's pass.
 func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, r, previous RefreshConfirmation) (bool, error) {
 	retire := func() error {
-		_, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, r.ConnectionID, r.Folder, r.TitleID)
+		// Revoke only this receipt's link to the active target. Its original
+		// JSON survives a rejected refresh and still supplies confirmation
+		// dates for unchanged files when a replacement is accepted.
+		_, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ''
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ?`,
+			server.ID, r.ConnectionID, r.Folder, r.TitleID, previous.TargetRevision)
 		return err
 	}
 	if previous.State == ConfirmationConfirmed || previous.State == ConfirmationDeleted {
