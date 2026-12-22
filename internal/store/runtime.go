@@ -282,8 +282,8 @@ func (r RuntimeHistory) Owed(server string, row PendingRefresh) bool {
 	if slices.Contains(row.retained, server) {
 		return true
 	}
-	if slices.Contains(row.excluded, server) {
-		return false
+	if revision, known := row.destinations[server]; known {
+		return revision != ""
 	}
 	// Older rows and destinations added since ingestion have no decision.
 	at := row.OccurredAt

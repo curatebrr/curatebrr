@@ -1,5 +1,7 @@
--- A pause can end at the same timestamp as an import received during it.
-ALTER TABLE refresh_pending ADD COLUMN excluded_servers TEXT NOT NULL DEFAULT '[]';
+-- A paused import can replace the queue row during an earlier HTTP call.
+-- Keep the revision owed per destination, or an empty string for no work.
+ALTER TABLE refresh_pending ADD COLUMN destination_revisions TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE refresh_held ADD COLUMN music_sources TEXT NOT NULL DEFAULT '[]';
 
 -- Receipts live only as long as the work they cover. New activity replaces
 -- the queue row, even when it arrives at the same time in the same folder.

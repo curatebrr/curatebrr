@@ -13,6 +13,12 @@ CHECK = HERE / "scripts" / "check.sh"
 
 # name, config, property TLC must report, code break, model text, replacement
 MUTANTS = [
+    ("rehold-after-fallback", "Destinations", "KeepReceipt",
+     "a deferred rename fallback erases the accepted old folder receipt",
+     "delivered' = delivered", "delivered' = IF defer THEN [delivered EXCEPT ![\"A\"] = 0] ELSE delivered"),
+    ("lose-carried-answer", "Destinations", "CreditAnswer",
+     "a paused import replaces the queue row while its original answer is in flight",
+     "![v] = flight[v]", r"![v] = IF v \in retained THEN @ ELSE flight[v]"),
     ("overwrite-paused-destination", "Destinations", "NoLostRefresh",
      "a later import discards a paused destination's earlier work",
      r"retained' = {s \in Pending \ eligible : delivered[s] # current[s]}", "retained' = {}"),
@@ -107,7 +113,7 @@ def main() -> int:
                              capture_output=True, text=True)
         text = run.stdout + run.stderr
         temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
-        action = prop in ("NoPausedSend", "CatalogOnly", "RetainOnlyOwed") and f"Action property {prop} is violated" in text
+        action = prop in ("NoPausedSend", "CatalogOnly", "RetainOnlyOwed", "KeepReceipt", "CreditAnswer") and f"Action property {prop} is violated" in text
         if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal or action):
             print(f"MUTANT {name}: caught by {prop} ({code_break})")
             shutil.rmtree(work)

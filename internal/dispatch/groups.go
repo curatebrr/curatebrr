@@ -104,12 +104,15 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 	return valid, nil
 }
 
-func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string) (bool, error) {
+func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string, sources []string) (bool, error) {
 	events, err := s.db.LidarrActivities(ctx, folder)
 	if err != nil || len(events) == 0 {
-		return true, err
+		return len(sources) == 0, err
 	}
 	for _, event := range events {
+		if len(sources) > 0 && !slices.Contains(sources, event.ConnectionID) {
+			continue
+		}
 		if !rt.Allows(groups.Refreshes, event.ConnectionID) {
 			return false, store.ErrPaused
 		}

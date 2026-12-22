@@ -38,7 +38,7 @@ Resume ==
     /\ UNCHANGED <<imports,latest,retained,held,snapshot,delivered,current,required,flight,restarted,retry>>
 
 \* Commit order distinguishes imports on either side of a pause or resume
-\* even with equal timestamps. Both retained_servers and excluded_servers
+\* even with equal timestamps. The destination_revisions entries
 \* persist this decision for known destinations across a second pause.
 \* queueFolder replaces the timer. pendingDestinations keeps the earlier
 \* unpaid obligation for a destination omitted by this import. After resume a
@@ -102,22 +102,27 @@ Accept(v) ==
 \* After the workers return: HoldPendingRefresh for paused destinations
 \* and conditional completion of this vector. No extra imports interleave
 \* inside this projection. RefreshQueue checks those interleavings.
-Complete ==
+\* A deferred rename fallback leaves the new folder owed on the existing
+\* hold. The old-folder receipt survives both this step and restart.
+Complete(defer) ==
+    /\ defer => /\ "A" \in held \cap Active
+                  /\ delivered["A"] = current["A"] /\ current["A"] > 0
+    /\ delivered' = delivered
     /\ Pending \cup held # {} /\ flight = Empty
     /\ \A v \in Servers : ~Due(v)
-    /\ held' = (held \cup Pending) \ Active
+    /\ held' = ((held \cup Pending) \ Active) \cup (IF defer THEN {"A"} ELSE {})
     /\ latest' = {} /\ retained' = {}
-    /\ UNCHANGED <<phase,imports,snapshot,delivered,current,required,flight,restarted,retry>>
+    /\ UNCHANGED <<phase,imports,snapshot,current,required,flight,restarted,retry>>
 
 Restart ==
     /\ ~restarted /\ restarted' = TRUE /\ flight' = Empty
     /\ UNCHANGED <<phase,imports,latest,retained,held,snapshot,delivered,current,required,retry>>
 
 Next == (\E k \in Attempts : ReserveRetry(k) \/ CatalogResolved(k))
-        \/ Pause \/ Resume \/ Complete \/ Restart
+        \/ Pause \/ Resume \/ Complete(FALSE) \/ Complete(TRUE) \/ Restart
         \/ (\E e \in SUBSET Servers, r \in BOOLEAN : Import(e,r))
         \/ (\E v \in Servers : Start(v) \/ Accept(v))
-Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete(FALSE))
         /\ (\A v \in Servers : WF_vars(Start(v)) /\ WF_vars(Accept(v)))
 
 NoLostRefresh == \A v \in Servers :
@@ -126,6 +131,12 @@ NoLostRefresh == \A v \in Servers :
 \* An answer accepted after replacement is a separate interleaving.
 RetainOnlyOwed == [][imports' > imports =>
     \A s \in retained' : delivered[s] < current[s]]_vars
+\* Every committed answer earns its observed revision, even when a
+\* paused import changed the shared row while the response was in flight.
+CreditAnswer == [][\A v \in Servers :
+    flight[v] # 0 /\ flight'[v] = 0 /\ restarted' = restarted =>
+        delivered'[v] = flight[v]]_vars
+KeepReceipt == [][\A v \in Servers : delivered'[v] >= delivered[v]]_vars
 RetryHeld == RetryDue("A") => "A" \in held
 OnlyOwed == \A v \in Servers : Due(v) => required[v] > delivered[v] \/ RetryDue(v)
 \* Only a reservation whose sole evidence is the catalog can resolve

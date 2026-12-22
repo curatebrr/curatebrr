@@ -25,13 +25,25 @@ type RefreshReceipt struct {
 func (w RefreshWork) record(ctx context.Context, tx *sql.Tx, server Connection, at time.Time, gone bool) error {
 	sent := at.UTC().Format(time.RFC3339Nano)
 	for _, row := range w.Pending {
+		// A paused import resets the quiet deadline but carries this
+		// destination's obligation. Only the same obligation earns credit.
+		current, err := scanPending(tx.QueryRowContext(ctx, pendingSelect+" WHERE connection_id=? AND folder=?", row.ConnectionID, row.Folder))
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if rev := current.destinationRevision(server.ID); rev == "" || rev != row.destinationRevision(server.ID) {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_delivery_receipts
             (connection_id, folder, server_id, server_revision, sent_at, gone)
             SELECT connection_id, folder, ?, ?, ?, ? FROM refresh_pending
             WHERE connection_id = ? AND folder = ? AND revision = ?
             ON CONFLICT (connection_id, folder, server_id) DO UPDATE SET
             server_revision = excluded.server_revision, sent_at = excluded.sent_at, gone = excluded.gone`,
-			server.ID, server.Revision, sent, gone, row.ConnectionID, row.Folder, row.Revision); err != nil {
+			server.ID, server.Revision, sent, gone, row.ConnectionID, row.Folder, current.Revision); err != nil {
 			return err
 		}
 	}

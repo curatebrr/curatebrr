@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -175,6 +176,9 @@ func TestPausedAlbumAfterReceipt(t *testing.T) {
 		steps []string
 		want  int
 	}{
+		{"reply during pause", []string{"pause", "two", "reply", "resume"}, 0},
+		{"reply after second pause", []string{"pause", "two", "resume", "pause", "three", "resume", "reply"}, 0},
+		{"reply after fresh import", []string{"pause", "two", "resume", "three", "reply"}, 1},
 		{"same source", []string{"pause", "tick", "two", "tick", "resume"}, 0},
 		{"before pause at import time", []string{"before", "pause", "tick", "two", "tick", "resume"}, 1},
 		{"immediate repause", []string{"pause", "tick", "two", "tick", "resume", "three", "pause", "tick", "resume"}, 1},
@@ -204,13 +208,20 @@ func TestPausedAlbumAfterReceipt(t *testing.T) {
 			album("one")
 			rows, err := f.db.PendingRefreshes(ctx)
 			require.NoError(t, err)
-			require.NoError(t, f.db.RecordRefreshSent(ctx, server, nil, f.now, false, store.RefreshWork{Pending: rows}))
+			reply := func() {
+				require.NoError(t, f.db.RecordRefreshSent(ctx, server, nil, f.now, false, store.RefreshWork{Pending: rows}))
+			}
+			if !slices.Contains(tc.steps, "reply") {
+				reply()
+			}
 			f.now = f.now.Add(time.Minute)
 			// Adjacent actions commit in order at the same wall clock time.
 			for _, step := range tc.steps {
 				switch step {
 				case "pause", "resume":
 					pause(step == "pause")
+				case "reply":
+					reply()
 				case "tick":
 					f.now = f.now.Add(time.Minute)
 				case "switch":
@@ -238,6 +249,68 @@ func TestPausedAlbumAfterReceipt(t *testing.T) {
 			require.NoError(t, resumed.Dispatch(ctx, f.now))
 			require.EqualValues(t, tc.want, a.Load())
 			require.EqualValues(t, 1, b.Load())
+		})
+	}
+}
+
+func TestAlbumWithRecordedVideo(t *testing.T) {
+	for _, tc := range []struct {
+		name              string
+		duringPause, hold bool
+		want              int
+	}{
+		{"new album", false, false, 1},
+		{"held album", false, true, 1},
+		{"excluded album", true, false, 0},
+		{"excluded while held", true, true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPassFixture(t)
+			server := f.siloServer(t)
+			pause := f.pauseFirstServer(t, true)
+			pause(false)
+			music, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://music.invalid", Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "key")
+			require.NoError(t, err)
+			f.now = f.now.Add(time.Minute)
+			f.importTitle(t)
+			rows, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			targets, err := f.db.RefreshTargets(ctx, server, f.title().Path, rows)
+			require.NoError(t, err)
+			require.Len(t, targets, 1)
+			require.NoError(t, f.db.RecordRefreshSent(ctx, server, targets, f.now, false, store.RefreshWork{Pending: rows}))
+			if tc.duringPause {
+				pause(true)
+			}
+			require.NoError(t, f.db.SaveLidarrWebhook(ctx, music, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{"album":{"mbId":"one"}}`)}, []string{f.title().Path}))
+			if !tc.duringPause {
+				pause(true)
+			}
+			var calls atomic.Int32
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodPost {
+					return recoveryResponse(http.StatusOK, `[{"foreignAlbumId":"one"}]`), nil
+				}
+				if r.URL.Host == "silo.invalid" {
+					calls.Add(1)
+				}
+				return recoveryResponse(http.StatusAccepted, ""), nil
+			})
+			if tc.hold {
+				require.NoError(t, newDispatcher(t, f.db, 0, zerolog.Nop(), transport).Dispatch(ctx, f.now))
+				require.Zero(t, calls.Load())
+			}
+			f.now = f.now.Add(time.Minute)
+			pause(false)
+			require.NoError(t, f.db.Close())
+			f.db, err = storetest.Open(ctx, f.dbPath)
+			require.NoError(t, err)
+			resumed := newDispatcher(t, f.db, 0, zerolog.Nop(), transport)
+			for range 2 {
+				require.NoError(t, resumed.Dispatch(ctx, f.now.Add(time.Hour)))
+			}
+			require.EqualValues(t, tc.want, calls.Load())
 		})
 	}
 }

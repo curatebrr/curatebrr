@@ -53,7 +53,6 @@ internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
-internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls RecordRetrySent
 internal/dispatch/manual.go retireUnsentHeld: calls CompleteHeldRefresh
 internal/dispatch/passes.go passFolder: calls AdvanceConfirmation

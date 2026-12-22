@@ -139,20 +139,34 @@ func TestAcceptanceMixedHoldFallbackWaitsForNewFolder(t *testing.T) {
 					require.Zero(t, row.RetryAt, "a deferred fallback must not be recorded as sent")
 				}
 			}
+			f.now = f.now.Add(3 * time.Minute)
+			require.NoError(t, f.service.Dispatch(t.Context(), f.now))
+			require.NoError(t, f.service.Dispatch(t.Context(), f.now))
+			require.Equal(t, 2, remote.count("/media/Movies/Old {tmdb-7}"), "waiting for the new folder must preserve the old receipt")
 		})
 	}
 }
 
 func TestHeldFallbackHealth(t *testing.T) {
-	for _, recovering := range []bool{false, true} {
-		name := "outage"
-		if recovering {
-			name = "recovery"
-		}
-		t.Run(name, func(t *testing.T) {
-			f, remote, retry := mixedRenameHold(t, "refreshHeld", true)
+	for _, tc := range []struct {
+		entry, result string
+	}{
+		{"refreshHeld", "outage"},
+		{"refreshHeld", "recovery"},
+		{"refreshServer", "outage"},
+		{"refreshServer", "recovery"},
+	} {
+		t.Run(tc.entry+"/"+tc.result, func(t *testing.T) {
+			recovering := tc.result == "recovery"
+			f, remote, retry := mixedRenameHold(t, tc.entry, true)
 			remote.newFolderDown = true
 			for i := range 4 {
+				if i == 1 {
+					db, err := storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, db.Close()) })
+					f.service = newRecoveryService(f, db, remote)
+				}
 				if recovering && i == 1 {
 					remote.newFolderDown = false
 				}
