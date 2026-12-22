@@ -167,11 +167,11 @@ type lidarrCredential struct {
 func (s *Service) artistTracks(ctx context.Context, c store.Connection, key string, artistID int64) ([]ArtistTrack, error) {
 	query := url.Values{"artistId": {strconv.FormatInt(artistID, 10)}}
 	var albums []Album
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/album", query, nil, &albums); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/album", query, &albums); err != nil {
 		return nil, err
 	}
 	var tracks []lidarrTrack
-	if err := s.exchange(ctx, c, key, "GET", "/api/v1/track", query, nil, &tracks); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v1/track", query, &tracks); err != nil {
 		return nil, err
 	}
 	releases := make(map[int64]*Album, len(albums))

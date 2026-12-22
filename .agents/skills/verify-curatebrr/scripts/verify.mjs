@@ -514,15 +514,14 @@ function launchServer(instance, executable, log) {
   })
 }
 
-// Keep the same disposable database, origin and loopback upstream across a clean restart.
-async function restart(instance, { tmdb } = {}) {
+async function restart(instance, { tmdb, crash = false } = {}) {
   if (tmdb !== undefined) {
     assert.ok(instance.tmdb, "start with --tmdb to switch the fixture key")
     instance.launchEnv.CURATEBRR__TMDB_API_KEY = tmdb ? "verify-tmdb-key" : ""
   }
   const { app, scratch, localURL } = instance
   assert.ok(owned(app))
-  process.kill(app.pid, "SIGTERM")
+  process.kill(app.pid, crash ? "SIGKILL" : "SIGTERM")
   await until(() => !owned(app), "curatebrr did not shut down")
   const child = launchServer(instance, path.join(scratch, "curatebrr"), app.log)
   await once(child, "spawn")

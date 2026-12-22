@@ -35,7 +35,7 @@ func (s *Service) upcomingAlbums(ctx context.Context) discoveryRow {
 		c, key, err := s.db.ConnectionWithCredential(ctx, saved.ID)
 		var albums []Album
 		if err == nil {
-			err = s.exchange(ctx, c, key, "GET", "/api/v1/calendar", url.Values{"unmonitored": {"true"}, "includeArtist": {"true"}}, nil, &albums)
+			err = s.readArr(ctx, c, key, "/api/v1/calendar", url.Values{"unmonitored": {"true"}, "includeArtist": {"true"}}, &albums)
 		}
 		if err != nil || albums == nil {
 			failed = true

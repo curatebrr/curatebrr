@@ -90,7 +90,7 @@ func (s *Service) saveConnectionDefaults(ctx context.Context, c store.Connection
 }
 func (s *Service) searchSeries(w http.ResponseWriter, r *http.Request, c store.Connection, key, term string) {
 	series := []Series{}
-	if err := s.exchange(r.Context(), c, key, "GET", "/api/v3/series/lookup", url.Values{"term": {term}}, nil, &series); err != nil {
+	if err := s.readArr(r.Context(), c, key, "/api/v3/series/lookup", url.Values{"term": {term}}, &series); err != nil {
 		fail(w, 502, err)
 		return
 	}
@@ -106,11 +106,11 @@ func (s *Service) searchSeries(w http.ResponseWriter, r *http.Request, c store.C
 		if len(managed) == 1 {
 			for id := range managed {
 				var title Series
-				err = s.exchange(r.Context(), c, key, "GET", "/api/v3/series/"+strconv.FormatInt(id, 10), nil, nil, &title)
+				err = s.readArr(r.Context(), c, key, "/api/v3/series/"+strconv.FormatInt(id, 10), nil, &title)
 				current = []Series{title}
 			}
 		} else {
-			err = s.exchange(r.Context(), c, key, "GET", "/api/v3/series", nil, nil, &current)
+			err = s.readArr(r.Context(), c, key, "/api/v3/series", nil, &current)
 		}
 		if err != nil {
 			s.log.Error().Err(err).Str("connectionId", c.ID).Msg("Series search enrichment failed")
@@ -157,7 +157,7 @@ func (s *Service) submitSeries(w http.ResponseWriter, r *http.Request, input sub
 		fail(w, 409, errors.New("connection changed. Review it again"))
 		return
 	}
-	record, status, err := s.requestSeries(r.Context(), c, key, auth.CurrentUserID(r.Context()), input)
+	record, status, err := s.direct(c, key).requestSeries(r.Context(), auth.CurrentUserID(r.Context()), input)
 	if err != nil {
 		fail(w, 500, errors.New("could not retain TV request"))
 		return
@@ -169,8 +169,9 @@ func (s *Service) submitSeries(w http.ResponseWriter, r *http.Request, input sub
 	respond(w, status, value)
 }
 
-func (s *Service) requestSeries(ctx context.Context, c store.Connection, key, requester string, input submission) (store.SeriesRequest, int, error) {
-	record, err := s.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: requester, ConnectionID: c.ID, ArrGeneration: c.ArrGeneration, TVDBID: input.TVDBID, QualityProfileID: input.QualityProfileID, RootFolderPath: input.RootFolderPath})
+func (op requestOperation) requestSeries(ctx context.Context, requester string, input submission) (store.SeriesRequest, int, error) {
+	c := op.connection
+	record, err := op.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: requester, ConnectionID: c.ID, ArrGeneration: c.ArrGeneration, TVDBID: input.TVDBID, QualityProfileID: input.QualityProfileID, RootFolderPath: input.RootFolderPath})
 	if err != nil {
 		return record, 0, err
 	}
@@ -181,7 +182,7 @@ func (s *Service) requestSeries(ctx context.Context, c store.Connection, key, re
 		record.Seasons = []int{}
 	}
 	slices.Sort(record.Seasons)
-	record, status, upstreamErr := s.fulfillSeries(ctx, c, key, record, input, previous)
+	record, status, upstreamErr := op.fulfillSeries(ctx, record, input, previous)
 	if upstreamErr != nil {
 		record.Series = previous.Series
 		if previous.Accepted {
@@ -194,18 +195,19 @@ func (s *Service) requestSeries(ctx context.Context, c store.Connection, key, re
 			record.AllSeasons = true
 		}
 		record.State, record.Problem, record.Accepted = "accepted", "", true
-		if s.approval != nil {
+		if op.approval() != nil {
 			return record, status, nil
 		}
 	}
-	record, err = s.db.SaveSeriesRequest(ctx, record)
+	record, err = op.db.SaveSeriesRequest(ctx, record)
 	if err != nil {
 		return record, 0, err
 	}
 	return record, status, nil
 }
 
-func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key string, record store.SeriesRequest, input submission, previous store.SeriesRequest) (store.SeriesRequest, int, error) {
+func (op requestOperation) fulfillSeries(ctx context.Context, record store.SeriesRequest, input submission, previous store.SeriesRequest) (store.SeriesRequest, int, error) {
+	c, key := op.connection, op.key
 	var retained []int
 	if previous.Accepted {
 		retained = previous.Seasons
@@ -215,7 +217,7 @@ func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key str
 		record.ActionSeasons = nil
 	}
 	var resources []json.RawMessage
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/series", url.Values{"tvdbId": {strconv.FormatInt(record.TVDBID, 10)}}, nil, &resources); err != nil {
+	if err := op.readArr(ctx, c, key, "/api/v3/series", url.Values{"tvdbId": {strconv.FormatInt(record.TVDBID, 10)}}, &resources); err != nil {
 		return record, 0, err
 	}
 	if resources == nil {
@@ -241,7 +243,7 @@ func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key str
 		record.Series = raw
 		record.QualityProfileID, record.RootFolderPath = series.QualityProfileID, series.RootFolderPath
 		var err error
-		record, err = s.monitorSeries(ctx, c, key, record, series, true, input.tagIDs)
+		record, err = op.monitorSeries(ctx, record, series, true, input.tagIDs)
 		if err != nil {
 			return record, 0, err
 		}
@@ -249,10 +251,10 @@ func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key str
 		record.Seasons = append(slices.Clone(record.Seasons), retained...)
 		slices.Sort(record.Seasons)
 		record.Seasons = slices.Compact(record.Seasons)
-		if s.approval != nil && s.approval.Scope.Household && previous.Accepted {
+		if w := op.approval(); w != nil && w.approval.Scope.Household && previous.Accepted {
 			selected = slices.DeleteFunc(selected, func(n int) bool { return inScope(previous, n) })
 		}
-		return s.searchSeriesGaps(ctx, c, key, record, series.ID, selected)
+		return op.searchSeriesGaps(ctx, record, series.ID, selected)
 	}
 	if len(resources) > 0 {
 		return record, 0, errors.New("sonarr returned a different series identity")
@@ -260,7 +262,7 @@ func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key str
 	if input.attachOnly {
 		return record, 0, errors.New("series is no longer managed. Review the destination again")
 	}
-	series, err := s.lookupSeries(ctx, c, key, record.TVDBID)
+	series, err := op.lookupSeries(ctx, c, key, record.TVDBID)
 	if err != nil {
 		return record, 0, err
 	}
@@ -268,7 +270,7 @@ func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key str
 		series.Type = *input.SeriesType
 	}
 	if input.QualityProfileID == 0 || input.RootFolderPath == "" {
-		defaults, err := s.defaults(ctx, c)
+		defaults, err := op.defaults(ctx, c)
 		if err != nil {
 			return record, 0, errors.New("saved defaults unavailable")
 		}
@@ -318,14 +320,11 @@ func (s *Service) fulfillSeries(ctx context.Context, c store.Connection, key str
 			record.ActionSeasons = append(record.ActionSeasons, season.Number)
 		}
 	}
-	if err := s.db.SaveSeriesAction(ctx, record); err != nil {
+	if err := op.db.SaveSeriesAction(ctx, record); err != nil {
 		return record, 0, err
 	}
-	if s.approval != nil {
-		s.addSeasons = record.ActionSeasons
-	}
 	var raw json.RawMessage
-	if err := s.exchange(ctx, c, key, "POST", "/api/v3/series", nil, body, &raw); err != nil {
+	if err := op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v3/series", body: body, target: &raw, addSeasons: record.ActionSeasons}); err != nil {
 		if rejected(err) {
 			record.Action = ""
 		}
@@ -388,7 +387,7 @@ func inScope(record store.SeriesRequest, season int) bool {
 	return (record.AllSeasons && season > 0) || slices.Contains(record.Seasons, season)
 }
 
-func (s *Service) monitorSeries(ctx context.Context, c store.Connection, key string, record store.SeriesRequest, series Series, submit bool, tags []int64) (store.SeriesRequest, error) {
+func (op requestOperation) monitorSeries(ctx context.Context, record store.SeriesRequest, series Series, submit bool, tags []int64) (store.SeriesRequest, error) {
 	if series.Seasons == nil {
 		return record, errors.New("invalid Sonarr season response")
 	}
@@ -406,7 +405,7 @@ func (s *Service) monitorSeries(ctx context.Context, c store.Connection, key str
 	future := record.AllSeasons && series.MonitorNewItems != "all"
 	missing := missingTags(series.Tags, tags)
 	if len(missing) > 0 && !future {
-		if err := s.appendTags(ctx, c, key, series.ID, series.Tags, tags); err != nil {
+		if err := op.appendTags(ctx, series.ID, series.Tags, tags); err != nil {
 			return record, err
 		}
 	}
@@ -422,7 +421,7 @@ func (s *Service) monitorSeries(ctx context.Context, c store.Connection, key str
 		body["monitored"] = json.RawMessage("true")
 		series.MonitorNewItems = "all"
 		series.Monitored = true
-		if err := s.exchange(ctx, c, key, "PUT", "/api/v3/series/"+strconv.FormatInt(series.ID, 10), url.Values{"moveFiles": {"false"}}, body, nil, append(s.approvalEffects("tag", missing), "future")...); err != nil {
+		if err := op.write(ctx, arrWrite{method: "PUT", endpoint: "/api/v3/series/" + strconv.FormatInt(series.ID, 10), query: url.Values{"moveFiles": {"false"}}, body: body, effects: append(op.approvalEffects("tag", missing), "future")}); err != nil {
 			return record, err
 		}
 	}
@@ -458,7 +457,7 @@ func (s *Service) monitorSeries(ctx context.Context, c store.Connection, key str
 			Seasons   []Season `json:"seasons"`
 		}{series.ID, monitored, changes})
 		var effects []string
-		if s.approval != nil {
+		if op.approval() != nil {
 			if !series.Monitored {
 				effects = append(effects, "series-monitor")
 			}
@@ -466,7 +465,7 @@ func (s *Service) monitorSeries(ctx context.Context, c store.Connection, key str
 				effects = append(effects, "season/"+strconv.Itoa(season.Number))
 			}
 		}
-		if err := s.exchange(ctx, c, key, "POST", "/api/v3/seasonpass", nil, input, nil, effects...); err != nil {
+		if err := op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v3/seasonpass", body: input, effects: effects}); err != nil {
 			return record, err
 		}
 		seasons, err := json.Marshal(series.Seasons)
@@ -486,7 +485,7 @@ func (s *Service) monitorSeries(ctx context.Context, c store.Connection, key str
 
 func (s *Service) readEpisodes(ctx context.Context, c store.Connection, key string, id int64) ([]episode, error) {
 	var episodes []episode
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/episode", url.Values{"seriesId": {strconv.FormatInt(id, 10)}}, nil, &episodes); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v3/episode", url.Values{"seriesId": {strconv.FormatInt(id, 10)}}, &episodes); err != nil {
 		return nil, err
 	}
 	if episodes == nil {
@@ -503,7 +502,7 @@ func (s *Service) seriesEpisodes(ctx context.Context, c store.Connection, key st
 	var queue []struct {
 		EpisodeID int64 `json:"episodeId"`
 	}
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/queue/details", query, nil, &queue); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v3/queue/details", query, &queue); err != nil {
 		return nil, nil, err
 	}
 	if queue == nil {
@@ -519,7 +518,7 @@ func (s *Service) seriesEpisodes(ctx context.Context, c store.Connection, key st
 			Path string `json:"path"`
 			Size int64  `json:"size"`
 		}
-		if err := s.exchange(ctx, c, key, "GET", "/api/v3/episodefile", query, nil, &files); err != nil {
+		if err := s.readArr(ctx, c, key, "/api/v3/episodefile", query, &files); err != nil {
 			return nil, nil, err
 		}
 		if files == nil {
@@ -552,7 +551,7 @@ func updateProgress(record *store.SeriesRequest, episodes []episode, downloading
 		}
 	}
 }
-func (s *Service) monitorMissing(ctx context.Context, c store.Connection, key string, ids []int64) error {
+func (op requestOperation) monitorMissing(ctx context.Context, ids []int64) error {
 	if len(ids) == 0 {
 		return nil
 	}
@@ -560,18 +559,20 @@ func (s *Service) monitorMissing(ctx context.Context, c store.Connection, key st
 		IDs       []int64 `json:"episodeIds"`
 		Monitored bool    `json:"monitored"`
 	}{ids, true}
-	return s.exchange(ctx, c, key, "PUT", "/api/v3/episode/monitor", nil, body, nil, s.approvalEffects("episode", ids)...)
+	return op.write(ctx, arrWrite{method: "PUT", endpoint: "/api/v3/episode/monitor", body: body, effects: op.approvalEffects("episode", ids)})
 }
 
-func (s *Service) searchSeriesGaps(ctx context.Context, c store.Connection, key string, record store.SeriesRequest, id int64, selected []int) (store.SeriesRequest, int, error) {
-	episodes, downloading, err := s.seriesEpisodes(ctx, c, key, id)
+func (op requestOperation) searchSeriesGaps(ctx context.Context, record store.SeriesRequest, id int64, selected []int) (store.SeriesRequest, int, error) {
+	c, key := op.connection, op.key
+	episodes, downloading, err := op.seriesEpisodes(ctx, c, key, id)
 	if err != nil {
 		return record, 0, err
 	}
 	updateProgress(&record, episodes, downloading)
 	var done map[string]bool
-	if s.approval != nil {
-		done, err = s.db.CompletedApprovalActions(ctx, *s.approval)
+	w := op.approval()
+	if w != nil {
+		done, err = op.db.CompletedApprovalActions(ctx, w.approval)
 		if err != nil {
 			return record, 0, err
 		}
@@ -581,17 +582,17 @@ func (s *Service) searchSeriesGaps(ctx context.Context, c store.Connection, key 
 		if e.SeriesID != id || e.ID <= 0 || !slices.Contains(selected, e.Season) || e.HasFile || e.FileID > 0 {
 			continue
 		}
-		if !e.Monitored && !s.completedEffect(done, "episode", e.ID) {
+		if !e.Monitored && !w.completedEffect(done, "episode", e.ID) {
 			monitor = append(monitor, e.ID)
 		}
-		if s.recoveredAdd != nil && slices.Contains(s.recoveredAdd.Seasons, e.Season) {
+		if w != nil && w.recoveredAdd != nil && slices.Contains(w.recoveredAdd.Seasons, e.Season) {
 			continue
 		}
-		if !downloading[e.ID] && (record.Action != "add" || !slices.Contains(record.ActionSeasons, e.Season)) && !s.completedEffect(done, "search", e.ID) {
+		if !downloading[e.ID] && (record.Action != "add" || !slices.Contains(record.ActionSeasons, e.Season)) && !w.completedEffect(done, "search", e.ID) {
 			missing = append(missing, e.ID)
 		}
 	}
-	if err := s.monitorMissing(ctx, c, key, monitor); err != nil {
+	if err := op.monitorMissing(ctx, monitor); err != nil {
 		return record, 0, err
 	}
 	if len(missing) == 0 {
@@ -599,14 +600,14 @@ func (s *Service) searchSeriesGaps(ctx context.Context, c store.Connection, key 
 	}
 	record.Action = "search"
 	record.ActionSeasons = nil
-	if err := s.db.SaveSeriesAction(ctx, record); err != nil {
+	if err := op.db.SaveSeriesAction(ctx, record); err != nil {
 		return record, 0, err
 	}
 	body := struct {
 		Name string  `json:"name"`
 		IDs  []int64 `json:"episodeIds"`
 	}{"EpisodeSearch", missing}
-	err = s.exchange(ctx, c, key, "POST", "/api/v3/command", nil, body, nil, s.approvalEffects("search", missing)...)
+	err = op.write(ctx, arrWrite{method: "POST", endpoint: "/api/v3/command", body: body, effects: op.approvalEffects("search", missing)})
 	if rejected(err) {
 		record.Action = ""
 	}
@@ -693,7 +694,7 @@ func (s *Service) reconcileSeries(ctx context.Context, c store.Connection, key s
 		return record, errors.New("saved Sonarr series identity unavailable")
 	}
 	var raw json.RawMessage
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/series/"+strconv.FormatInt(previous.ID, 10), nil, nil, &raw); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v3/series/"+strconv.FormatInt(previous.ID, 10), nil, &raw); err != nil {
 		return record, err
 	}
 	var series Series
@@ -718,12 +719,13 @@ func (s *Service) reconcileSeries(ctx context.Context, c store.Connection, key s
 			}
 		}
 		if len(pending.Seasons) > 0 {
-			pending, err := s.monitorSeries(ctx, c, key, pending, series, false, nil)
+			op := s.direct(c, key)
+			pending, err := op.monitorSeries(ctx, pending, series, false, nil)
 			if err != nil {
 				record.Series = saved
 				return record, err
 			}
-			pending, _, err = s.searchSeriesGaps(ctx, c, key, pending, series.ID, pending.Seasons)
+			pending, _, err = op.searchSeriesGaps(ctx, pending, series.ID, pending.Seasons)
 			if err != nil {
 				record.Series = saved
 				return record, err
@@ -745,7 +747,7 @@ func (s *Service) reconcileSeries(ctx context.Context, c store.Connection, key s
 
 func (s *Service) lookupSeries(ctx context.Context, c store.Connection, key string, tvdbID int64) (Series, error) {
 	var lookup []Series
-	if err := s.exchange(ctx, c, key, "GET", "/api/v3/series/lookup", url.Values{"term": {"tvdb:" + strconv.FormatInt(tvdbID, 10)}}, nil, &lookup); err != nil {
+	if err := s.readArr(ctx, c, key, "/api/v3/series/lookup", url.Values{"term": {"tvdb:" + strconv.FormatInt(tvdbID, 10)}}, &lookup); err != nil {
 		return Series{}, err
 	}
 	var series Series

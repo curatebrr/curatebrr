@@ -433,7 +433,7 @@ func (s *Service) liveManaged(ctx context.Context, c store.Connection, key strin
 			TMDBID int64 `json:"tmdbId"`
 			TVDBID int64 `json:"tvdbId"`
 		}
-		if err := s.exchange(ctx, c, key, "GET", endpoint, url.Values{param: {strconv.FormatInt(id, 10)}}, nil, &rows); err != nil {
+		if err := s.readArr(ctx, c, key, endpoint, url.Values{param: {strconv.FormatInt(id, 10)}}, &rows); err != nil {
 			return nil, err
 		}
 		if rows == nil {

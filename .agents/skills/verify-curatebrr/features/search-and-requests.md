@@ -10,6 +10,8 @@ Save one movie on two Radarr connections and another movie on one. As the owner,
 
 ## Approval storage
 
+On a fresh `start --tmdb`, run `drive approval-recovery` and then `stop`. This journey kills only the disposable app after Radarr receives the add and before the reply. After restart, duplicate delivery must keep the same private Pending decision. An owner retry without evidence must return 409. Once Radarr shows the movie, the owner can recover it to Approved. Check the report for exactly one add and no other writes to an Arr.
+
 Requester sign-in requires an enabled local account created by the owner. Run `go test -race ./internal/store ./internal/requests -run Approval -count=1` against temporary databases and fake arr transports. Check that competing decisions have one winner, grants and tag references are current, each selected destination gets one add, and each requester keeps a separate history. Recovery must reconcile lost replies without repeating an add, tag edit or search. A search with no reply and no queue or file evidence remains unresolved.
 
 Repeat the routing walk below on both mounts. Verify the browser calls `GET /api/requests/tags` for the selected connection. Run `go test ./internal/api -run 'TestSubmitMovieIntent|TestCollectionRoutingPreflight|TestManagedCollectionTags' -count=1` to check deliberate owner resubmission and owner-only collections. Compare the two binaries with the request list benchmark in the main skill and require median p95 within 10% even if the CPU check passes.

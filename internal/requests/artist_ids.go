@@ -84,7 +84,7 @@ func (s *Service) readArtistIDs(ctx context.Context, rt store.Runtime) (map[stri
 			continue
 		}
 		var artists []Artist
-		if err := s.exchange(ctx, c, key, "GET", "/api/v1/artist", nil, nil, &artists); err != nil {
+		if err := s.readArr(ctx, c, key, "/api/v1/artist", nil, &artists); err != nil {
 			failures = errors.Join(failures, err)
 			continue
 		}

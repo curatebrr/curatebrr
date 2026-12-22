@@ -211,7 +211,7 @@ func (s *Service) readArrTitles(ctx context.Context, access groups.SourceAccess)
 			if c.Kind == "sonarr" {
 				endpoint = "/api/v3/series"
 			}
-			if err := s.exchange(ctx, c, key, "GET", endpoint, nil, nil, &titles); err != nil {
+			if err := s.readArr(ctx, c, key, endpoint, nil, &titles); err != nil {
 				s.log.Error().Err(err).Str("connectionId", c.ID).Str("endpoint", endpoint).Msg("Discovery arr titles unavailable")
 				return
 			}
