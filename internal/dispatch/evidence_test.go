@@ -364,6 +364,7 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				row := f.records(t)[0]
 				require.Equal(t, store.ConfirmationConfirmed, row.State)
 				require.Len(t, row.Expected, 1)
+				require.Equal(t, fresh.Files[0].Path, row.Expected[0].Path)
 				require.EqualValues(t, 123, row.Expected[0].Size)
 			default:
 				require.Equal(t, 1, f.refreshCount())
