@@ -140,44 +140,46 @@ func TestCompareStopsWhenClockEntersScanWindow(t *testing.T) {
 }
 
 func TestInFlightReadCancelsAtSpringForwardWindow(t *testing.T) {
-	ctx := context.Background()
-	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "compare.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = db.Close() }()
-	addCompareSource(t, db)
-	server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
-	if err != nil {
-		t.Fatal(err)
-	}
-	schedule, err := ParseSchedule("06:00", "America/New_York")
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Date(2027, 3, 14, 1, 59, 59, 990000000, schedule.Location)
-	next := schedule.nextWindow(now)
-	if next.Hour() != 3 || next.Sub(now) != 10*time.Millisecond {
-		t.Fatalf("next window %s, delay %s", next, next.Sub(now))
-	}
-	calls := 0
-	transport := clockTransport(func(r *http.Request) (*http.Response, error) {
-		calls++
-		<-r.Context().Done()
-		return nil, r.Context().Err()
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "compare.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		addCompareSource(t, db)
+		server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo", Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+		if err != nil {
+			t.Fatal(err)
+		}
+		schedule, err := ParseSchedule("06:00", "America/New_York")
+		if err != nil {
+			t.Fatal(err)
+		}
+		now := time.Date(2027, 3, 14, 1, 59, 59, 990000000, schedule.Location)
+		next := schedule.nextWindow(now)
+		if next.Hour() != 3 || next.Sub(now) != 10*time.Millisecond {
+			t.Fatalf("next window %s, delay %s", next, next.Sub(now))
+		}
+		calls := 0
+		transport := clockTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})
+		service := New(db, schedule, zerolog.Nop(), transport)
+		service.now = func() time.Time { return now }
+		if err := service.Server(ctx, server.ID); err == nil {
+			t.Fatal("in-flight read was not cancelled")
+		}
+		if calls != 1 {
+			t.Fatalf("got %d calls", calls)
+		}
+		progress, err := db.LibraryCompare(ctx, server.ID)
+		if err != nil || progress != nil {
+			t.Fatalf("partial compare committed: %#v %v", progress, err)
+		}
 	})
-	service := New(db, schedule, zerolog.Nop(), transport)
-	service.now = func() time.Time { return now }
-	if err := service.Server(ctx, server.ID); err == nil {
-		t.Fatal("in-flight read was not cancelled")
-	}
-	if calls != 1 {
-		t.Fatalf("got %d calls", calls)
-	}
-	progress, err := db.LibraryCompare(ctx, server.ID)
-	if err != nil || progress != nil {
-		t.Fatalf("partial compare committed: %#v %v", progress, err)
-	}
 }
 
 func TestNestedUnselectedNonVideoLibraryExcludesArrFiles(t *testing.T) {
