@@ -279,11 +279,18 @@ func (r Runtime) Notify(server, destination string) bool {
 
 // Owed preserves work queued before a pause and rejects late history across it.
 func (r RuntimeHistory) Owed(server string, row PendingRefresh) bool {
+	if slices.Contains(row.retained, server) {
+		return true
+	}
+	if slices.Contains(row.excluded, server) {
+		return false
+	}
+	// Older rows and destinations added since ingestion have no decision.
 	at := row.OccurredAt
 	if at.IsZero() {
 		at = row.ActivityAt
 	}
-	return slices.Contains(row.retained, server) || r.outsidePauses(groups.Refreshes, server, at, row.ActivityAt)
+	return r.outsidePauses(groups.Refreshes, server, at, row.ActivityAt)
 }
 
 // RefreshServer applies the Refreshes mapping choice to a copy of the server.

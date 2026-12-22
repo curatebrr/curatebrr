@@ -24,11 +24,12 @@ type PendingRefresh struct {
 	ActivityAt   time.Time
 	OccurredAt   time.Time
 	retained     []string
+	excluded     []string
 	Revision     string
 	CompareOnly  bool
 }
 
-const pendingSelect = "SELECT connection_id, folder, activity_at, revision, compare_only, occurred_at, retained_servers FROM refresh_pending"
+const pendingSelect = "SELECT connection_id, folder, activity_at, revision, compare_only, occurred_at, retained_servers, excluded_servers FROM refresh_pending"
 
 // PendingRefreshes returns queued activity ordered by folder and source.
 func (s *Store) PendingRefreshes(ctx context.Context) ([]PendingRefresh, error) {
@@ -60,13 +61,18 @@ func (s *Store) pendingRefreshes(ctx context.Context, query string, arguments ..
 func scanPending(rows interface{ Scan(...any) error }) (PendingRefresh, error) {
 	var pending PendingRefresh
 	var err error
-	var date, retained string
+	var date, retained, excluded string
 	var occurred sql.NullString
-	if err := rows.Scan(&pending.ConnectionID, &pending.Folder, &date, &pending.Revision, &pending.CompareOnly, &occurred, &retained); err != nil {
+	if err := rows.Scan(&pending.ConnectionID, &pending.Folder, &date, &pending.Revision, &pending.CompareOnly, &occurred, &retained, &excluded); err != nil {
 		return pending, err
 	}
 	if retained != "[]" {
 		if err := json.Unmarshal([]byte(retained), &pending.retained); err != nil {
+			return pending, err
+		}
+	}
+	if excluded != "[]" {
+		if err := json.Unmarshal([]byte(excluded), &pending.excluded); err != nil {
 			return pending, err
 		}
 	}
@@ -134,57 +140,57 @@ func (s *Store) queueFolder(ctx context.Context, tx *sql.Tx, rt RuntimeHistory, 
 	}
 	folder = path.Clean(folder)
 	now := s.now().UTC()
-	retained, err := rt.retainedServers(ctx, tx, id, folder, occurred, now)
+	retained, excluded, err := rt.pendingDestinations(ctx, tx, id, folder, occurred, now)
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_pending WHERE connection_id = ? AND folder = ?", id, folder); err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision, occurred_at, retained_servers) VALUES (?, ?, ?, ?, ?, ?)",
-		id, folder, now.Format(time.RFC3339Nano), rand.Text(), occurred.UTC().Format(time.RFC3339Nano), retained)
+	_, err = tx.ExecContext(ctx, "INSERT INTO refresh_pending (connection_id, folder, activity_at, revision, occurred_at, retained_servers, excluded_servers) VALUES (?, ?, ?, ?, ?, ?, ?)",
+		id, folder, now.Format(time.RFC3339Nano), rand.Text(), occurred.UTC().Format(time.RFC3339Nano), retained, excluded)
 	return err
 }
 
 // A new event owns the quiet deadline. For destinations excluded from that
 // event, carry forward any earlier obligation in the same transaction.
-func (r RuntimeHistory) retainedServers(ctx context.Context, tx *sql.Tx, id, folder string, occurred, received time.Time) (string, error) {
-	var retained []string
-	var previous PendingRefresh
-	for key := range r.gaps {
-		if key.group != groups.Refreshes || r.outsidePauses(groups.Refreshes, key.id, occurred, received) {
-			continue
-		}
-		if previous.ActivityAt.IsZero() {
-			row, err := scanPending(tx.QueryRowContext(ctx, pendingSelect+" WHERE connection_id=? AND folder=?", id, folder))
-			if errors.Is(err, sql.ErrNoRows) {
-				return "[]", nil
-			}
-			if err != nil {
-				return "", err
-			}
-			previous = row
-		}
-		if !r.Owed(key.id, previous) {
-			continue
-		}
-		// Replacing the pending row also deletes its delivery receipts.
-		// A paused import cannot revive a delivery this server already accepted.
+func (r RuntimeHistory) pendingDestinations(ctx context.Context, tx *sql.Tx, id, folder string, occurred, received time.Time) (string, string, error) {
+	// Persist both decisions. Timestamps alone cannot order an import and
+	// a pause (or resume) committed in different transactions at one instant.
+	previous, err := scanPending(tx.QueryRowContext(ctx, pendingSelect+" WHERE connection_id=? AND folder=?", id, folder))
+	found := err == nil
+	if !found && !errors.Is(err, sql.ErrNoRows) {
+		return "", "", err
+	}
+	retained, excluded := []string{}, []string{}
+	err = groupRows(ctx, tx, `SELECT c.id, r.server_id IS NOT NULL
+        FROM connections c LEFT JOIN pending_delivery_receipts r
+        ON r.server_id=c.id AND r.server_revision=c.revision AND r.connection_id=? AND r.folder=?
+        WHERE c.kind IN ('plex','silo','jellyfin','emby') ORDER BY c.id`, func(rows *sql.Rows) error {
+		var server string
 		var delivered bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pending_delivery_receipts r
-            JOIN connections c ON c.id = r.server_id AND c.revision = r.server_revision
-            WHERE r.connection_id = ? AND r.folder = ? AND r.server_id = ?)`, id, folder, key.id).Scan(&delivered); err != nil {
-			return "", err
+		if err := rows.Scan(&server, &delivered); err != nil {
+			return err
 		}
-		if !delivered {
-			retained = append(retained, key.id)
+		// Replacing the pending row deletes its receipts. Carry forward
+		// only unpaid work if this import itself falls in a gap.
+		if r.outsidePauses(groups.Refreshes, server, occurred, received) ||
+			(found && !delivered && r.Owed(server, previous)) {
+			retained = append(retained, server)
+		} else {
+			excluded = append(excluded, server)
 		}
+		return nil
+	}, id, folder)
+	if err != nil {
+		return "", "", err
 	}
-	if len(retained) == 0 {
-		return "[]", nil
+	owed, err := json.Marshal(retained)
+	if err != nil {
+		return "", "", err
 	}
-	data, err := json.Marshal(retained)
-	return string(data), err
+	skipped, err := json.Marshal(excluded)
+	return string(owed), string(skipped), err
 }
 
 type arrRefresh struct {

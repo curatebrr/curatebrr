@@ -171,12 +171,18 @@ func (f *passFixture) siloServer(t *testing.T) store.Connection {
 
 func TestPausedAlbumAfterReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name                     string
-		otherSource, afterResume bool
+		name  string
+		steps []string
+		want  int
 	}{
-		{name: "same source"},
-		{name: "another source", otherSource: true},
-		{name: "fresh after resume", otherSource: true, afterResume: true},
+		{"same source", []string{"pause", "tick", "two", "tick", "resume"}, 0},
+		{"before pause at import time", []string{"before", "pause", "tick", "two", "tick", "resume"}, 1},
+		{"immediate repause", []string{"pause", "tick", "two", "tick", "resume", "three", "pause", "tick", "resume"}, 1},
+		{"resume at import time", []string{"pause", "tick", "two", "resume"}, 0},
+		{"second pause", []string{"pause", "tick", "two", "resume", "tick", "pause", "tick", "three", "tick", "resume"}, 0},
+		{"new import at resume time", []string{"pause", "tick", "two", "resume", "three"}, 1},
+		{"another source", []string{"pause", "switch", "tick", "two", "tick", "resume"}, 0},
+		{"fresh after resume", []string{"pause", "switch", "tick", "two", "tick", "resume", "tick", "three"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -192,23 +198,28 @@ func TestPausedAlbumAfterReceipt(t *testing.T) {
 			}
 			music := source("http://music.invalid")
 			album := func(id string) {
-				f.now = f.now.Add(time.Minute)
 				require.NoError(t, f.db.SaveLidarrWebhook(ctx, music, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{"album":{"mbId":"` + id + `"}}`)}, []string{folder}))
 			}
+			f.now = f.now.Add(time.Minute)
 			album("one")
 			rows, err := f.db.PendingRefreshes(ctx)
 			require.NoError(t, err)
 			require.NoError(t, f.db.RecordRefreshSent(ctx, server, nil, f.now, false, store.RefreshWork{Pending: rows}))
 			f.now = f.now.Add(time.Minute)
-			pause(true)
-			if tc.otherSource {
-				music = source("http://other.invalid")
-			}
-			album("two")
-			f.now = f.now.Add(time.Minute)
-			pause(false)
-			if tc.afterResume {
-				album("three")
+			// Adjacent actions commit in order at the same wall clock time.
+			for _, step := range tc.steps {
+				switch step {
+				case "pause", "resume":
+					pause(step == "pause")
+				case "tick":
+					f.now = f.now.Add(time.Minute)
+				case "switch":
+					music = source("http://other.invalid")
+				case "before", "two", "three":
+					album(step)
+				default:
+					t.Fatalf("unknown step %q", step)
+				}
 			}
 			f.now = f.now.Add(time.Hour)
 			var a, b atomic.Int32
@@ -225,11 +236,7 @@ func TestPausedAlbumAfterReceipt(t *testing.T) {
 			})
 			resumed := newDispatcher(t, f.db, 0, zerolog.Nop(), transport)
 			require.NoError(t, resumed.Dispatch(ctx, f.now))
-			want := 0
-			if tc.afterResume {
-				want = 1
-			}
-			require.EqualValues(t, want, a.Load())
+			require.EqualValues(t, tc.want, a.Load())
 			require.EqualValues(t, 1, b.Load())
 		})
 	}

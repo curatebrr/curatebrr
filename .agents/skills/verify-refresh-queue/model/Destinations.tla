@@ -18,27 +18,35 @@ Init ==
     /\ current = Empty /\ required = Empty /\ flight = Empty /\ restarted = FALSE /\ retry = [k \in Attempts |-> "unused"]
 
 Pending == latest \cup retained
-Active == IF phase = "paused" THEN {"B"} ELSE Servers
+Paused == phase \in {"paused", "pausedAgain"}
+Resumed == phase \in {"resumed", "resumedAgain"}
+Active == IF Paused THEN {"B"} ELSE Servers
 
 \* savePauses captures only work still pending or held. The snapshot also
 \* keeps the target revision to recognize receipts from outstanding calls.
+\* ON CONFLICT DO NOTHING preserves an earlier snapshot on a second pause.
 Pause ==
-    /\ phase = "running" /\ phase' = "paused"
+    /\ phase \in {"running", "resumed"}
+    /\ phase' = IF phase = "running" THEN "paused" ELSE "pausedAgain"
     /\ snapshot' = [snapshot EXCEPT !["A"] =
-        IF "A" \in Pending \cup held THEN current["A"] ELSE 0]
+        IF @ # 0 THEN @ ELSE IF "A" \in Pending \cup held THEN current["A"] ELSE 0]
     /\ UNCHANGED <<imports,latest,retained,held,delivered,current,required,flight,restarted,retry>>
 
 Resume ==
-    /\ phase = "paused" /\ phase' = "resumed"
+    /\ Paused
+    /\ phase' = IF phase = "paused" THEN "resumed" ELSE "resumedAgain"
     /\ UNCHANGED <<imports,latest,retained,held,snapshot,delivered,current,required,flight,restarted,retry>>
 
-\* queueFolder replaces the timer. retainedServers keeps the earlier
+\* Commit order distinguishes imports on either side of a pause or resume
+\* even with equal timestamps. Both retained_servers and excluded_servers
+\* persist this decision for known destinations across a second pause.
+\* queueFolder replaces the timer. pendingDestinations keeps the earlier
 \* unpaid obligation for a destination omitted by this import. After resume a
 \* history event can still belong to the gap. An eligible import always
 \* replaces that destination's old target with its own fresh revision.
 Import(eligible, replaced) ==
     /\ imports < 3
-    /\ eligible = Active \/ (phase = "resumed" /\ eligible = {"B"})
+    /\ eligible = Active \/ (Resumed /\ eligible = {"B"})
     /\ replaced => "A" \notin eligible /\ flight["A"] = 0 /\ snapshot["A"] # 0
     /\ imports' = imports + 1
     /\ latest' = eligible

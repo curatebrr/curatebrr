@@ -1,3 +1,6 @@
+-- A pause can end at the same timestamp as an import received during it.
+ALTER TABLE refresh_pending ADD COLUMN excluded_servers TEXT NOT NULL DEFAULT '[]';
+
 -- Receipts live only as long as the work they cover. New activity replaces
 -- the queue row, even when it arrives at the same time in the same folder.
 CREATE TABLE pending_delivery_receipts (
