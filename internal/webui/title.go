@@ -248,7 +248,13 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 		var c *store.RefreshConfirmation
 		var cState, cNote string
 		for _, folder := range titleConfirmations(data, source.ID, title.ID, server, title.Path) {
-			result.Events = append(result.Events, confirmationEvents(folder, server.Name)...)
+			receipt := folder
+			if len(data.historical) > 0 {
+				if original, ok := data.historical[mismatchID{folder.ServerID, store.UIRefreshTitleID(folder)}]; ok {
+					receipt = original
+				}
+			}
+			result.Events = append(result.Events, confirmationEvents(receipt, server.Name)...)
 			state, note := confirmationState(folder)
 			if data.fallback[server.ID+"\x00"+folder.Folder] && (folder.State == store.ConfirmationPending || folder.State == store.ConfirmationRetry) {
 				state, note = "Sent to new location", "Old folder missing. New folder refreshed."

@@ -614,3 +614,49 @@ func TestFreshCatalogResolvesEachSeasonReceipt(t *testing.T) {
 	compareRequestFiles(t, f, plex, f.db.RequestTime(), catalog...)
 	check("matched", "matched")
 }
+
+func TestRequestedSeasonSharesFolderWithUnrequestedEpisodes(t *testing.T) {
+	f := confirmationAPI(t)
+	ctx := t.Context()
+	owner, err := f.db.OwnerID(ctx)
+	require.NoError(t, err)
+	series, err := f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", URL: "http://series.invalid", Uses: &groups.Uses{Refreshes: true, Requests: true}}, "fixture")
+	require.NoError(t, err)
+	f.connection = series
+	request, err := f.db.BeginSeriesRequest(ctx, store.SeriesRequest{OwnerID: owner, ConnectionID: series.ID, ArrGeneration: series.ArrGeneration, TVDBID: 1234})
+	require.NoError(t, err)
+	title := store.ArrTitle{ID: 31, Path: "/arr/Show", Key: "/arr/Show", ExternalID: "tvdb:1234", Files: []store.ArrFile{
+		{Path: "/arr/Show/S01E01.mkv", Size: 12}, {Path: "/arr/Show/S02E01.mkv", Size: 13},
+	}}
+	request.State, request.Seasons = "accepted", []int{1}
+	request.Progress = store.SeriesProgress{Total: 1, Current: 1, Episodes: []store.RequestEpisode{{ID: 1, Season: 1, AirDateUTC: "2000-01-01T00:00:00Z", File: &title.Files[0]}}}
+	_, err = f.db.SaveSeriesRequest(ctx, request)
+	require.NoError(t, err)
+	plex := addVideoServer(t, f, "plex", "Cinema", "/mounted")
+	recordFileRefresh(t, f, title, []store.Connection{plex}, func(row *store.RefreshConfirmation) {
+		row.State, row.FinishedAt = store.ConfirmationMismatch, f.db.RequestTime()
+		row.Seen = []store.ArrFile{{Path: "/mounted/Show/S01E01.mkv"}, {Path: "/mounted/Show/S02E01.mkv"}}
+	})
+	readConfirmation(t, f, request.ID, "imported", "")
+	compareRequestFiles(t, f, plex, f.db.RequestTime(), store.LibraryFile{LibraryID: "video", Series: true, Path: "/mounted/Show/S01E01.mkv", Size: 12})
+	result := readConfirmation(t, f, request.ID, "confirmed", "Cinema")
+	require.Equal(t, "matched", result["mediaServers"].([]any)[0].(map[string]any)["status"])
+}
+
+func TestPartialSiloComparisonUsesCurrentPaths(t *testing.T) {
+	f := confirmationAPI(t)
+	id, title := saveMovieImport(t, f, 42)
+	before := []store.ArrTitle{title}
+	title.Files = append(title.Files, store.ArrFile{Path: title.Path + "/extra.mkv", Size: 23})
+	server := addVideoServer(t, f, "silo", "Primary", "/mounted")
+	files := []store.LibraryFile{{LibraryID: "video", Path: "/mounted/Arrival/movie.mkv", Size: 41}, {LibraryID: "video", Path: "/mounted/Arrival/extra.mkv", Size: 23}}
+	// Older comparisons listed both expectations but omitted a matching sibling.
+	row := store.RefreshConfirmation{Origin: "compare", TargetRevision: "compare", State: store.ConfirmationMismatch, Difference: "size differs",
+		ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "video", ConnectionID: f.connection.ID, SourceKind: f.connection.Kind,
+		TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files, Seen: []store.ArrFile{{Path: files[0].Path, Size: 41}}, FinishedAt: f.db.RequestTime()}
+	source := store.CompareSource{Connection: f.connection, Before: before, Titles: []store.ArrTitle{title}}
+	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, files, []store.RefreshConfirmation{row}, true, row.FinishedAt, "", nil, ""))
+	readConfirmation(t, f, id, "confirmed", "Primary")
+	compareRequestFiles(t, f, server, f.db.RequestTime(), files[0])
+	readConfirmation(t, f, id, "imported", "")
+}

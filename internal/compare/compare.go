@@ -414,12 +414,13 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 				switch evidence.Compare(wanted.Size, actual.Size, exists) {
 				case evidence.Unknown:
 					if source.Inconclusive == nil {
-						source.Inconclusive = make(map[int64]map[string]string)
+						source.Inconclusive = make(map[int64]map[store.ArrFile]string)
 					}
 					if source.Inconclusive[title.ID] == nil {
-						source.Inconclusive[title.ID] = make(map[string]string)
+						source.Inconclusive[title.ID] = make(map[store.ArrFile]string)
 					}
-					source.Inconclusive[title.ID][wanted.Path] = name
+					wanted.Size = max(wanted.Size, 0)
+					source.Inconclusive[title.ID][wanted] = name
 					continue
 				case evidence.Match:
 					summary.Agreeing++
@@ -440,7 +441,7 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 				}
 				r.Expected = append(r.Expected, wanted)
 				if exists {
-					r.Seen = append(r.Seen, store.ArrFile{Path: actual.Path, Size: actual.Size})
+					r.Seen = append(r.Seen, store.ArrFile{Path: name, Size: actual.Size})
 				}
 				records[recordKey] = r
 			}

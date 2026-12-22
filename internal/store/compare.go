@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
@@ -32,8 +34,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
-	// Inconclusive maps arr paths to server paths by title for unresolved sizes.
-	Inconclusive map[int64]map[string]string
+	// Inconclusive maps current arr files to server paths by title for unresolved sizes.
+	Inconclusive map[int64]map[ArrFile]string
 }
 
 // LibraryCompare identifies the completed snapshot and source revisions.
@@ -88,9 +90,15 @@ func (s *Store) CompleteLibraryCompareAttempt(ctx context.Context, server Connec
 
 // LibraryCompare returns the last completed server snapshot, or nil when absent.
 func (s *Store) LibraryCompare(ctx context.Context, serverID string) (*LibraryCompare, error) {
+	return libraryCompare(ctx, s.db, serverID)
+}
+
+func libraryCompare(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, serverID string) (*LibraryCompare, error) {
 	var p LibraryCompare
 	var at, sources string
-	err := s.db.QueryRowContext(ctx, `SELECT server_revision, completed_at, local_date, sources FROM library_compares WHERE server_id = ?`, serverID).Scan(&p.ServerRevision, &at, &p.LocalDate, &sources)
+	err := db.QueryRowContext(ctx, `SELECT server_revision, completed_at, local_date, sources FROM library_compares WHERE server_id = ?`, serverID).Scan(&p.ServerRevision, &at, &p.LocalDate, &sources)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -231,7 +239,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`, server.ID, f.LibraryID, f.Path, f.Size, at.UTC().Format(time.RFC3339Nano), string(identities), f.Series); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`, server.ID, f.LibraryID, path.Clean(f.Path), f.Size, at.UTC().Format(time.RFC3339Nano), string(identities), f.Series); err != nil {
 			return err
 		}
 	}
@@ -292,11 +300,13 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	for _, r := range observations {
 		old, exists := previous[compareKey{r.ConnectionID, r.Folder, r.TitleID}]
 		if exists && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
-			if old.Origin == "compare" {
-				expected, seen := unresolvedFiles(unavailableSources, old)
-				old.Expected = slices.Concat(r.Expected, expected)
-				r.Seen = append(r.Seen, seen...)
+			if old.Origin != "compare" {
+				// A catalog cannot rewrite evidence from a sent refresh.
+				continue
 			}
+			expected, seen := unresolvedFiles(unavailableSources, old)
+			old.Expected = slices.Concat(r.Expected, expected)
+			r.Seen = append(r.Seen, seen...)
 			old.Seen, old.Difference = r.Seen, r.Difference
 			if err := updateComparison(ctx, tx, old); err != nil {
 				return err
@@ -518,10 +528,16 @@ func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, 
 		}
 		sizes := make(map[string]int64, len(r.Seen))
 		for _, file := range r.Seen {
-			sizes[file.Path] = file.Size
+			sizes[path.Clean(file.Path)] = file.Size
 		}
 		for _, file := range r.Expected {
-			if name, ok := paths[file.Path]; ok {
+			// An unreported arr size cannot disprove an earlier measurement.
+			// A different positive size identifies a replacement at this path.
+			name, ok := paths[file]
+			if !ok {
+				name, ok = paths[ArrFile{Path: file.Path}]
+			}
+			if ok {
 				expected = append(expected, file)
 				// An older comparison could omit a matching sibling. The
 				// current read proves presence, but no prior size means Unknown.
@@ -630,4 +646,95 @@ func (s *Store) PendingCompareSummaries(ctx context.Context, discordID string) (
 func (s *Store) RecordCompareSummary(ctx context.Context, serverID, eventID, discordID string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO compare_summary_receipts (server_id,event_id,discord_id) VALUES (?,?,?) ON CONFLICT DO NOTHING`, serverID, eventID, discordID)
 	return err
+}
+
+// CatalogPath identifies an exact mapped file in a selected library.
+type CatalogPath struct{ LibraryID, Path string }
+
+// CatalogTitle identifies the arr inventory that supplied a receipt.
+type CatalogTitle struct {
+	SourceID string
+	ID       int64
+}
+
+// ConfirmationCatalog contains only the files and titles requested by the caller.
+type ConfirmationCatalog struct {
+	*LibraryCompare
+	Sizes   map[CatalogPath]int64
+	Current map[CatalogTitle]map[string]int64
+}
+
+// ReadConfirmationCatalog reads one consistent snapshot for a batch of receipts.
+// Both key sets use the tables' primary keys. Limit bind variables for SQLite.
+func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, paths []CatalogPath, titles []CatalogTitle) (_ ConfirmationCatalog, err error) {
+	var result ConfirmationCatalog
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return result, err
+	}
+	defer rollbackConnection(tx, &err)
+	result.LibraryCompare, err = libraryCompare(ctx, tx, serverID)
+	if err != nil || result.LibraryCompare == nil {
+		return result, err
+	}
+	result.Sizes = make(map[CatalogPath]int64)
+	result.Current = make(map[CatalogTitle]map[string]int64)
+	for chunk := range slices.Chunk(paths, 400) {
+		args := make([]any, 0, 2*len(chunk)+1)
+		for _, key := range chunk {
+			args = append(args, key.LibraryID, key.Path)
+		}
+		rows, err := tx.QueryContext(ctx, `WITH wanted(library_id,path) AS (VALUES `+keyPairs(len(chunk))+`)
+ SELECT w.library_id,w.path,f.size FROM wanted w
+ JOIN library_files f ON f.server_id=? AND f.library_id=w.library_id AND f.path=w.path`, append(args, serverID)...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			var key CatalogPath
+			var size int64
+			if err := rows.Scan(&key.LibraryID, &key.Path, &size); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			result.Sizes[key] = size
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	for chunk := range slices.Chunk(titles, 400) {
+		args := make([]any, 0, 2*len(chunk))
+		for _, key := range chunk {
+			args = append(args, key.SourceID, key.ID)
+		}
+		rows, err := tx.QueryContext(ctx, `WITH wanted(source_id,arr_id) AS (VALUES `+keyPairs(len(chunk))+`)
+ SELECT w.source_id,w.arr_id,t.files FROM wanted w
+ JOIN arr_titles t ON t.connection_id=w.source_id AND t.arr_id=w.arr_id WHERE t.removed=FALSE`, args...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			var key CatalogTitle
+			var data string
+			if err := rows.Scan(&key.SourceID, &key.ID, &data); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			var files []ArrFile
+			if err := json.Unmarshal([]byte(data), &files); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			result.Current[key] = make(map[string]int64, len(files))
+			for _, file := range files {
+				result.Current[key][file.Path] = file.Size
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	return result, tx.Commit()
+}
+
+func keyPairs(count int) string {
+	return strings.TrimSuffix(strings.Repeat("(?,?),", count), ",")
 }

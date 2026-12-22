@@ -152,7 +152,7 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 			return "Current file on " + server.Name + " is unknown"
 		case "unknown", store.ConfirmationMismatch:
 			diff := observation.File(store.ArrFile{Path: key.path, Size: file.Size})
-			if server.Kind == "silo" && observation.Catalog && current && (diff == evidence.SizeDiffers || diff == evidence.Unknown) {
+			if server.Kind == "silo" && observation.Catalog && current {
 				break
 			}
 			if row.State == "unknown" || diff == evidence.Unknown {

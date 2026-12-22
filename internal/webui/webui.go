@@ -184,6 +184,7 @@ func closed(ch <-chan struct{}) bool {
 
 type snapshot struct {
 	runtime       store.Runtime
+	historical    map[mismatchID]store.RefreshConfirmation
 	connections   []store.Connection
 	confirmations []store.RefreshConfirmation
 	pending       []store.PendingRefresh
@@ -192,8 +193,19 @@ type snapshot struct {
 	fallback      map[string]bool
 }
 
-func (s *Service) snapshot(ctx context.Context) (snapshot, error) { return s.readSnapshot(ctx, false) }
-func (s *Service) readSnapshot(ctx context.Context, servers bool) (snapshot, error) {
+type snapshotView int
+
+const (
+	currentView snapshotView = iota
+	serverView
+	historyView
+)
+
+func (s *Service) snapshot(ctx context.Context) (snapshot, error) {
+	return s.readSnapshot(ctx, currentView)
+}
+func (s *Service) readSnapshot(ctx context.Context, view snapshotView) (snapshot, error) {
+	servers := view == serverView
 	var data snapshot
 	var err error
 	if data.connections, err = s.db.Connections(ctx); err != nil {
@@ -250,10 +262,18 @@ func (s *Service) readSnapshot(ctx context.Context, servers bool) (snapshot, err
 	for _, server := range data.connections {
 		byID[server.ID] = server
 	}
+	data.historical = make(map[mismatchID]store.RefreshConfirmation)
 	for i := range data.confirmations {
 		row := &data.confirmations[i]
 		server := byID[row.ServerID]
+		if view == historyView {
+			row.State = connections.RecordedState(server, *row)
+			continue
+		}
 		row.State = connections.DisplayState(server, *row)
+		if row.State == "unknown" && row.Origin == "" && server.Kind == "plex" {
+			data.historical[mismatchID{row.ServerID, store.UIRefreshTitleID(*row)}] = *row
+		}
 		if !rt.Option(groups.Refreshes, groups.Retries) || row.RetryFolder == "" || row.FirstSentAt.IsZero() {
 			continue
 		}
@@ -266,6 +286,9 @@ func (s *Service) readSnapshot(ctx context.Context, servers bool) (snapshot, err
 			return data, readErr
 		}
 		data.fallback[server.ID+"\x00"+row.Folder] = !at.IsZero() && !at.Before(row.FirstSentAt)
+	}
+	if len(data.historical) > 0 && rt.Option(groups.Refreshes, groups.Comparison) {
+		err = connections.CurrentConfirmations(ctx, s.db, byID, data.confirmations)
 	}
 	return data, err
 }
@@ -397,8 +420,14 @@ func confirmationState(row store.RefreshConfirmation) (string, string) {
 	case store.ConfirmationSent:
 		return "Sent", "Targeted refresh sent without a confirmation check."
 	case store.ConfirmationConfirmed, store.ConfirmationDeleted:
+		if row.Origin == "compare" {
+			return "Confirmed", "Current files match the library comparison."
+		}
 		return "Confirmed", "Confirmed through the media server API."
 	case store.ConfirmationMismatch:
+		if row.Origin == "compare" {
+			return "Mismatch", "The library comparison found a difference."
+		}
 		return "Mismatch", "Still different after retry and the next pass."
 	case store.ConfirmationRetry:
 		return "Retried", "One retry sent. Next eligible pass checks again."
@@ -551,7 +580,7 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
-	data, err := s.snapshot(r.Context())
+	data, err := s.readSnapshot(r.Context(), historyView)
 	if err != nil {
 		unavailable(w)
 		return
@@ -753,7 +782,7 @@ type serverInfo struct {
 }
 
 func (s *Service) servers(w http.ResponseWriter, r *http.Request) {
-	data, err := s.readSnapshot(r.Context(), true)
+	data, err := s.readSnapshot(r.Context(), serverView)
 	if err != nil {
 		unavailable(w)
 		return

@@ -175,7 +175,7 @@ func TestHouseholdStatusesRespectCurrentRefresh(t *testing.T) {
 	a := f.approvedRequest(t, f.one)
 	server := f.statusServer(t, "plex")
 	title := store.ArrTitle{ID: 51, Key: "/media/Snow", Path: "/media/Snow", ExternalID: "tmdb:42", Files: []store.ArrFile{{Path: "/media/Snow/movie.mkv", Size: 42}}}
-	refresh := func(id int64, state store.ConfirmationState) {
+	refresh := func(id int64, state store.ConfirmationState, seen ...store.ArrFile) {
 		t.Helper()
 		now := f.db.RequestTime()
 		event := store.ArrEvent{HistoryID: id, TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: now, Payload: []byte(`{}`)}
@@ -190,7 +190,7 @@ func TestHouseholdStatusesRespectCurrentRefresh(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, rows, 1)
 		next := rows[0]
-		next.State, next.FinishedAt = state, now
+		next.State, next.FinishedAt, next.Seen = state, now, seen
 		if state == store.ConfirmationConfirmed {
 			next.Seen = title.Files
 		}
@@ -213,4 +213,12 @@ func TestHouseholdStatusesRespectCurrentRefresh(t *testing.T) {
 	got, err = f.service.householdStatuses(ctx, f.one, []store.Approval{a})
 	require.NoError(t, err)
 	require.Equal(t, "approved", got[a.ID])
+	refresh(4, store.ConfirmationMismatch, store.ArrFile{Path: title.Files[0].Path})
+	got, err = f.service.householdStatuses(ctx, f.one, []store.Approval{a})
+	require.NoError(t, err)
+	require.Equal(t, "approved", got[a.ID], "an older catalog cannot replace the inconclusive receipt")
+	f.compareStatus(t, server, f.connection, title, store.LibraryFile{LibraryID: "video", Path: title.Files[0].Path, Size: 42})
+	got, err = f.service.householdStatuses(ctx, f.one, []store.Approval{a})
+	require.NoError(t, err)
+	require.Equal(t, "available", got[a.ID], "newer positive evidence replaces the inconclusive receipt")
 }

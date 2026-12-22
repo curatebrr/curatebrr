@@ -463,7 +463,7 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			for i := range info.MediaServers {
 				row := &info.MediaServers[i]
 				if row.ConnectionID == server.ID && row.Status == "unknown" && row.receipt != nil &&
-					snapshot.CompletedAt.After(row.receipt.FinishedAt) && row.filesMatch(matches) {
+					snapshot.CompletedAt.After(row.receipt.FinishedAt) && row.filesMatch(matches, scope) {
 					row.Status = requestServerMatched
 				}
 			}
@@ -500,13 +500,14 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 	return nil
 }
 
-func (row requestServer) filesMatch(matches map[store.ArrFile]string) bool {
-	for _, file := range row.receipt.Expected {
+func (row requestServer) filesMatch(matches map[store.ArrFile]string, scope *store.SeriesProgress) bool {
+	files := scopedFiles(row.receipt.Expected, scope)
+	for _, file := range files {
 		if library := matches[file]; library == "" || row.LibraryID != "" && row.LibraryID != library {
 			return false
 		}
 	}
-	return len(row.receipt.Expected) > 0
+	return len(files) > 0
 }
 
 func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []store.Library) (catalogFileKey, bool) {

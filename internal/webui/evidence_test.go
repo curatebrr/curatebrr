@@ -6,8 +6,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -22,6 +24,7 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 	}{
 		{name: "two zeros", state: store.ConfirmationConfirmed, display: "Unknown"},
 		{name: "one zero", state: store.ConfirmationMismatch, size: 12, display: "Unknown"},
+		{name: "arr size unknown", state: store.ConfirmationMismatch, seen: 12, display: "Unknown"},
 		{name: "legacy comparison omitted matching sibling", state: store.ConfirmationMismatch, size: 12, partial: true, display: "Unknown"},
 		{name: "path missing", state: store.ConfirmationMismatch, missing: true, display: "Mismatch", mismatches: 1},
 		{name: "positive difference", state: store.ConfirmationMismatch, size: 12, seen: 14, display: "Mismatch", mismatches: 1},
@@ -30,6 +33,7 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			f := setup(t, "radarr")
+			f.at = f.db.RequestTime()
 			const name = "/Media/Test/file.mkv"
 			title := store.ArrTitle{ID: 1, Key: "/Media/Test", Path: "/Media/Test", Name: "Test", ExternalID: "tmdb:42", Files: []store.ArrFile{{Path: name, Size: tc.size}}}
 			if tc.partial {
@@ -78,6 +82,120 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 			due, err := f.db.PendingConfirmations(ctx)
 			require.NoError(t, err)
 			require.Empty(t, due)
+			if tc.name == "two zeros" {
+				fresh := title
+				fresh.Files = []store.ArrFile{{Path: name, Size: 12}}
+				src := store.CompareSource{Connection: f.source, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{fresh}}
+				files := []store.LibraryFile{{LibraryID: "library", Path: name, Size: 12}}
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, f.server, []store.CompareSource{src}, files, nil, false, f.at.Add(2*time.Hour), "", nil, ""))
+				f.get(t, "/titles/movie/42/refresh", &detail)
+				require.Equal(t, "Confirmed", detail.Rows[0].State)
+				require.Equal(t, "Unknown", detail.Events[0].State)
+				stored, err = f.db.RefreshConfirmations(ctx)
+				require.NoError(t, err)
+				require.Equal(t, original, stored)
+			}
+			// Editing the libraries must not change the result of a past pass.
+			updated := f.server
+			updated.Libraries = append(updated.Libraries, store.Library{ID: "extra", Name: "Extra", Paths: []string{"/Extra"}})
+			_, err = f.db.UpdateConnection(ctx, updated, nil)
+			require.NoError(t, err)
+			archived, err := f.db.Connection(ctx, f.server.ID)
+			require.NoError(t, err)
+			require.NotEqual(t, f.server.Revision, archived.Revision)
+			f.get(t, "/activity/"+list.Items[0].ID+"/events", &detail)
+			require.NotEmpty(t, detail.Events)
+			require.Equal(t, tc.display, detail.Events[0].State)
+		})
+	}
+}
+
+func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		seen  int64
+		retry bool
+	}{
+		{"sibling returns", 0, false}, {"retry while missing", 0, true}, {"positive pass difference survives", 11, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := setup(t, "radarr")
+			ctx := t.Context()
+			at := f.db.RequestTime()
+			title := store.ArrTitle{ID: 1, Key: "/Media/Test", Path: "/Media/Test", Name: "Test", ExternalID: "tmdb:42", Files: []store.ArrFile{
+				{Path: "/Media/Test/one.mkv", Size: 12}, {Path: "/Media/Test/two.mkv", Size: 20},
+			}}
+			event := store.ArrEvent{Type: "downloadFolderImported", Date: at, TitleID: 1, TitleKey: title.Key, HistoryID: 1, Payload: []byte(`{"data":{"importedPath":"/Media/Test/one.mkv"}}`)}
+			require.NoError(t, f.db.SaveArrPoll(ctx, f.source, at, []store.ArrEvent{event}, []store.ArrTitle{title}, false))
+			pending, err := f.db.PendingRefreshFolder(ctx, title.Path)
+			require.NoError(t, err)
+			rows, err := f.db.RefreshTargets(ctx, f.server, title.Path, pending)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			rows[0].State, rows[0].FinishedAt = store.ConfirmationMismatch, at.Add(time.Second)
+			rows[0].Seen = []store.ArrFile{{Path: title.Files[0].Path, Size: tc.seen}, title.Files[1]}
+			require.NoError(t, f.db.RecordRefreshSent(ctx, f.server, rows, at, false))
+			require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{f.server}))
+			original, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			service := dispatch.New(f.db, time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+			retry := func() error { return service.RefreshNow(ctx, f.server.ID, store.UIRefreshTitleID(rows[0])) }
+			historical := "Unknown"
+			if tc.seen > 0 {
+				historical = "Mismatch"
+			}
+			check := func(state string) {
+				t.Helper()
+				var list activity
+				f.get(t, "/ui/activity", &list)
+				require.Len(t, list.Items, 1)
+				require.Equal(t, state, list.Items[0].State)
+				var issues struct{ Items []struct{ Detail string } }
+				f.get(t, "/mismatches", &issues)
+				require.Equal(t, state == "Mismatch", len(issues.Items) == 1)
+				var detail struct{ Rows, Events []struct{ State, ID string } }
+				f.get(t, "/titles/movie/42/refresh", &detail)
+				require.Len(t, detail.Rows, 1)
+				require.Equal(t, state, detail.Rows[0].State)
+				require.Equal(t, historical, detail.Events[0].State)
+				f.get(t, "/activity/"+list.Items[0].ID+"/events", &detail)
+				require.Equal(t, historical, detail.Events[0].State)
+				got, err := f.db.RefreshConfirmations(ctx)
+				require.NoError(t, err)
+				require.Equal(t, original, got)
+				if state != "Mismatch" {
+					require.ErrorIs(t, retry(), store.ErrNotMismatch)
+				}
+			}
+			check(historical)
+			source := store.CompareSource{Connection: f.source, Before: []store.ArrTitle{title}, Titles: []store.ArrTitle{title}}
+			first := store.LibraryFile{LibraryID: "library", Path: title.Files[0].Path}
+			second := store.LibraryFile{LibraryID: "library", Path: title.Files[1].Path, Size: 20}
+			miss := store.RefreshConfirmation{Origin: "compare", ServerID: f.server.ID, ServerRevision: f.server.Revision, ConnectionID: f.source.ID, TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files[1:], Difference: store.ProvenMissing, State: store.ConfirmationMismatch}
+			save := func(when time.Time, obs []store.RefreshConfirmation, files ...store.LibraryFile) {
+				t.Helper()
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, f.server, []store.CompareSource{source}, files, obs, false, when, "", nil, ""))
+			}
+			save(at.Add(-time.Hour), []store.RefreshConfirmation{miss}, first)
+			check(historical)
+			save(at.Add(time.Minute), []store.RefreshConfirmation{miss}, first)
+			check("Mismatch")
+			if tc.retry {
+				require.NoError(t, retry())
+				held, err := f.db.HeldRefreshes(ctx)
+				require.NoError(t, err)
+				require.Len(t, held, 1)
+				return
+			}
+			save(at.Add(2*time.Minute), nil, first, second)
+			check(historical)
+			first.Size = 12
+			save(at.Add(3*time.Minute), nil, first, second)
+			if tc.seen == 0 {
+				check("Confirmed")
+			} else {
+				check("Mismatch")
+			}
 		})
 	}
 }

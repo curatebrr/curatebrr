@@ -14,6 +14,7 @@ import (
 )
 
 type manualStore interface {
+	connections.CatalogReader
 	Connection(context.Context, string) (store.Connection, error)
 	ManualRefreshTarget(context.Context, string, string) (store.RefreshConfirmation, error)
 	ResetMismatch(context.Context, store.RefreshConfirmation) (*store.HeldRefresh, error)
@@ -43,7 +44,25 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 		s.mu.Unlock()
 		return err
 	}
-	if connections.DisplayState(rt.RefreshServer(server), row) != store.ConfirmationMismatch {
+	server = rt.RefreshServer(server)
+	state := connections.DisplayState(server, row)
+	if state == "unknown" && row.Origin == "" && server.Kind == "plex" && rt.CompareWrites() &&
+		rt.Option(groups.Refreshes, groups.Retries) && rt.Option(groups.Refreshes, groups.Confirmation) &&
+		rt.Allows(groups.Refreshes, row.ConnectionID) && rt.Allows(groups.Refreshes, serverID) {
+		source, err := db.Connection(ctx, row.ConnectionID)
+		if err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		view := []store.RefreshConfirmation{row}
+		view[0].State = state
+		if err := connections.CurrentConfirmations(ctx, db, map[string]store.Connection{serverID: server, source.ID: source}, view); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+		state = view[0].State
+	}
+	if state != store.ConfirmationMismatch {
 		s.mu.Unlock()
 		return store.ErrNotMismatch
 	}

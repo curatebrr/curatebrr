@@ -74,7 +74,11 @@ func TestInconclusiveCompareKeepsOpenDifference(t *testing.T) {
 		}
 		require.Equal(t, original, check(0))
 		require.Equal(t, original, check(299))
-		require.Empty(t, check(300), "matching evidence resolves the backlog")
+		f.movies[0].Files[0].Size = 310
+		require.Empty(t, check(0), "a replacement supersedes the old size at the same path")
+		_, err = f.db.ManualRefreshTarget(ctx, f.server.ID, store.UIRefreshTitleID(original[0]))
+		require.ErrorIs(t, err, store.ErrNotMismatch)
+		require.Empty(t, check(310), "matching evidence resolves the backlog")
 		require.Empty(t, check(0), "inconclusive evidence creates no new work")
 		f.cards["movies"] = nil
 		require.NoError(t, s.RequestNow())
@@ -101,7 +105,11 @@ func TestInconclusiveEpisodeSurvivesSiblingDifferences(t *testing.T) {
 		service := f.service()
 		check := func(size int64, sibling bool, want ...store.ArrFile) {
 			t.Helper()
-			f.files["1"] = store.ArrFile{Path: mapped + "/1.mkv", Size: size}
+			name := mapped + "/1.mkv"
+			if size == 299 {
+				name = mapped + "//1.mkv"
+			}
+			f.files["1"] = store.ArrFile{Path: name, Size: size}
 			f.cards = map[string][]string{"tv": {"1"}}
 			if sibling {
 				f.cards["tv"] = append(f.cards["tv"], "2")
