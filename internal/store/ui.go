@@ -280,7 +280,7 @@ func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, fold
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return errors.Join(err, rows.Close())
 		}
-		if r.State == ConfirmationPending && !r.FinishedAt.IsZero() {
+		if !r.FinishedAt.IsZero() {
 			pending = append(pending, r)
 		}
 	}
@@ -288,6 +288,16 @@ func (s *Store) RecordUIRefreshSent(ctx context.Context, server Connection, fold
 		return err
 	}
 	for _, r := range pending {
+		// RecordRefreshSent has already replaced every delivered catalog
+		// reservation. A remaining terminal record was skipped on recheck
+		// while another title in this folder still required delivery.
+		if r.State == ConfirmationConfirmed || r.State == ConfirmationMismatch {
+			if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET state = ?
+             WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ?`, r.State, r.ServerID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, r.ServerRevision); err != nil {
+				return err
+			}
+			continue
+		}
 		r.FirstSentAt = at.UTC()
 		r.Origin = ""
 		r.RetryAt, r.FinishedAt, r.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}

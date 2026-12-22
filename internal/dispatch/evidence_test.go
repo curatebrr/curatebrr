@@ -224,6 +224,8 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 	}{
 		{"first comparison proves missing", store.ConfirmationConfirmed, 0, 0, "send"},
 		{"rename still missing", store.ConfirmationMismatch, 123, 0, "send"},
+		{"sibling already confirmed", store.ConfirmationConfirmed, 0, 0, "shared"},
+		{"sibling still due", store.ConfirmationMismatch, 123, 0, "shared retry"},
 		{"missing file returned", store.ConfirmationConfirmed, 0, 0, "resolved"},
 		{"renamed file returned", store.ConfirmationMismatch, 123, 0, "resolved"},
 		{"rejection restores zero confirmation", store.ConfirmationConfirmed, 0, 0, "reject"},
@@ -242,11 +244,37 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 			} else {
 				f.save(t, 1, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
 			}
+			shared := tc.outcome == "shared" || tc.outcome == "shared retry"
+			if shared {
+				primary := f.source
+				f.source, err = f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://other.invalid", Uses: &groups.Uses{Refreshes: true}}, "fixture")
+				require.NoError(t, err)
+				f.save(t, 1, "downloadFolderImported", f.title(), map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
+				f.source = primary
+			}
 			f.dispatch(t)
 			const name = fileRoot + "/movie.mkv"
 			due, err := f.db.PendingConfirmations(ctx)
 			require.NoError(t, err)
-			require.Len(t, due, 1)
+			var sibling store.RefreshConfirmation
+			if shared {
+				require.Len(t, due, 2)
+				if due[0].ConnectionID != f.source.ID {
+					due[0], due[1] = due[1], due[0]
+				}
+				sibling = due[1]
+				sibling.Seen = []store.ArrFile{{Path: name, Size: 123}}
+				sibling.MarkConfirmed(f.now)
+				if tc.outcome == "shared retry" {
+					sibling.State = store.ConfirmationMismatch
+					sibling.Seen[0].Size = 99
+				}
+				changed, err := f.db.AdvanceConfirmation(ctx, due[1], sibling)
+				require.NoError(t, err)
+				require.True(t, changed)
+			} else {
+				require.Len(t, due, 1)
+			}
 			sent := due[0]
 			if tc.state == store.ConfirmationMismatch {
 				require.Equal(t, []string{title.Path + "/old.mkv"}, sent.Absent)
@@ -286,7 +314,10 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			compare(false, tc.outcome == "resolved")
+			if tc.outcome == "shared retry" {
+				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(sibling)))
+			}
+			compare(false, tc.outcome == "resolved" || shared)
 			require.NoError(t, f.db.Close())
 			f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
 			require.NoError(t, err)
@@ -317,12 +348,24 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				require.NoError(t, f.service.Pass(ctx, f.now))
 			}
 			require.Empty(t, f.notices)
-			if tc.outcome == "send" {
+			switch tc.outcome {
+			case "shared retry":
+				require.Equal(t, 2, f.refreshCount())
+				rows := f.records(t)
+				for i, row := range rows {
+					if row.ConnectionID == f.source.ID {
+						require.Equal(t, original[i], row)
+					} else {
+						require.Equal(t, store.ConfirmationConfirmed, row.State)
+					}
+				}
+			case "send":
 				require.Equal(t, 2, f.refreshCount())
 				row := f.records(t)[0]
 				require.Equal(t, store.ConfirmationConfirmed, row.State)
-				require.Equal(t, fresh.Files, row.Expected)
-			} else {
+				require.Len(t, row.Expected, 1)
+				require.EqualValues(t, 123, row.Expected[0].Size)
+			default:
 				require.Equal(t, 1, f.refreshCount())
 				require.Equal(t, original, f.records(t))
 			}
