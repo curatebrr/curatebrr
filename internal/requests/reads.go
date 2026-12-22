@@ -199,7 +199,7 @@ func (s *Service) libraryInfo(ctx context.Context, connectionID string, generati
 			catalog.err = err
 			return videoEvidence{}, err
 		}
-		if !catalog.invalidateChangedComparisons(times) {
+		if !catalog.comparisonsChanged(times) {
 			*info = detail
 			return evidence, nil
 		}
@@ -428,12 +428,16 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 	files := scopedFiles(title.Files, scope)
 	for _, entry := range catalog.servers {
 		server := entry.connection
-		s.loadRequestCatalog(ctx, entry)
-		if err := errors.Join(entry.snapshotErr, entry.filesErr); err != nil {
+		if catalog.compareTimes != nil && catalog.compareTimes[server.ID] == "" {
+			entry.catalog = store.RequestCatalog{}
+			continue
+		}
+		identity := store.CatalogIdentity{ExternalID: title.ExternalID, Series: info.Kind == "series"}
+		if err := s.loadRequestCatalog(ctx, entry, files, identity); err != nil {
 			catalog.err = err
 			return err
 		}
-		snapshot := entry.snapshot
+		snapshot := entry.catalog.LibraryCompare
 		if snapshot == nil || snapshot.ServerRevision != server.Revision {
 			continue
 		}
@@ -454,15 +458,15 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			if !eligible {
 				continue
 			}
-			previous, visited := agreeing[key.library]
+			previous, visited := agreeing[key.LibraryID]
 			if !visited {
 				previous = evidence.Match
 			}
 			result := entry.catalogResult(key, wanted)
 			if matches != nil && result == evidence.Match {
-				matches[wanted] = key.library
+				matches[wanted] = key.LibraryID
 			}
-			agreeing[key.library] = previous.Combine(result)
+			agreeing[key.LibraryID] = previous.Combine(result)
 		}
 		// Each season can have its own receipt, even in the same library.
 		// Only a newer match for its own files can replace an Unknown result.
@@ -484,7 +488,7 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 				statuses[library] = requestServerMatched
 			}
 		}
-		identityLibraries := entry.identities[catalogIdentityKey{title.ExternalID, info.Kind == "series"}]
+		identityLibraries := entry.catalog.Libraries
 		for _, library := range identityLibraries {
 			if slices.Contains(server.SelectedLibraries, library) && statuses[library] == "" {
 				statuses[library] = requestServerPresent
@@ -517,13 +521,13 @@ func (row requestServer) filesMatch(matches map[store.ArrFile]string, scope *sto
 	return len(files) > 0
 }
 
-func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []store.Library) (catalogFileKey, bool) {
+func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []store.Library) (store.CatalogPath, bool) {
 	mapped, eligible := connections.EligiblePath(entry.connection, file.Path)
 	if !eligible {
-		return catalogFileKey{}, false
+		return store.CatalogPath{}, false
 	}
 	server := entry.connection
 	server.Libraries = libraries
 	library := connections.VideoLibrary(server, mapped)
-	return catalogFileKey{library, mapped}, library != ""
+	return store.CatalogPath{LibraryID: library, Path: mapped}, library != ""
 }

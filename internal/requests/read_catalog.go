@@ -5,21 +5,12 @@ package requests
 import (
 	"context"
 	"maps"
-	"path"
-	"slices"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
-
-type catalogFileKey struct{ library, path string }
-
-type catalogIdentityKey struct {
-	identity string
-	series   bool
-}
 
 type requestCatalog struct {
 	runtime       store.Runtime
@@ -34,14 +25,9 @@ type requestCatalog struct {
 }
 
 type requestCatalogServer struct {
-	connection  store.Connection
-	selected    []store.Library
-	loaded      bool
-	snapshot    *store.LibraryCompare
-	snapshotErr error
-	files       map[catalogFileKey]int64
-	identities  map[catalogIdentityKey][]string
-	filesErr    error
+	connection store.Connection
+	selected   []store.Library
+	catalog    store.RequestCatalog
 }
 
 func (s *Service) newRequestCatalog(ctx context.Context) *requestCatalog {
@@ -89,43 +75,22 @@ func (catalog *requestCatalog) observationServer(row *store.RefreshConfirmation)
 	return server, row.Observation(server).Eligible(server.Revision, server.SelectedLibraries)
 }
 
-func (catalog *requestCatalog) invalidateChangedComparisons(times map[string]string) bool {
-	if maps.Equal(catalog.compareTimes, times) {
-		return false
-	}
-	for _, server := range catalog.servers {
-		id := server.connection.ID
-		if catalog.compareTimes[id] != times[id] {
-			*server = requestCatalogServer{connection: server.connection, selected: server.selected}
-		}
-	}
+func (catalog *requestCatalog) comparisonsChanged(times map[string]string) bool {
+	changed := !maps.Equal(catalog.compareTimes, times)
 	catalog.compareTimes = times
-	return true
+	return changed
 }
 
-func (s *Service) loadRequestCatalog(ctx context.Context, server *requestCatalogServer) {
-	if server.loaded {
-		return
-	}
-	server.loaded = true
-	server.snapshot, server.snapshotErr = s.db.LibraryCompare(ctx, server.connection.ID)
-	if server.snapshotErr != nil || server.snapshot == nil || server.snapshot.ServerRevision != server.connection.Revision {
-		return
-	}
-	files, err := s.db.LibraryFiles(ctx, server.connection.ID)
-	server.filesErr = err
-	if err != nil {
-		return
-	}
-	server.files = make(map[catalogFileKey]int64, len(files))
-	server.identities = map[catalogIdentityKey][]string{}
+func (s *Service) loadRequestCatalog(ctx context.Context, server *requestCatalogServer, files []store.ArrFile, identity store.CatalogIdentity) error {
+	paths := make([]store.CatalogPath, 0, len(files))
+	seen := make(map[store.CatalogPath]bool, len(files))
 	for _, file := range files {
-		server.files[catalogFileKey{file.LibraryID, path.Clean(file.Path)}] = file.Size
-		for _, identity := range file.Identities {
-			key := catalogIdentityKey{identity, file.Series}
-			if !slices.Contains(server.identities[key], file.LibraryID) {
-				server.identities[key] = append(server.identities[key], file.LibraryID)
-			}
+		if key, ok := server.mappedFile(file, server.selected); ok && !seen[key] {
+			paths = append(paths, key)
+			seen[key] = true
 		}
 	}
+	result, err := s.db.ReadRequestCatalog(ctx, server.connection, paths, identity)
+	server.catalog = result
+	return err
 }

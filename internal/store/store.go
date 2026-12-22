@@ -166,6 +166,11 @@ func (s *Store) applyMigration(ctx context.Context, tx *sql.Tx, source fs.FS, m 
 	if _, err := tx.ExecContext(ctx, string(script)); err != nil {
 		return err
 	}
+	if m.version == 55 {
+		if err := backfillLibraryIdentities(ctx, tx); err != nil {
+			return err
+		}
+	}
 	if m.version == 54 && s.freshSchema {
 		if err := s.writeGroups(ctx, tx, GroupSnapshot{}, groups.Defaults(), true); err != nil {
 			return err

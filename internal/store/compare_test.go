@@ -3,6 +3,7 @@
 package store_test
 
 import (
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"slices"
@@ -76,6 +77,36 @@ func TestSaveLibraryCompareRollsBackIncompleteSnapshot(t *testing.T) {
 	claims, err := f.db.PendingCompareSummaries(t.Context(), "any-discord")
 	require.NoError(t, err)
 	require.Empty(t, claims)
+}
+
+func TestCompareFailureRestoresMismatchAndIdentity(t *testing.T) {
+	ctx := t.Context()
+	f := newCompareFixture(t)
+	mismatch := store.RefreshConfirmation{Origin: "compare", LibraryID: "movies", Difference: "missing on server", ServerID: f.server.ID, ServerRevision: f.server.Revision,
+		ConnectionID: f.source.ID, SourceKind: "radarr", TitleID: f.title.ID, Title: f.title, Folder: f.title.Path,
+		Expected: f.title.Files, State: store.ConfirmationMismatch, FinishedAt: f.at.UTC(), TargetRevision: "compare"}
+	saved := []store.LibraryFile{{LibraryID: "movies", Path: "/media/Movies/One/old.mkv", Size: 5, Identities: []string{f.title.ExternalID}}}
+	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, saved, []store.RefreshConfirmation{mismatch}, true, f.at, nil, ""))
+	raw, err := sql.Open("sqlite", f.path)
+	require.NoError(t, err)
+	_, err = raw.ExecContext(ctx, `CREATE TRIGGER fail_compare BEFORE UPDATE ON library_compares
+ BEGIN SELECT RAISE(ABORT, 'interrupted comparison'); END;`)
+	require.NoError(t, err)
+	require.NoError(t, raw.Close())
+	f.firstFiles[0].Identities = []string{"tmdb:2"}
+	require.ErrorContains(t, f.save(t, f.server, []store.ArrTitle{f.title}, f.firstFiles, nil, false, f.at.Add(time.Hour), nil, ""), "interrupted comparison")
+	records, err := f.db.RefreshConfirmations(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []store.RefreshConfirmation{mismatch}, records)
+	paths := []store.CatalogPath{{LibraryID: "movies", Path: saved[0].Path}, {LibraryID: "movies", Path: f.firstFiles[0].Path}}
+	before, err := f.db.ReadRequestCatalog(ctx, f.server, paths, store.CatalogIdentity{ExternalID: f.title.ExternalID})
+	require.NoError(t, err)
+	require.Equal(t, []string{"movies"}, before.Libraries)
+	require.Equal(t, map[store.CatalogPath]int64{paths[0]: 5}, before.Sizes)
+	require.Equal(t, f.at.UTC(), before.CompletedAt)
+	after, err := f.db.ReadRequestCatalog(ctx, f.server, nil, store.CatalogIdentity{ExternalID: "tmdb:2"})
+	require.NoError(t, err)
+	require.Empty(t, after.Libraries)
 }
 
 func TestSaveLibraryCompareRejectsConcurrentArrInventory(t *testing.T) {
