@@ -3195,14 +3195,15 @@ test("navigation during a return check still replaces a terminal stream", async 
   expect(reads()).toBe(before + 1)
 })
 
-test("a native reconnect catches up on changes after navigation installs current settings", async () => {
+test.each([
+  { name: "navigation alone", order: [0], afterFirst: 1 },
+  { name: "reconnect answers first", order: [0, 1], afterFirst: 0 },
+  { name: "groups answers first", order: [1, 0], afterFirst: 1 },
+])("native reconnect catches up once after navigation ($name)", async ({ order, afterFirst }) => {
   const sources = mockLiveUpdates()
-  let release!: () => void
-  const delayed = new Promise<void>(resolve => {
-    release = resolve
-  })
+  const checks: (() => void)[] = []
   const { router, requests } = serve(path => {
-    if (path === "/api/groups") return delayed
+    if (path === "/api/groups") return new Promise<void>(resolve => checks.push(resolve))
   })
   await screen.findByRole("heading", { name: "Activity" })
   const feed = sources[0]
@@ -3213,14 +3214,18 @@ test("a native reconnect catches up on changes after navigation installs current
     feed.onopen?.()
     feed.onmessage?.()
   })
-  expect(requests.filter(r => r.path === "/api/groups")).toHaveLength(1)
+  expect(checks).toHaveLength(1)
   await act(async () => router.navigate({ to: "/mismatches" }))
   await screen.findByRole("heading", { name: "Mismatches" })
+  if (order.length === 2) feed.dispatchEvent(new Event("groups"))
+  expect(checks).toHaveLength(order.length)
   const reads = () => requests.filter(r => r.path === "/api/mismatches").length
   const before = reads()
   await act(async () => feed.onmessage?.())
   expect(reads()).toBe(before)
-  await act(async () => release())
+  await act(async () => checks[order[0]]())
+  expect(reads()).toBe(before + afterFirst)
+  if (order.length === 2) await act(async () => checks[order[1]]())
   expect(reads()).toBe(before + 1)
   expect(sources).toHaveLength(1)
 })

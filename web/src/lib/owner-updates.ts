@@ -51,14 +51,27 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       fallback = window.setTimeout(() => setReady(true), 400)
       let opened = false
       let greeting = false
-      let checking = false
+      let checking: ReturnType<typeof sync> | undefined
+      // A groups event can supersede a reconnect check. Only the newest
+      // check can release held events and refresh the current screen.
+      async function catchUp() {
+        const check = sync()
+        checking = check
+        const result = await check
+        if (source !== feed || checking !== check) return
+        checking = undefined
+        if (result === "unchanged" || result === "superseded") {
+          refresh("streams")
+          refresh("message")
+        }
+      }
       const status = (connected: boolean) => {
         window.clearTimeout(fallback)
         setReady(true)
         setLive(connected)
         setConnected(connected)
       }
-      feed.onopen = async () => {
+      feed.onopen = () => {
         if (source !== feed) return
         greeting = true
         status(true)
@@ -67,14 +80,7 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
           refresh("message", true)
           return
         }
-        checking = true
-        const result = await sync()
-        // Navigation may have installed current settings while events were held.
-        if (source === feed && (result === "unchanged" || result === "superseded")) {
-          refresh("streams")
-          refresh("message")
-        }
-        checking = false
+        void catchUp()
       }
       feed.onerror = () => {
         if (source !== feed) return
@@ -86,7 +92,9 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
         }
       }
       feed.addEventListener("groups", () => {
-        if (source === feed) void sync()
+        if (source !== feed) return
+        if (checking) void catchUp()
+        else void sync()
       })
       feed.addEventListener("streams", () => {
         if (source === feed && !checking) refresh("streams")
