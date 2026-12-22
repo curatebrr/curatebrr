@@ -560,7 +560,7 @@ const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '') FROM refre
 	  WHERE r.origin = '' AND t.connection_id = r.connection_id AND t.folder = r.folder
 	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)`
 
-// RefreshConfirmationSnapshot keeps historical receipts for the event log.
+// RefreshConfirmationSnapshot returns receipts across all server revisions.
 // NULL means the target hasn't changed. A superseding target returns the
 // current inventory for a mismatch. An empty string means no eligible title
 // and is distinct from an arr reporting an empty list of files.
@@ -569,6 +569,46 @@ func (s *Store) RefreshConfirmationSnapshot(ctx context.Context) ([]RefreshConfi
 	 `+supersedingFiles+`
 	 FROM refresh_confirmations r WHERE r.origin <> 'compare' OR r.target_revision <> ''
 	 ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`)
+}
+
+// CurrentRefreshes reads only current server revisions. A newer catalog can
+// turn an inconclusive Plex confirmation into a mismatch.
+func (s *Store) CurrentRefreshes(ctx context.Context, rt Runtime, scope QueueScope, mismatches bool) ([]RefreshConfirmation, error) {
+	ids := refreshIDs(rt)
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	query := `SELECT r.record, '', r.state, ` + supersedingFiles + `
+ FROM refresh_confirmations r JOIN connections c ON c.id=r.server_id AND c.revision=r.server_revision
+ WHERE r.server_id IN ` + inList(len(ids)) + ` AND r.connection_id IN ` + inList(len(ids))
+	args := slices.Concat(ids, ids)
+	if scope.Title != nil {
+		clause, values := folderFilter(scope.Title.Path)
+		query += " AND r.connection_id=? AND r.title_id=?" + clause
+		args = append(args, scope.SourceID, scope.Title.ID)
+		args = append(args, values...)
+	}
+	if mismatches {
+		query += ` AND (r.state='mismatch' OR (r.state='confirmed' AND r.origin='' AND c.kind='plex' AND ?))`
+		args = append(args, rt.Option(groups.Refreshes, groups.Comparison))
+	}
+	return s.visibleConfirmations(ctx, rt, query, args...)
+}
+
+// RefreshHistory keeps a title's recorded receipts across server edits and renames.
+func (s *Store) RefreshHistory(ctx context.Context, rt Runtime, source, server, key string) ([]RefreshConfirmation, error) {
+	if !rt.Allows(groups.Refreshes, source) || !rt.Allows(groups.Refreshes, server) {
+		return nil, nil
+	}
+	return s.visibleConfirmations(ctx, rt, `SELECT r.record,'',r.state,NULL FROM refresh_confirmations r
+ WHERE r.connection_id=? AND r.server_id=? AND json_extract(r.record,'$.Title.Key')=?`, source, server, key)
+}
+
+func (s *Store) visibleConfirmations(ctx context.Context, rt Runtime, query string, args ...any) ([]RefreshConfirmation, error) {
+	return s.refreshConfirmations(ctx, query+`
+ AND (r.origin <> 'compare' OR r.target_revision <> '')
+ AND (r.state='sent' OR CASE WHEN r.origin='compare' THEN ? ELSE ? END)
+ ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`, append(args, rt.Option(groups.Refreshes, groups.Comparison), rt.Option(groups.Refreshes, groups.Confirmation))...)
 }
 
 // PendingConfirmations excludes obsolete revisions, terminal records and folders

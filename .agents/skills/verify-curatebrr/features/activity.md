@@ -39,3 +39,11 @@ Preconditions:
 - Times render in the browser's zone while the instance runs in a shifted `Etc/GMT` zone; compare ISO `datetime` attributes, not text.
 - Changing a second filter before the first one's response arrives can leave the earlier result on screen; `journeys/activity.mjs` waits for each `/api/ui/activity?` response.
 - `act-logos` with a renamed connection and `act-live` row updates are not in the live journey; the live lane has no producer of new arr events. Use the regression lane.
+
+## Scoped refresh reads
+
+On the seed, compare the summary, Arr choices and server choices before and after selecting Sonarr. Filtering changes the rows only. Open a row's event log and verify the recorded send and retry times after a restart. A new comparison may change the current result without changing those times.
+
+For a title with both pending and held work, open its Refresh section and check that the hold reason wins. Follow the Media servers link. Pending activity in that folder must keep the hold out of the ready count. On a different title with a mismatch, retry once, restart the same instance and compare the title, Activity and Mismatches. The accepted send time must survive and the old mismatch must stay cleared. Count one targeted scan across the restart.
+
+Run the focused database checks with `go test ./internal/store -run 'TestCurrentRefreshesSkipUnrelatedRecords|TestRetryReceiptBatches'`. The first adds 1,000 unreadable records outside the title and repeats the lookup after ANALYZE. The second counts queries for up to 1,001 mapped folders. Run `go test ./internal/webui -run TestArtistTimelineSeparatesSourcesAndReleases` to check that one artist keeps both releases across a mixed Lidarr library.

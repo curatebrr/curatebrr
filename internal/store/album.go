@@ -362,15 +362,24 @@ func (r *RequestSnapshot) AlbumConfirmations(ctx context.Context, since time.Tim
 
 func albumConfirmations(ctx context.Context, db queryer, since time.Time) ([]AlbumConfirmation, error) {
 	floor := since.UTC().Format("2006-01-02T15:04:05")
+	return readAlbums(ctx, db, `a.confirmed_at >= ? AND NOT EXISTS (SELECT 1 FROM album_confirmations o
+ JOIN connections ol ON ol.id = o.connection_id AND ol.arr_generation = o.arr_generation AND ol.kind = 'lidarr'
+ JOIN connections om ON om.id = o.server_id AND om.revision = o.server_revision AND om.kind = 'plex'
+ WHERE o.connection_id = a.connection_id AND o.release_group = a.release_group AND o.confirmed_at < ?)`, floor, floor)
+}
+
+// ArtistConfirmations returns the current album receipts for one artist on one Lidarr.
+func (s *Store) ArtistConfirmations(ctx context.Context, source, artist string) ([]AlbumConfirmation, error) {
+	return readAlbums(ctx, s.db, "a.connection_id=? AND lower(a.artist_id)=?", source, strings.ToLower(artist))
+}
+
+func readAlbums(ctx context.Context, db queryer, where string, args ...any) ([]AlbumConfirmation, error) {
 	rows, err := db.QueryContext(ctx, `SELECT a.connection_id, a.release_group, a.server_id, a.arr_generation, a.server_revision,
 	 a.artist_id, a.artist_name, a.title, a.confirmed_at, a.observed_tracks, a.expected_tracks, COALESCE(a.library_id, ''), a.query_route, a.release_id FROM album_confirmations a
 	 JOIN connections l ON l.id = a.connection_id AND l.arr_generation = a.arr_generation
 	 JOIN connections m ON m.id = a.server_id AND m.revision = a.server_revision
-	 WHERE a.confirmed_at >= ? AND NOT EXISTS (SELECT 1 FROM album_confirmations o
-	 JOIN connections ol ON ol.id = o.connection_id AND ol.arr_generation = o.arr_generation AND ol.kind = 'lidarr'
-	 JOIN connections om ON om.id = o.server_id AND om.revision = o.server_revision AND om.kind = 'plex'
-	 WHERE o.connection_id = a.connection_id AND o.release_group = a.release_group AND o.confirmed_at < ?)
-	 ORDER BY a.confirmed_at, a.connection_id, a.release_group, a.server_id`, floor, floor)
+	 WHERE `+where+`
+ ORDER BY a.confirmed_at, a.connection_id, a.release_group, a.server_id`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -129,7 +129,12 @@ func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, 
 
 // HeldRefreshes lists durable folder deliveries still owed to media servers.
 func (s *Store) HeldRefreshes(ctx context.Context) ([]HeldRefresh, error) {
-	rows, err := s.db.QueryContext(ctx, "SELECT server_id, folder, activity_at, revision, retry, compare_only FROM refresh_held ORDER BY folder, server_id")
+	return s.heldRefreshes(ctx, "")
+}
+
+func (s *Store) heldRefreshes(ctx context.Context, where string, args ...any) ([]HeldRefresh, error) {
+	query := "SELECT server_id, folder, activity_at, revision, retry, compare_only FROM refresh_held" + where + " ORDER BY folder, server_id" //nolint:gosec // QueueScope binds all values.
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}

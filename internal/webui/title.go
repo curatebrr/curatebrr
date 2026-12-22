@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"sort"
@@ -154,7 +155,7 @@ func (s *Service) title(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	data, err := s.snapshot(r.Context())
+	data, err := s.configuration(r.Context(), false)
 	if err != nil {
 		unavailable(w)
 		return
@@ -213,6 +214,13 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 	if err != nil || title == nil {
 		return err
 	}
+	scope := store.QueueScope{SourceID: source.ID, Title: title}
+	if err := s.current(ctx, &data, scope, false); err != nil {
+		return err
+	}
+	if err := s.queue(ctx, &data, scope); err != nil {
+		return err
+	}
 	arr := sourceName(source)
 	events, err := s.db.ArrTitleEvents(ctx, source.ID, title.Key)
 	if err != nil {
@@ -249,14 +257,12 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 		var cState, cNote string
 		for _, folder := range titleConfirmations(data, source.ID, title.ID, server, title.Path) {
 			receipt := folder
-			if len(data.historical) > 0 {
-				if original, ok := data.historical[mismatchID{folder.ServerID, store.UIRefreshTitleID(folder)}]; ok {
-					receipt = original
-				}
+			if original, ok := data.historical[receiptOf(folder)]; ok {
+				receipt = original
 			}
 			result.Events = append(result.Events, confirmationEvents(receipt, server.Name)...)
 			state, note := confirmationState(folder)
-			if data.fallback[server.ID+"\x00"+folder.Folder] && (folder.State == store.ConfirmationPending || folder.State == store.ConfirmationRetry) {
+			if data.fallback[receiptOf(folder)] && (folder.State == store.ConfirmationPending || folder.State == store.ConfirmationRetry) {
 				state, note = "Sent to new location", "Old folder missing. New folder refreshed."
 			}
 			// The row shows the folder needing the most attention, then the latest sent.
@@ -322,7 +328,7 @@ func confirmationEvents(c store.RefreshConfirmation, server string) []timelineEv
 // artistRefresh reads an artist's Lidarr-triggered refreshes, one row per Plex
 // server showing the album folder needing the most attention.
 func (s *Service) artistRefresh(ctx context.Context, data snapshot, source store.Connection, mbid string, anchorPresent bool, result *titleRefresh) error {
-	events, err := s.db.ArrEvents(ctx, source.ID)
+	events, err := s.db.ArtistEvents(ctx, source.ID, mbid)
 	if err != nil {
 		return err
 	}
@@ -347,9 +353,19 @@ func (s *Service) artistRefresh(ctx context.Context, data snapshot, source store
 			result.Events = append(result.Events, timelineEvent{event.Key, event.Date, arr, label, eventDetail(arr, label, cmp.Or(payload.Album.Title, "the files"), "artist")})
 		}
 	}
+	if len(folders) > 0 {
+		scope := store.QueueScope{SourceID: source.ID, Folders: slices.Collect(maps.Keys(folders))}
+		if err := s.queue(ctx, &data, scope); err != nil {
+			return err
+		}
+		data.receipts, err = s.db.MusicReceipts(ctx, data.runtime, scope)
+		if err != nil {
+			return err
+		}
+	}
 	var albums []store.AlbumConfirmation
 	if data.runtime.Resolution.AlbumConfirmation {
-		albums, err = s.db.AlbumConfirmations(ctx, time.Time{})
+		albums, err = s.db.ArtistConfirmations(ctx, source.ID, mbid)
 	}
 	if err != nil {
 		return err
