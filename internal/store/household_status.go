@@ -29,7 +29,7 @@ func (s *Store) HouseholdEvidence(ctx context.Context, requester string) (map[Ho
  UNION ALL
  SELECT id,'tv',connection_id,arr_generation,tvdb_id,'tvdb:' || tvdb_id,seasons,all_seasons,progress
  FROM series_requests WHERE owner_id=? AND state='accepted' AND accepted=TRUE AND problem='')
- SELECT q.id,q.kind,q.connection_id,q.generation,q.external_id,q.seasons,q.all_seasons,q.progress,t.external_id,t.files,r.record
+ SELECT q.id,q.kind,q.connection_id,q.generation,q.external_id,q.seasons,q.all_seasons,q.progress,t.external_id,t.files,r.record,r.state
  FROM receipts q
  JOIN connections c ON c.id=q.connection_id AND c.arr_generation=q.generation
  JOIN arr_titles t ON t.connection_id=c.id AND t.arr_id=(
@@ -48,8 +48,9 @@ func (s *Store) HouseholdEvidence(ctx context.Context, requester string) (map[Ho
 		var key HouseholdReceipt
 		var seasons, progress, files, record []byte
 		var identity string
+		var state *ConfirmationState
 		var all bool
-		if err := rows.Scan(&key.ID, &key.Kind, &key.ConnectionID, &key.Generation, &key.ExternalID, &seasons, &all, &progress, &identity, &files, &record); err != nil {
+		if err := rows.Scan(&key.ID, &key.Kind, &key.ConnectionID, &key.Generation, &key.ExternalID, &seasons, &all, &progress, &identity, &files, &record, &state); err != nil {
 			return nil, err
 		}
 		evidence := result[key]
@@ -71,6 +72,9 @@ func (s *Store) HouseholdEvidence(ctx context.Context, requester string) (map[Ho
 			var observation RefreshConfirmation
 			if err := json.Unmarshal(record, &observation); err != nil {
 				return nil, err
+			}
+			if state != nil {
+				observation.State = *state
 			}
 			if observation.Title.ExternalID == identity {
 				evidence.Observations = append(evidence.Observations, &observation)

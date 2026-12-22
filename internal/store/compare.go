@@ -8,7 +8,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"path"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
@@ -32,6 +34,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
+	// Inconclusive maps current arr files to server paths by title for unresolved sizes.
+	Inconclusive map[int64]map[ArrFile]string
 }
 
 // LibraryCompare identifies the completed snapshot and source revisions.
@@ -86,9 +90,15 @@ func (s *Store) CompleteLibraryCompareAttempt(ctx context.Context, server Connec
 
 // LibraryCompare returns the last completed server snapshot, or nil when absent.
 func (s *Store) LibraryCompare(ctx context.Context, serverID string) (*LibraryCompare, error) {
+	return libraryCompare(ctx, s.db, serverID)
+}
+
+func libraryCompare(ctx context.Context, db interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, serverID string) (*LibraryCompare, error) {
 	var p LibraryCompare
 	var at, sources string
-	err := s.db.QueryRowContext(ctx, `SELECT server_revision, completed_at, local_date, sources FROM library_compares WHERE server_id = ?`, serverID).Scan(&p.ServerRevision, &at, &p.LocalDate, &sources)
+	err := db.QueryRowContext(ctx, `SELECT server_revision, completed_at, local_date, sources FROM library_compares WHERE server_id = ?`, serverID).Scan(&p.ServerRevision, &at, &p.LocalDate, &sources)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -152,7 +162,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	generations := map[string]int64{}
 	var unavailableSources []CompareSource
 	for _, source := range sources {
-		unavailable := CompareSource{Connection: source.Connection}
+		unavailable := CompareSource{Connection: source.Connection, Inconclusive: source.Inconclusive}
 		for _, title := range source.Titles {
 			if title.FilesUnavailable {
 				unavailable.Titles = append(unavailable.Titles, title)
@@ -164,7 +174,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 				}
 			}
 		}
-		if len(unavailable.Titles) > 0 {
+		if len(unavailable.Titles) > 0 || len(unavailable.Inconclusive) > 0 {
 			unavailableSources = append(unavailableSources, unavailable)
 		}
 		c := source.Connection
@@ -229,13 +239,13 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`, server.ID, f.LibraryID, f.Path, f.Size, at.UTC().Format(time.RFC3339Nano), string(identities), f.Series); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`, server.ID, f.LibraryID, path.Clean(f.Path), f.Size, at.UTC().Format(time.RFC3339Nano), string(identities), f.Series); err != nil {
 			return err
 		}
 	}
 	// Retain open mismatches until they disappear from a fresh catalog. Replacing
 	// them here would turn the owner's backlog into new automatic refresh work.
-	previous, err := compareConfirmations(ctx, tx, server, unavailableSources, observations)
+	previous, err := compareConfirmations(ctx, tx, server, unavailableSources, observations, first)
 	if err != nil {
 		return err
 	}
@@ -289,27 +299,22 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	}
 	for _, r := range observations {
 		old, exists := previous[compareKey{r.ConnectionID, r.Folder, r.TitleID}]
-		if exists && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
-			old.Seen = r.Seen
-			data, err := json.Marshal(old)
-			if err != nil {
-				return err
+		if exists && !old.Superseded && old.TargetRevision != "" && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
+			if old.Origin != "compare" {
+				// A catalog cannot rewrite evidence from a sent refresh.
+				continue
 			}
-			if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, string(data), server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+			expected, seen := unresolvedFiles(unavailableSources, old)
+			old.Expected = slices.Concat(r.Expected, expected)
+			r.Seen = append(r.Seen, seen...)
+			old.Seen, old.Difference = r.Seen, r.Difference
+			if err := updateComparison(ctx, tx, old); err != nil {
 				return err
 			}
 			continue
 		}
 		if !first {
-			// This catalog disproves a completed observation. Retire only this
-			// server's receipt so shared targets can start a fresh pass cycle
-			// without invalidating another server's active target revision.
-			if exists && (old.State == ConfirmationConfirmed || old.State == ConfirmationDeleted) {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
-					return err
-				}
-			}
-			active, err := compareTargetActive(ctx, tx, server, sources, r, old)
+			active, err := prepareCompareTarget(ctx, tx, server, sources, r, old)
 			if err != nil {
 				return err
 			}
@@ -386,11 +391,26 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			}
 			continue
 		}
+		// A state-only observation is current even when it has no queued target.
+		// An empty revision is reserved for detached history.
+		if r.TargetRevision == "" {
+			r.TargetRevision = "compare"
+		}
+		r.carryConfirmedFiles(old)
 		data, err := json.Marshal(r)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id,connection_id,folder,title_id,target_revision,server_revision,record,state,origin) VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(server_id,connection_id,folder,title_id) DO NOTHING`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare"); err != nil {
+		// A report-only comparison can supply fresh evidence after a rejected
+		// replacement. Preserve live passes and reservations, just as before.
+		if _, err := tx.ExecContext(ctx, `INSERT INTO refresh_confirmations (server_id,connection_id,folder,title_id,target_revision,server_revision,record,state,origin)
+		 VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(server_id,connection_id,folder,title_id) DO UPDATE SET
+		 target_revision=excluded.target_revision, server_revision=excluded.server_revision,
+		 record=excluded.record, state=excluded.state, origin=excluded.origin
+		 WHERE refresh_confirmations.target_revision = '' OR EXISTS (
+		  SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id
+		  AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id
+		  AND t.revision <> refresh_confirmations.target_revision)`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare"); err != nil {
 			return err
 		}
 	}
@@ -434,35 +454,86 @@ func compareDifferenceCovered(expected []ArrFile, absent []string, r RefreshConf
 
 // Only catalog-owned observations can be retired here. Dispatched observations
 // retain their transition rules, including terminal notification identity.
-func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, observations []RefreshConfirmation) (map[compareKey]RefreshConfirmation, error) {
+func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, observations []RefreshConfirmation, first bool) (map[compareKey]RefreshConfirmation, error) {
 	current := make(map[compareKey]bool, len(observations))
 	for _, r := range observations {
 		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record FROM refresh_confirmations WHERE server_id = ?`, server.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT r.record,r.state,r.target_revision,
+      CASE WHEN r.state = 'mismatch' THEN `+supersedingFiles+` END
+      FROM refresh_confirmations r WHERE r.server_id = ? AND (r.target_revision <> '' OR ?)`, server.ID, first)
 	if err != nil {
 		return nil, err
 	}
 	previous := map[compareKey]RefreshConfirmation{}
-	var obsolete []compareKey
+	var obsolete, retired []compareKey
+	retireComparison := func(key compareKey, r RefreshConfirmation) {
+		if len(r.FileConfirmedAt) != 0 {
+			retired = append(retired, key)
+		} else {
+			obsolete = append(obsolete, key)
+		}
+	}
+	var narrowed []RefreshConfirmation
 	for rows.Next() {
-		var data string
-		if err := rows.Scan(&data); err != nil {
+		var data, revision string
+		var state ConfirmationState
+		var files sql.NullString
+		if err := rows.Scan(&data, &state, &revision, &files); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
-		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
-		if r.Origin == "compare" && ((!current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder)) || r.ServerRevision != server.Revision) {
-			obsolete = append(obsolete, key)
-		} else if r.ServerRevision == server.Revision {
-			previous[key] = r
+		if state == ConfirmationPending && (r.State == ConfirmationConfirmed || r.State == ConfirmationMismatch) {
+			original := r
+			r.CatalogRetry = &original
 		}
+		r.State, r.TargetRevision = state, revision
+		r.Superseded = files.Valid && !unchangedMismatch(r, files)
+		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
+		if revision == "" || r.ServerRevision != server.Revision {
+			if revision != "" && r.Origin == "compare" {
+				retireComparison(key, r)
+			}
+			// An edited server cannot supply current proof. A state-only
+			// replacement still needs the dates of unchanged files, just
+			// like a delivery accepted after the edit.
+			if first && current[key] {
+				r.TargetRevision = ""
+				previous[key] = r
+			}
+			continue
+		}
+		if r.Origin == "compare" {
+			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+				expected, seen := unresolvedFiles(sources, r)
+				if len(expected) == 0 {
+					retireComparison(key, r)
+				} else if len(expected) < len(r.Expected) || len(seen) > len(r.Seen) {
+					r.Expected, r.Seen = expected, seen
+					r.Difference = "size differs"
+					narrowed = append(narrowed, r)
+				}
+				continue
+			}
+		}
+		previous[key] = r
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
+	}
+	for _, r := range narrowed {
+		if err := updateComparison(ctx, tx, r); err != nil {
+			return nil, err
+		}
+	}
+	for _, key := range retired {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ''
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
+			return nil, err
+		}
 	}
 	for _, key := range obsolete {
 		if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
@@ -470,6 +541,51 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 		}
 	}
 	return previous, nil
+}
+
+func updateComparison(ctx context.Context, tx *sql.Tx, r RefreshConfirmation) error {
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ? WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, string(data), r.ServerID, r.ConnectionID, r.Folder, r.TitleID)
+	return err
+}
+
+// A comparison receipt covers a folder. Retain the last evidence for each
+// inconclusive file even as differences in sibling files appear or resolve.
+func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, seen []ArrFile) {
+	for _, source := range sources {
+		if source.Connection.ID != r.ConnectionID {
+			continue
+		}
+		paths := source.Inconclusive[r.TitleID]
+		if len(paths) == 0 {
+			break
+		}
+		sizes := make(map[string]int64, len(r.Seen))
+		for _, file := range r.Seen {
+			sizes[path.Clean(file.Path)] = file.Size
+		}
+		for _, file := range r.Expected {
+			// An unreported arr size cannot disprove an earlier measurement.
+			// A different positive size identifies a replacement at this path.
+			key := file
+			key.Path = path.Clean(key.Path)
+			name, ok := paths[key]
+			if !ok {
+				name, ok = paths[ArrFile{Path: key.Path}]
+			}
+			if ok {
+				expected = append(expected, file)
+				// An older comparison could omit a matching sibling. The
+				// current read proves presence, but no prior size means Unknown.
+				seen = append(seen, ArrFile{Path: name, Size: sizes[name]})
+			}
+		}
+		break
+	}
+	return expected, seen
 }
 
 // An unreadable title cannot disprove either its own differences or unknown
@@ -485,11 +601,31 @@ func unavailableCompareTitle(sources []CompareSource, connectionID string, title
 	return false
 }
 
-func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, r, previous RefreshConfirmation) (bool, error) {
-	// A current pending/retry observation already owns these differences. A new
-	// desired file can still create new work; an unchanged compare cannot reset
-	// a pass or invalidate the HTTP result currently in flight.
-	covered := compareDifferenceCovered(previous.Expected, previous.Absent, r)
+// prepareCompareTarget returns whether the existing work covers the difference.
+// Retire disproven observations on this server only. The shared target may
+// still be in use by another server's pass.
+func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, r, previous RefreshConfirmation) (bool, error) {
+	retire := func() error {
+		// Revoke only this receipt's link to the active target. Its original
+		// JSON survives a rejected refresh and still supplies confirmation
+		// dates for unchanged files when a replacement is accepted.
+		if previous.State == ConfirmationPending && !previous.FinishedAt.IsZero() {
+			restored, err := restoreReservations(ctx, tx, true, reservedReceipts+"r.server_id=? AND r.connection_id=? AND r.folder=? AND r.title_id=?",
+				server.ID, r.ConnectionID, r.Folder, r.TitleID)
+			if err != nil || restored {
+				return err
+			}
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ''
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ?`,
+			server.ID, r.ConnectionID, r.Folder, r.TitleID, previous.TargetRevision)
+		return err
+	}
+	if previous.State == ConfirmationConfirmed || previous.State == ConfirmationDeleted {
+		if err := retire(); err != nil {
+			return false, err
+		}
+	}
 	var revision, data string
 	err := tx.QueryRowContext(ctx, `SELECT revision,compare_record FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`, r.ConnectionID, r.Folder, r.TitleID).Scan(&revision, &data)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -498,8 +634,13 @@ func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sou
 	if err != nil {
 		return false, err
 	}
-	if revision == previous.TargetRevision && (previous.State == ConfirmationPending || previous.State == ConfirmationRetry) {
-		return covered, nil
+	// A held catalog retry will use the latest arr inventory, not the
+	// old receipt's zero sizes. Check that inventory below so a genuinely
+	// new desired file still supersedes the reservation.
+	sameTarget := revision == previous.TargetRevision && previous.CatalogRetry == nil
+	activePass := previous.State == ConfirmationPending || previous.State == ConfirmationRetry
+	if sameTarget && activePass && compareDifferenceCovered(previous.Expected, previous.Absent, r) {
+		return true, nil
 	}
 	// A target waiting for its first dispatch uses the saved arr inventory.
 	// Preserve it only when that inventory already covers the desired files.
@@ -529,6 +670,16 @@ func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sou
 	for _, f := range r.Expected {
 		if !slices.Contains(expected, f) {
 			return false, nil
+		}
+	}
+	// Another server may already have saved the replacement in the arr
+	// inventory. The target revision will then be reused, but neither the
+	// old pass nor the old mismatch covers the newly proven difference.
+	// If this comparison changes the inventory, the early return above
+	// leaves the old record intact until the new revision is dispatched.
+	if data == "" && sameTarget && (activePass || previous.State == ConfirmationMismatch) {
+		if err := retire(); err != nil {
+			return false, err
 		}
 	}
 	var active int
@@ -569,4 +720,143 @@ func (s *Store) PendingCompareSummaries(ctx context.Context, discordID string) (
 func (s *Store) RecordCompareSummary(ctx context.Context, serverID, eventID, discordID string) error {
 	_, err := s.db.ExecContext(ctx, `INSERT INTO compare_summary_receipts (server_id,event_id,discord_id) VALUES (?,?,?) ON CONFLICT DO NOTHING`, serverID, eventID, discordID)
 	return err
+}
+
+// CatalogPath identifies an exact mapped file in a selected library.
+type CatalogPath struct {
+	LibraryID, Path string
+	CheckChildren   bool
+}
+
+// CatalogTitle identifies the arr inventory that supplied a receipt.
+type CatalogTitle struct {
+	SourceID string
+	ID       int64
+}
+
+// ConfirmationCatalog contains only the files and titles requested by the caller.
+type ConfirmationCatalog struct {
+	*LibraryCompare
+	Sizes    map[CatalogPath]int64
+	Children map[CatalogPath]string
+	Current  map[CatalogTitle]map[string]int64
+}
+
+// ReadConfirmationCatalog reads one consistent snapshot for a batch of receipts.
+// Both key sets use the tables' primary keys. Limit bind variables for SQLite.
+func (s *Store) ReadConfirmationCatalog(ctx context.Context, serverID string, paths []CatalogPath, titles []CatalogTitle) (_ ConfirmationCatalog, err error) {
+	var result ConfirmationCatalog
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return result, err
+	}
+	defer rollbackConnection(tx, &err)
+	result.LibraryCompare, err = libraryCompare(ctx, tx, serverID)
+	if err != nil || result.LibraryCompare == nil {
+		return result, err
+	}
+	result.Sizes = make(map[CatalogPath]int64)
+	result.Current = make(map[CatalogTitle]map[string]int64)
+	for chunk := range slices.Chunk(paths, 400) {
+		args := make([]any, 0, 2*len(chunk)+1)
+		for _, key := range chunk {
+			args = append(args, key.LibraryID, key.Path)
+		}
+		rows, err := tx.QueryContext(ctx, `WITH wanted(library_id,path) AS (VALUES `+keyPairs(len(chunk))+`)
+ SELECT w.library_id,w.path,f.size FROM wanted w
+ JOIN library_files f ON f.server_id=? AND f.library_id=w.library_id AND f.path=w.path`, append(args, serverID)...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			var key CatalogPath
+			var size int64
+			if err := rows.Scan(&key.LibraryID, &key.Path, &size); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			result.Sizes[key] = size
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	// An old folder must have no descendants. Seek the first file under
+	// each prefix using the same index, without reading the subtree.
+	var old []CatalogPath
+	for _, key := range paths {
+		if key.CheckChildren {
+			old = append(old, key)
+		}
+	}
+	result.Children = make(map[CatalogPath]string)
+	for chunk := range slices.Chunk(old, 400) {
+		args := make([]any, 0, 2*len(chunk)+1)
+		for _, key := range chunk {
+			args = append(args, key.LibraryID, key.Path)
+		}
+		rows, err := tx.QueryContext(ctx, `WITH wanted(library_id,path) AS (VALUES `+keyPairs(len(chunk))+`)
+ SELECT w.library_id,w.path,(SELECT f.path FROM library_files f WHERE f.server_id=? AND f.library_id=w.library_id
+ AND f.path >= w.path || '/' AND f.path < w.path || '0' ORDER BY f.path LIMIT 1) FROM wanted w`, append(args, serverID)...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			key := CatalogPath{CheckChildren: true}
+			var child sql.NullString
+			if err := rows.Scan(&key.LibraryID, &key.Path, &child); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			if child.Valid {
+				result.Children[key] = child.String
+			}
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	for chunk := range slices.Chunk(titles, 400) {
+		args := make([]any, 0, 2*len(chunk))
+		for _, key := range chunk {
+			args = append(args, key.SourceID, key.ID)
+		}
+		rows, err := tx.QueryContext(ctx, `WITH wanted(source_id,arr_id) AS (VALUES `+keyPairs(len(chunk))+`)
+ SELECT w.source_id,w.arr_id,t.files FROM wanted w
+ JOIN arr_titles t ON t.connection_id=w.source_id AND t.arr_id=w.arr_id WHERE t.removed=FALSE`, args...)
+		if err != nil {
+			return result, err
+		}
+		for rows.Next() {
+			var key CatalogTitle
+			var data string
+			if err := rows.Scan(&key.SourceID, &key.ID, &data); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			var files []ArrFile
+			if err := json.Unmarshal([]byte(data), &files); err != nil {
+				return result, errors.Join(err, rows.Close())
+			}
+			result.Current[key] = currentFileSizes(files)
+		}
+		if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+			return result, err
+		}
+	}
+	return result, tx.Commit()
+}
+
+func keyPairs(count int) string {
+	return strings.TrimSuffix(strings.Repeat("(?,?),", count), ",")
+}
+
+func currentFileSizes(files []ArrFile) map[string]int64 {
+	sizes := make(map[string]int64, len(files))
+	for _, file := range files {
+		name := path.Clean(file.Path)
+		if size, exists := sizes[name]; exists && size != file.Size {
+			// Ambiguous aliases cannot supply positive proof.
+			file.Size = 0
+		}
+		sizes[name] = file.Size
+	}
+	return sizes
 }

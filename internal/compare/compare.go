@@ -21,7 +21,9 @@ import (
 	"github.com/rs/zerolog"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
@@ -370,30 +372,6 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 	return s.db.SaveLibraryCompare(ctx, server, sources, files, observations, first, s.now(), dailyDate, data, eventID)
 }
 
-func libraryFor(c store.Connection, name string) string {
-	best, kind, match := "", "", 0
-	for _, l := range c.Libraries {
-		for _, root := range l.Paths {
-			root = path.Clean(root)
-			if path.IsAbs(root) && strings.HasPrefix(path.Clean(name), strings.TrimRight(root, "/")+"/") && len(root) > match {
-				best, kind, match = l.ID, l.Type, len(root)
-			}
-		}
-	}
-	if !slices.Contains(c.SelectedLibraries, best) || (kind != "" && kind != "movie" && kind != "show" && kind != "movies" && kind != "series" && kind != "mixed") {
-		return ""
-	}
-	return best
-}
-func mappedPath(c store.Connection, name string) string {
-	name = path.Clean(name)
-	from := path.Clean(c.Mapping.From)
-	if c.Mapping.From != "" && c.Mapping.To != "" && (name == from || strings.HasPrefix(name, strings.TrimRight(from, "/")+"/")) {
-		return path.Join(c.Mapping.To, strings.TrimPrefix(name, from))
-	}
-	return name
-}
-
 func reconcile(server store.Connection, sources []store.CompareSource, files []store.LibraryFile, now time.Time) ([]store.RefreshConfirmation, discord.Summary) {
 	summary := discord.Summary{Server: discord.MediaServer{ID: server.ID, Name: server.Name}}
 	seen := map[string]store.LibraryFile{}
@@ -408,13 +386,14 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 			summary.Examples = append(summary.Examples, text)
 		}
 	}
-	for _, source := range sources {
+	for i := range sources {
+		source := &sources[i]
 		for _, title := range source.Titles {
 			if title.FilesUnavailable {
-				unavailableFolders = append(unavailableFolders, mappedPath(server, title.Path))
+				unavailableFolders = append(unavailableFolders, connections.MappedPath(server.Mapping, title.Path))
 				for _, before := range source.Before {
 					if before.ID == title.ID && before.Path != title.Path {
-						unavailableFolders = append(unavailableFolders, mappedPath(server, before.Path))
+						unavailableFolders = append(unavailableFolders, connections.MappedPath(server.Mapping, before.Path))
 					}
 				}
 				continue
@@ -423,23 +402,35 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 				continue
 			}
 			for _, wanted := range title.Files {
-				name := mappedPath(server, wanted.Path)
-				library := libraryFor(server, name)
+				name := connections.MappedPath(server.Mapping, wanted.Path)
+				library := connections.VideoLibrary(server, name)
 				if library == "" {
 					continue
 				}
 				key := library + "\x00" + name
 				known[key] = true
 				actual, exists := seen[key]
-				if exists && actual.Size == wanted.Size {
+				var difference string
+				switch evidence.Compare(wanted.Size, actual.Size, exists) {
+				case evidence.Unknown:
+					if source.Inconclusive == nil {
+						source.Inconclusive = make(map[int64]map[store.ArrFile]string)
+					}
+					if source.Inconclusive[title.ID] == nil {
+						source.Inconclusive[title.ID] = make(map[store.ArrFile]string)
+					}
+					wanted.Path = path.Clean(wanted.Path)
+					wanted.Size = max(wanted.Size, 0)
+					source.Inconclusive[title.ID][wanted] = name
+					continue
+				case evidence.Match:
 					summary.Agreeing++
 					continue
-				}
-				difference := "missing on server"
-				summary.Missing++
-				if exists {
+				case evidence.Missing:
+					difference = store.ProvenMissing
+					summary.Missing++
+				case evidence.SizeDiffers:
 					difference = "size differs"
-					summary.Missing--
 					summary.SizeDiffers++
 				}
 				example(difference + ": " + name)
@@ -451,7 +442,7 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 				}
 				r.Expected = append(r.Expected, wanted)
 				if exists {
-					r.Seen = append(r.Seen, store.ArrFile{Path: actual.Path, Size: actual.Size})
+					r.Seen = append(r.Seen, store.ArrFile{Path: name, Size: actual.Size})
 				}
 				records[recordKey] = r
 			}
@@ -465,14 +456,14 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 		}) {
 			continue
 		}
-		if libraryFor(server, f.Path) != f.LibraryID || known[f.LibraryID+"\x00"+path.Clean(f.Path)] {
+		if connections.VideoLibrary(server, f.Path) != f.LibraryID || known[f.LibraryID+"\x00"+path.Clean(f.Path)] {
 			continue
 		}
 		summary.Unknown++
 		example("unknown to arr: " + f.Path)
 		hash := sha256.Sum256([]byte(f.LibraryID + "\x00" + f.Path))
 		id := int64(binary.BigEndian.Uint64(hash[:8]) & 0x7fffffffffffffff)
-		arrPath := mappedPath(store.Connection{Mapping: store.PathMapping{From: server.Mapping.To, To: server.Mapping.From}}, f.Path)
+		arrPath := connections.MappedPath(store.PathMapping{From: server.Mapping.To, To: server.Mapping.From}, f.Path)
 		sourceKind := "radarr"
 		if f.Series {
 			sourceKind = "sonarr"

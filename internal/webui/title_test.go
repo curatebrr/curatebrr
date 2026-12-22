@@ -67,7 +67,7 @@ func TestTitleRefreshReportsQueueStateWithoutWriting(t *testing.T) {
 					next.RetryFolder = "/Media/Show/Season 01/moved"
 					switch test.state {
 					case "Confirmed":
-						next.State = store.ConfirmationConfirmed
+						next.State, next.Seen = store.ConfirmationConfirmed, next.Expected
 					case "Retried":
 						next.State, next.RetryAt = store.ConfirmationRetry, f.at.Add(time.Hour)
 					case "Mismatch":

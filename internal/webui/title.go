@@ -224,7 +224,7 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 		}
 	}
 	for _, server := range data.connections {
-		mapped, eligible := receiptPath(server, title.Path)
+		mapped, eligible := connections.RefreshPath(server, title.Path)
 		if !server.MediaServer() || !eligible {
 			continue
 		}
@@ -248,7 +248,13 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 		var c *store.RefreshConfirmation
 		var cState, cNote string
 		for _, folder := range titleConfirmations(data, source.ID, title.ID, server, title.Path) {
-			result.Events = append(result.Events, confirmationEvents(folder, server.Name)...)
+			receipt := folder
+			if len(data.historical) > 0 {
+				if original, ok := data.historical[mismatchID{folder.ServerID, store.UIRefreshTitleID(folder)}]; ok {
+					receipt = original
+				}
+			}
+			result.Events = append(result.Events, confirmationEvents(receipt, server.Name)...)
 			state, note := confirmationState(folder)
 			if data.fallback[server.ID+"\x00"+folder.Folder] && (folder.State == store.ConfirmationPending || folder.State == store.ConfirmationRetry) {
 				state, note = "Sent to new location", "Old folder missing. New folder refreshed."
@@ -270,7 +276,7 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 				}
 			}
 			for _, f := range c.Expected {
-				if path, ok := receiptPath(server, f.Path); ok {
+				if path, ok := connections.RefreshPath(server, f.Path); ok {
 					row.Receipt = append(row.Receipt, store.ArrFile{Path: path, Size: f.Size})
 				}
 			}

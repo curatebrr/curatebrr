@@ -13,6 +13,7 @@ export const activityStates = [
   "Confirmed",
   "Retried",
   "Mismatch",
+  "Unknown",
 ] as const
 const activitySchema = z.lazy(createActivitySchema)
 function createActivitySchema() {

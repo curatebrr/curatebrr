@@ -21,11 +21,37 @@ func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 	return true
 }
 
-func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation) ([]store.RefreshConfirmation, error) {
+func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, held *store.HeldRefresh, mapped string) ([]store.RefreshConfirmation, error) {
+	// A comparison can omit an automatic retry from its targets while
+	// delivering the same folder. Check the mapped receipt on shared
+	// Plex holds so an accepted retry keeps its original pass time.
+	if held != nil && server.Kind == "plex" {
+		receipt, err := s.db.RetryReceipt(ctx, server, mapped)
+		if err != nil {
+			return nil, err
+		}
+		held.MappedFolder, held.RetryReceipt = mapped, receipt
+	}
 	valid := targets[:0]
 	for _, row := range targets {
+		if held != nil && held.CoversRetry(row.AutomaticRetryAt) {
+			continue
+		}
 		if (row.CoveredBeforePause && !row.Redelivery) || !rt.Allows(groups.Refreshes, row.ConnectionID) {
 			continue
+		}
+		if row.CatalogRetry != nil {
+			db, ok := s.db.(manualStore)
+			if !ok {
+				return nil, store.ErrNotMismatch
+			}
+			at, err := catalogMismatch(ctx, db, rt, server, *row.CatalogRetry)
+			if err != nil {
+				return nil, err
+			}
+			if at.IsZero() {
+				continue
+			}
 		}
 		if row.Recheck {
 			source, key, err := s.db.ConnectionWithCredential(ctx, row.ConnectionID)

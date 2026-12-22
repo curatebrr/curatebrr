@@ -379,7 +379,7 @@ func TestTitleRefreshKeepsAnEarlierSeasonMismatchVisible(t *testing.T) {
 	require.Len(t, rows, 2)
 	for _, previous := range rows {
 		next := previous
-		next.State, next.FinishedAt = store.ConfirmationConfirmed, f.at.Add(time.Hour)
+		next.State, next.Seen, next.FinishedAt = store.ConfirmationConfirmed, next.Expected, f.at.Add(time.Hour)
 		if previous.Folder == "/Media/Show/Season 01" {
 			next.State, next.Seen = store.ConfirmationMismatch, []store.ArrFile{{Path: "/Media/Show/Season 01/old.mkv", Size: 90}}
 		}

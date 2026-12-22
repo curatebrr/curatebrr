@@ -201,7 +201,11 @@ func TestCompareOnAnotherServerPreservesExistingObservation(t *testing.T) {
 					ok, err := db.AdvanceConfirmation(t.Context(), previous, next)
 					require.NoError(t, err)
 					require.True(t, ok)
-					observation = next
+					saved, err := db.RefreshConfirmations(t.Context())
+					require.NoError(t, err)
+					require.Len(t, saved, 1)
+					require.Equal(t, next.State, saved[0].State)
+					observation = saved[0]
 					// The existing retry was already delivered before this compare.
 					held, err := db.HeldRefreshes(t.Context())
 					require.NoError(t, err)

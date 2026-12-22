@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog"
 
+	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/discord"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
@@ -373,7 +374,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{}
 	}
 	connection = rt.RefreshServer(connection)
-	mapped, eligible := refreshPath(connection, group.folder)
+	mapped, eligible := connections.RefreshPath(connection, group.folder)
 	if !eligible {
 		return serverResult{}
 	}
@@ -431,7 +432,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt.Runtime, connection, targets)
+	targets, err = s.recheck(ctx, rt.Runtime, connection, targets, held, mapped)
 	if err != nil {
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
@@ -552,7 +553,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if err != nil {
 		return nil, err
 	}
-	mapped, eligible := refreshPath(c, h.Folder)
+	mapped, eligible := connections.RefreshPath(c, h.Folder)
 	if !eligible {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
@@ -589,7 +590,13 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt.Runtime, c, targets)
+	// Only a pure held retry uses retryRefresh and its own receipt.
+	// A pending import can also deliver a retry, regardless of h.Retry.
+	var shared *store.HeldRefresh
+	if !h.Retry {
+		shared = &h
+	}
+	targets, err = s.recheck(ctx, rt.Runtime, c, targets, shared, mapped)
 	if err != nil {
 		return err, nil
 	}

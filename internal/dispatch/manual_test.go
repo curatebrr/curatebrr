@@ -29,11 +29,14 @@ func TestRefreshNowRestartsOnlyRequestedMismatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.NoError(t, f.db.RecordRefreshSent(t.Context(), other, targets, f.now, false))
-	otherPending := targets[0]
-	otherPending.FirstSentAt = f.now
-	otherMismatch := otherPending
+	rowsBefore, err := f.db.PendingConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rowsBefore, 1)
+	otherPending := rowsBefore[0]
+	require.Equal(t, other.ID, otherPending.ServerID)
+	otherMismatch := targets[0]
+	otherMismatch.FirstSentAt = f.now
 	otherMismatch.State, otherMismatch.FinishedAt = store.ConfirmationMismatch, f.now
-	otherPending.CredentialRevision = other.CredentialRevision
 	changed, err := f.db.AdvanceConfirmation(t.Context(), otherPending, otherMismatch)
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -208,12 +211,12 @@ func TestRetiredManualHoldCannotRestoreNewerAttempt(t *testing.T) {
 	f, before := manualMismatch(t)
 	server, err := f.db.Connection(t.Context(), before.ServerID)
 	require.NoError(t, err)
-	old, err := f.db.ResetMismatch(t.Context(), before)
+	old, err := f.db.ResetMismatch(t.Context(), before, time.Time{})
 	require.NoError(t, err)
 	restored, err := f.db.RestoreManualMismatch(t.Context(), server, *old)
 	require.NoError(t, err)
 	require.True(t, restored)
-	current, err := f.db.ResetMismatch(t.Context(), before)
+	current, err := f.db.ResetMismatch(t.Context(), before, time.Time{})
 	require.NoError(t, err)
 	require.NotEqual(t, old.Revision, current.Revision)
 	restored, err = f.db.RestoreManualMismatch(t.Context(), server, *old)
@@ -231,7 +234,7 @@ func TestRetiredManualHoldCannotRestoreReplacementEndpointAttempt(t *testing.T) 
 	f, before := manualMismatch(t)
 	oldServer, err := f.db.Connection(t.Context(), before.ServerID)
 	require.NoError(t, err)
-	oldHeld, err := f.db.ResetMismatch(t.Context(), before)
+	oldHeld, err := f.db.ResetMismatch(t.Context(), before, time.Time{})
 	require.NoError(t, err)
 	replacement := oldServer
 	replacement.URL = "http://replacement.invalid"
@@ -243,15 +246,18 @@ func TestRetiredManualHoldCannotRestoreReplacementEndpointAttempt(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.NoError(t, f.db.RecordRefreshSent(t.Context(), replacement, targets, f.now, false))
-	pending := targets[0]
-	pending.FirstSentAt = f.now
+	rowsBefore, err := f.db.RefreshConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rowsBefore, 1)
+	pending := rowsBefore[0]
+	require.Equal(t, replacement.Revision, pending.ServerRevision)
 	mismatch := pending
 	mismatch.State, mismatch.FinishedAt = store.ConfirmationMismatch, f.now
 	pending.CredentialRevision = replacement.CredentialRevision
 	changed, err := f.db.AdvanceConfirmation(t.Context(), pending, mismatch)
 	require.NoError(t, err)
 	require.True(t, changed)
-	newHeld, err := f.db.ResetMismatch(t.Context(), mismatch)
+	newHeld, err := f.db.ResetMismatch(t.Context(), mismatch, time.Time{})
 	require.NoError(t, err)
 	restored, err := f.db.RestoreManualMismatch(t.Context(), oldServer, *oldHeld)
 	require.ErrorIs(t, err, store.ErrConnectionChanged, "an obsolete endpoint cannot mutate the replacement")

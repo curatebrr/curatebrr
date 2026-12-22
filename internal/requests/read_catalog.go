@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -71,7 +72,7 @@ func (s *Service) catalogFor(ctx context.Context, group groups.Group) *requestCa
 			continue
 		}
 		for _, library := range c.Libraries {
-			if selectedVideoLibrary(c, library) {
+			if connections.SelectedVideoLibrary(c, library) {
 				server.selected = append(server.selected, library)
 			}
 		}
@@ -82,16 +83,10 @@ func (s *Service) catalogFor(ctx context.Context, group groups.Group) *requestCa
 
 func (catalog *requestCatalog) observationServer(row *store.RefreshConfirmation) (store.Connection, bool) {
 	server := catalog.connections[row.ServerID]
-	if !server.MediaServer() || server.Revision != row.ServerRevision || len(server.SelectedLibraries) == 0 {
-		return server, false
-	}
 	if server.FileRefreshServer() && server.Health != nil && server.Health.LastError != "" {
 		return server, false
 	}
-	if server.FileRefreshServer() && (row.LibraryID == "" || row.Origin != "" || row.TargetRevision == "compare") {
-		return server, false
-	}
-	return server, row.LibraryID == "" || slices.Contains(server.SelectedLibraries, row.LibraryID)
+	return server, row.Observation(server).Eligible(server.Revision, server.SelectedLibraries)
 }
 
 func (catalog *requestCatalog) invalidateChangedComparisons(times map[string]string) bool {

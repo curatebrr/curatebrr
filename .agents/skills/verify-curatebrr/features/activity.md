@@ -28,7 +28,7 @@ Preconditions:
 - **Rows.** After `drive` signs in, `page.locator(".activityrow")` has 9 rows.
 - **Arr filter.** `page.getByLabel("Arr", { exact: true }).selectOption("Sonarr")`. Wait for `GET /api/ui/activity?arr=Sonarr`, then 3 rows.
 - **Server filter.** `selectOption(<Plex Music connection id>)` on `Server` (ids from `api("GET", "/api/connections")`). 1 row.
-- **State filter.** Each of `Waiting`, `Held`, `Sent`, `Sent to new location`, `Left to Silo's daily scan`, `Confirmed`, `Retried`, `Mismatch` on `State` leaves only rows whose `.badge` text equals it.
+- **State filter.** Each of `Waiting`, `Held`, `Sent`, `Sent to new location`, `Left to Silo's daily scan`, `Confirmed`, `Retried`, `Mismatch` on `State` leaves only rows whose `.badge` text equals it. Use a fresh instance and `drive plex-requests` for the Unknown filter and historical zero-byte receipts.
 - **Empty.** `Arr` = `Music imports` with a video state shows `No events match these filters.`
 - **Event log.** Click button `Event log for The Bear`. Dialog `Event log` has heading `The Bear`. Escape returns focus to the button.
 - **Lidarr receipt.** Click `Refresh receipt for Random Access Memories`. Dialog `Refresh receipt` contains `Lidarr reports the import through its webhook` and a `Refresh sent` entry whose `time[datetime]` equals the event from `GET /api/activity/<id>/events`.

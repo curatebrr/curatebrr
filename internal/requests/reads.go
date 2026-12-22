@@ -8,13 +8,13 @@ import (
 	"errors"
 	"maps"
 	"net/http"
-	"path"
 	"slices"
 	"strconv"
 	"strings"
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -43,6 +43,7 @@ const (
 )
 
 type requestServer struct {
+	receipt      *store.RefreshConfirmation
 	ConnectionID string              `json:"connectionId"`
 	Name         string              `json:"name"`
 	Kind         string              `json:"kind"`
@@ -246,10 +247,24 @@ func (s *Service) titleEvidence(ctx context.Context, c store.Connection, identit
 			continue
 		}
 		evidence.observations = append(evidence.observations, observation)
-		if server.FileRefreshServer() && (title.Removed || !currentFileObservation(server, observation, title.Files)) {
+		if server.FileRefreshServer() && (title.Removed || len(observation.Expected) == 0) {
 			continue
 		}
-		info.MediaServers = append(info.MediaServers, requestServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), Status: requestServerStatus(observation.State), LibraryID: observation.LibraryID})
+		if len(observation.Expected) > 0 && !slices.ContainsFunc(observation.Expected, func(file store.ArrFile) bool { return slices.Contains(title.Files, file) }) {
+			continue
+		}
+		view := *observation
+		if scope != nil && len(view.Expected) > 0 {
+			view.Expected = scopedFiles(view.Expected, scope)
+			if len(view.Expected) == 0 {
+				continue
+			}
+		}
+		state := connections.DisplayState(server, view)
+		if server.FileRefreshServer() && state == "unknown" {
+			continue
+		}
+		info.MediaServers = append(info.MediaServers, requestServer{ConnectionID: server.ID, Name: server.Name, Kind: server.Kind, URL: publicURL(server.URL), Status: requestServerStatus(state), LibraryID: observation.LibraryID, receipt: observation})
 	}
 	return evidence, s.catalogAgreement(ctx, c, *title, scope, info, catalog)
 }
@@ -427,26 +442,51 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 		if title.Removed || !ok || generation != source.ArrGeneration {
 			wantedFiles = nil
 		}
-		agreeing := map[string]bool{}
+		agreeing := map[string]evidence.Result{}
+		var matches map[store.ArrFile]string
+		if entry.hasCurrentCatalog(source, catalog.now) && slices.ContainsFunc(info.MediaServers, func(row requestServer) bool {
+			return row.ConnectionID == server.ID && row.Status == "unknown"
+		}) {
+			matches = make(map[store.ArrFile]string)
+		}
 		for _, wanted := range wantedFiles {
 			key, eligible := entry.mappedFile(wanted, entry.connection.Libraries)
 			if !eligible {
 				continue
 			}
-			actual, exists := entry.files[key]
-			library := key.library
-			previous, visited := agreeing[library]
-			agreeing[library] = (!visited || previous) && exists && (server.Kind == "silo" || actual == wanted.Size)
+			previous, visited := agreeing[key.library]
+			if !visited {
+				previous = evidence.Match
+			}
+			result := entry.catalogResult(key, wanted)
+			if matches != nil && result == evidence.Match {
+				matches[wanted] = key.library
+			}
+			agreeing[key.library] = previous.Combine(result)
+		}
+		// Each season can have its own receipt, even in the same library.
+		// Only a newer match for its own files can replace an Unknown result.
+		if len(matches) > 0 {
+			for i := range info.MediaServers {
+				row := &info.MediaServers[i]
+				if row.ConnectionID == server.ID && row.Status == "unknown" && row.receipt != nil &&
+					snapshot.CompletedAt.After(row.receipt.FinishedAt) && row.filesMatch(matches, scope) {
+					row.Status = requestServerMatched
+				}
+			}
 		}
 		statuses := map[string]requestServerStatus{}
 		for library, agrees := range agreeing {
-			if agrees {
+			switch agrees {
+			case evidence.Unknown:
+				statuses[library] = "unknown"
+			case evidence.Match:
 				statuses[library] = requestServerMatched
 			}
 		}
 		identityLibraries := entry.identities[catalogIdentityKey{title.ExternalID, info.Kind == "series"}]
 		for _, library := range identityLibraries {
-			if slices.Contains(server.SelectedLibraries, library) && statuses[library] != requestServerMatched {
+			if slices.Contains(server.SelectedLibraries, library) && statuses[library] == "" {
 				statuses[library] = requestServerPresent
 			}
 		}
@@ -467,6 +507,16 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 	return nil
 }
 
+func (row requestServer) filesMatch(matches map[store.ArrFile]string, scope *store.SeriesProgress) bool {
+	files := scopedFiles(row.receipt.Expected, scope)
+	for _, file := range files {
+		if library := matches[file]; library == "" || row.LibraryID != "" && row.LibraryID != library {
+			return false
+		}
+	}
+	return len(files) > 0
+}
+
 func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []store.Library) (catalogFileKey, bool) {
 	mapped, eligible := connections.EligiblePath(entry.connection, file.Path)
 	if !eligible {
@@ -474,31 +524,6 @@ func (entry *requestCatalogServer) mappedFile(file store.ArrFile, libraries []st
 	}
 	server := entry.connection
 	server.Libraries = libraries
-	library := catalogLibrary(server, mapped)
+	library := connections.VideoLibrary(server, mapped)
 	return catalogFileKey{library, mapped}, library != ""
-}
-
-func catalogLibrary(server store.Connection, name string) string {
-	var best store.Library
-	match := 0
-	for _, library := range server.Libraries {
-		for _, root := range library.Paths {
-			root = path.Clean(root)
-			if path.IsAbs(root) && strings.HasPrefix(name, strings.TrimRight(root, "/")+"/") && len(root) > match {
-				best, match = library, len(root)
-			}
-		}
-	}
-	if !selectedVideoLibrary(server, best) {
-		return ""
-	}
-	return best.ID
-}
-
-func selectedVideoLibrary(server store.Connection, library store.Library) bool {
-	switch library.Type {
-	case "", "movie", "show", "movies", "series", "mixed":
-		return slices.Contains(server.SelectedLibraries, library.ID)
-	}
-	return false
 }

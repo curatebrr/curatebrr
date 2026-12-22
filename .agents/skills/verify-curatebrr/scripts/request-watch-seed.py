@@ -86,6 +86,13 @@ elif mode == 'plex':
     db.execute("INSERT INTO library_compares VALUES(?,?,?,?,?)", (plex, revision, now, now[:10], json.dumps({source: generation})))
     db.execute("""INSERT INTO library_files(server_id,library_id,path,size,observed_at,identities,series)
                   VALUES(?,'tv',?,?,?,'["tvdb:393189"]',1)""", (plex, episode['path'], episode['size'], now))
+elif mode == 'plex-zero':
+    receipt = json.loads(db.execute("SELECT record FROM refresh_confirmations WHERE title_id=6").fetchone()[0])
+    assert receipt['State'] == 'confirmed' and receipt['ServerID'] == db.execute("SELECT id FROM connections WHERE kind='plex'").fetchone()[0]
+    for files in (receipt['Expected'], receipt['Seen'], receipt['Title']['Files']):
+        files[0]['size'] = 0
+    db.execute("UPDATE arr_titles SET files=? WHERE external_id='tmdb:157336'", (json.dumps(receipt['Expected']),))
+    db.execute("UPDATE refresh_confirmations SET record=? WHERE title_id=6", (json.dumps(receipt),))
 elif mode == 'restore-plex':
     db.execute("UPDATE connection_libraries SET selected=0 WHERE connection_id IN (SELECT id FROM connections WHERE kind='silo')")
 elif mode == 'offline-silo':

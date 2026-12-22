@@ -96,6 +96,7 @@ func (f *fileFixture) remote(r *http.Request) (*http.Response, error) {
 		}
 		return reply(204, nil)
 	}
+	f.reads++
 	endpoint := strings.TrimPrefix(r.URL.Path, "/Users/"+fileUser)
 	switch endpoint {
 	case "/System/Info":
@@ -142,10 +143,12 @@ func TestFileNewMovieUnderListedMoviesParent(t *testing.T) {
 			require.Equal(t, store.ConfirmationPending, f.records(t)[0].State)
 
 			f.files = append(f.files, store.ArrFile{Path: fileRoot + "/movie.mkv", Size: 123})
+			f.reads = 0
 			f.now = f.now.Add(time.Hour)
 			require.NoError(t, f.service.Pass(t.Context(), f.now))
 			require.Equal(t, store.ConfirmationConfirmed, f.records(t)[0].State)
 			require.Len(t, f.writes, 1)
+			require.Equal(t, map[string]int{"jellyfin": 4, "emby": 5}[kind], f.reads)
 		})
 	}
 }

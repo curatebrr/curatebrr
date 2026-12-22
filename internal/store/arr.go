@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
@@ -18,10 +19,7 @@ import (
 var ErrArrPollStale = errors.New("arr poll snapshot is stale")
 
 // ArrFile identifies a current file by its arr path and size.
-type ArrFile struct {
-	Path string `json:"path"`
-	Size int64  `json:"size"`
-}
+type ArrFile = evidence.File
 
 // ArrTitle is the arr's current title inventory and retained activity metadata.
 type ArrTitle struct {

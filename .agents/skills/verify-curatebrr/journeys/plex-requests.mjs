@@ -32,7 +32,7 @@ export default async function ({ page, capture, appURL, api, upstream, assert })
         if (id === "w7-series") assert.equal(record.progressCounts.confirmed, offline ? 0 : 1)
         assert.equal(record.watch?.watched, phase === "watched" ? 1 : undefined)
       }
-      for (const width of [390, 1440]) {
+      for (const width of [1440, 390]) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
         await page.goto(appURL + "/requests")
         const link = page.getByRole("link", { name: `View request: ${title}`, exact: true })
@@ -48,6 +48,19 @@ export default async function ({ page, capture, appURL, api, upstream, assert })
         await capture(`${phase}-${id}-${width}`, `${title} shows ${status} and its evidence`, block)
       }
     }
+  }
+  seed("plex-zero")
+  const movie = (await api("GET", "/api/requests/w7-movie")).json
+  assert.equal(movie.progressStatus, "imported")
+  assert.equal(movie.mediaServers.find(server => server.kind === "plex").status, "unknown")
+  const mismatches = (await api("GET", "/api/mismatches")).json.items
+  assert(!mismatches.some(row => row.title === "Interstellar"))
+  for (const width of [1440, 1280, 768, 390]) {
+    await page.setViewportSize({ width, height: width === 390 ? 844 : 900 })
+    await page.goto(appURL + "/activity?state=Unknown")
+    const row = page.locator(".activityrow").filter({ hasText: "Interstellar" })
+    await row.getByText("Unknown", { exact: true }).waitFor()
+    await capture(`unknown-${width}`, "A historical zero-byte Plex receipt shows Unknown on Activity")
   }
   assert(upstream.requests().every(request => request.method === "GET"))
 }
