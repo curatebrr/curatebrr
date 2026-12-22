@@ -23,7 +23,7 @@ import (
 
 func TestGroupPreviewIsLocalAndReadOnly(t *testing.T) {
 	db := openTestStore(t)
-	arr, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "https://example.invalid/private"}, "never-public")
+	arr, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "https://example.invalid/private"}, "never-public")
 	require.NoError(t, err)
 	var router routerOptions
 	WithGroups(db, groups.Providers{})(&router)
@@ -41,8 +41,8 @@ func TestGroupPreviewIsLocalAndReadOnly(t *testing.T) {
 		var response store.GroupView
 		if status == http.StatusOK {
 			require.NoError(t, json.Unmarshal(result.Body.Bytes(), &response))
-			require.False(t, response.Active)
-			require.False(t, response.Chosen)
+			require.Equal(t, method != http.MethodPost, response.Active)
+			require.True(t, response.Chosen)
 		}
 		return response
 	}

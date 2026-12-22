@@ -14,7 +14,7 @@ import (
 func TestPlaybackQueriesFollowEachServer(t *testing.T) {
 	ctx := t.Context()
 	db, a := siloSyncStore(t)
-	b, err := db.CreateConnection(ctx, Connection{Kind: "silo", Name: "Second", URL: "http://another.test"}, "key")
+	b, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Second", URL: "http://another.test"}, "key")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(ctx, b, "other"))
 	for id, server := range map[string]Connection{"s": a, "other": b} {

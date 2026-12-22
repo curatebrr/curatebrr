@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -26,7 +27,7 @@ func TestTokenRotationKeepsVideoReads(t *testing.T) {
 				if kind == "plex" {
 					libraryType = "movie"
 				}
-				server, err := f.db.CreateConnection(ctx, store.Connection{Kind: kind, Name: kind, URL: "http://server.invalid", Libraries: []store.Library{{ID: "movies", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"movies"}}, "old")
+				server, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, Name: kind, URL: "http://server.invalid", Libraries: []store.Library{{ID: "movies", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"movies"}}, "old")
 				require.NoError(t, err)
 				observations := []store.RefreshConfirmation{{Origin: "compare", LibraryID: "movies", ServerID: server.ID, ConnectionID: f.connection.ID, SourceKind: "radarr", TitleID: title.ID, Folder: title.Path, TargetRevision: "compare", ServerRevision: server.Revision, Title: title, Expected: title.Files, State: store.ConfirmationConfirmed, FinishedAt: at}}
 				if catalogOnly {
@@ -34,7 +35,7 @@ func TestTokenRotationKeepsVideoReads(t *testing.T) {
 				}
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{{Connection: f.connection, Titles: []store.ArrTitle{title}, Before: []store.ArrTitle{title}}}, []store.LibraryFile{{LibraryID: "movies", Path: title.Files[0].Path, Size: 99, Identities: []string{title.ExternalID}}}, observations, true, at, at.Format(time.DateOnly), nil, ""))
 				if kind == "plex" && !catalogOnly {
-					companion, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "token")
+					companion, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo", URL: "http://silo.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "token")
 					require.NoError(t, err)
 					other := observations[0]
 					other.ServerID = companion.ID

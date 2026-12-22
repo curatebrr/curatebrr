@@ -20,8 +20,10 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/mediasession"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestObservationThreshold(t *testing.T) {
@@ -140,10 +142,10 @@ func TestObservedSessions(t *testing.T) {
 			f, lib, credential := newSessionFixture(t, kind)
 			ctx := t.Context()
 			file := filepath.Join(t.TempDir(), "store.db")
-			db, err := store.Open(ctx, file)
+			db, err := storetest.Open(ctx, file)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(ctx, store.Connection{Kind: kind, Name: kind, URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential)
+			c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: kind, URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential)
 			require.NoError(t, err)
 			now := time.Now().UTC().Add(-72 * time.Hour)
 			service := func() *Service {
@@ -218,7 +220,7 @@ func TestObservedSessions(t *testing.T) {
 			live(0)
 			poll(f.session("tv", 2e9))
 			require.NoError(t, db.Close())
-			db, err = store.Open(ctx, file)
+			db, err = storetest.Open(ctx, file)
 			require.NoError(t, err)
 			s = service()
 			live(0)
@@ -244,7 +246,9 @@ func TestObservedSessions(t *testing.T) {
 			c, err = db.UpdateConnection(ctx, c, new(credential+"2"))
 			require.NoError(t, err)
 			live(0)
-			require.ErrorIs(t, s.pollObservations(ctx, old, credential, store.Runtime{}), store.ErrConnectionChanged)
+			rt, err := db.Runtime(ctx)
+			require.NoError(t, err)
+			require.ErrorIs(t, s.pollObservations(ctx, old, credential, rt), store.ErrConnectionChanged)
 			poll(f.session("tv", 2e8))
 			require.Equal(t, watched, saved(1)[0].WatchedSeconds)
 			require.Equal(t, pausedTime, saved(1)[0].PausedSeconds)
@@ -391,14 +395,14 @@ func (r *overlappingReads) RoundTrip(req *http.Request) (*http.Response, error) 
 func newOverlappingReads(t *testing.T, kind string) (*store.Store, *overlappingReads, string, string) {
 	t.Helper()
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "store.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "store.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	first, lib, credential := newSessionFixture(t, kind)
 	second, _, _ := newSessionFixture(t, kind)
 	connection := func(name string) string {
 		t.Helper()
-		c, err := db.CreateConnection(ctx, store.Connection{Kind: kind, Name: name, URL: "https://" + name + ".invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential+name)
+		c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: name, URL: "https://" + name + ".invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential+name)
 		require.NoError(t, err)
 		return c.ID
 	}
@@ -604,10 +608,10 @@ func TestObservedUnavailableTitle(t *testing.T) {
 	for _, kind := range []string{"jellyfin", "emby"} {
 		t.Run(kind, func(t *testing.T) {
 			f, lib, credential := newSessionFixture(t, kind)
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "store.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "store.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential)
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: kind, URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential)
 			require.NoError(t, err)
 			s := New(db, zerolog.Nop(), f)
 			denied := f.session("tv", 2e9)

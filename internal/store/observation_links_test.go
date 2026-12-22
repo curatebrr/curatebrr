@@ -10,11 +10,13 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestObservationLinksAreScopedToProviderAndInstallation(t *testing.T) {
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "profiles.db"))
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "profiles.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	owner, err := db.CreateOwner(ctx, "owner", "Casey", "hash")
@@ -27,7 +29,7 @@ func TestObservationLinksAreScopedToProviderAndInstallation(t *testing.T) {
 		{"emby", "Emby", server},
 		{"jellyfin", "Other", other},
 	} {
-		connection, err := db.CreateConnection(ctx, Connection{Kind: c.kind, Name: c.name, URL: "https://example.invalid/" + c.name}, "fixture")
+		connection, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Playback: true}, Libraries: []Library{{ID: "library"}}, SelectedLibraries: []string{"library"}, Kind: c.kind, Name: c.name, URL: "https://example.invalid/" + c.name}, "fixture")
 		require.NoError(t, err)
 		connections[connection.ID] = connection
 		require.NoError(t, db.EnableProfileProvider(ctx, connection, c.server, c.name, false))

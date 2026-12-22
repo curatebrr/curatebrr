@@ -23,6 +23,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -41,7 +42,7 @@ func TestHomeReadsLatency(t *testing.T) {
 	// Every played movie and series is in an arr with a stored poster, so each recent play pays
 	// the poster lookup.
 	for kind, count := range map[string]int{"radarr": 1500, "sonarr": 400} {
-		source, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://" + kind}, "arr-token")
+		source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: "http://" + kind}, "arr-token")
 		require.NoError(t, err)
 		titles := make([]store.ArrTitle, 0, count)
 		for i := 1; i <= count; i++ {

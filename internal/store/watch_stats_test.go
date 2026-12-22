@@ -12,6 +12,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 type seedPlay struct {
@@ -28,12 +30,14 @@ type seedPlay struct {
 // statsStore holds plays checked by hand. The clock reads Friday 11 December 2026, 06:00 in Chicago.
 func statsStore(t *testing.T, mediaServers ...string) *Store {
 	t.Helper()
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "stats.db"), WithClock(func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) }))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "stats.db"), WithClock(func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
+	if len(mediaServers) == 0 {
+		mediaServers = []string{"silo", "plex"}
+	}
 	for _, kind := range mediaServers {
-		_, err := s.CreateConnection(t.Context(), Connection{Kind: kind, Name: kind, URL: "http://" + kind + ".test"}, "token")
-		require.NoError(t, err)
+		recordServer(t, s, kind, kind+"-1")
 	}
 	_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES
  (1,'silo','silo-1','mara','Mara','2026-01-01','2026-12-11'),(2,'plex','plex-1','soren','Soren','2026-01-01','2026-12-11'),
@@ -144,7 +148,7 @@ func TestWatchStatsLastSevenDays(t *testing.T) {
 }
 
 func TestWatchStatsAllTimeByViewer(t *testing.T) {
-	s := statsStore(t, "silo")
+	s := statsStore(t, "silo", "plex")
 	stats, err := s.WatchStats(t.Context(), StatsQuery{Period: "all", Show: "plays", SplitBy: "viewer", Location: chicago(t)})
 	require.NoError(t, err)
 
@@ -200,9 +204,9 @@ func TestWatchStatsUnknownWatchedTime(t *testing.T) {
 func TestWatchStatsFollowPlayTimesAnOlderBinaryChanged(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollback.db")
 	clock := WithClock(func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) })
-	s, err := Open(t.Context(), path, clock)
+	s, err := openTestStore(t.Context(), path, clock)
 	require.NoError(t, err)
-	c, err := s.CreateConnection(t.Context(), Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid"}, "key")
+	c, err := s.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid"}, "key")
 	require.NoError(t, err)
 	require.NoError(t, s.BeginWatchSync(t.Context(), c, "silo-1"))
 	play := Play{ServerKind: "silo", ServerID: "silo-1", NativeID: "heat", Source: "silo", MediaType: new("movie"), Title: new("Heat"),
@@ -213,7 +217,7 @@ func TestWatchStatsFollowPlayTimesAnOlderBinaryChanged(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, s.Close())
 
-	s, err = Open(t.Context(), path, clock)
+	s, err = openTestStore(t.Context(), path, clock)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	var started, ended int64
@@ -248,7 +252,7 @@ func TestWatchStatsReadEveryPlayFromTheGroupsIndexInOrder(t *testing.T) {
 }
 
 func TestWatchStatsFiveViewersFoldTheFifth(t *testing.T) {
-	s := statsStore(t, "silo")
+	s := statsStore(t, "silo", "plex")
 	_, err := s.db.ExecContext(t.Context(), `DELETE FROM watch_plays WHERE viewer_id = 6`)
 	require.NoError(t, err)
 	stats, err := s.WatchStats(t.Context(), StatsQuery{Period: "all", Show: "plays", SplitBy: "viewer", Location: chicago(t)})
@@ -425,15 +429,16 @@ func TestWatchStatsOptions(t *testing.T) {
 func TestWatchStatsCountPlaysAnOlderBinaryWrote(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "rollback.db")
 	clock := WithClock(func() time.Time { return time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC) })
-	s, err := Open(t.Context(), path, clock)
+	s, err := openTestStore(t.Context(), path, clock)
 	require.NoError(t, err)
+	recordServer(t, s, "silo", "silo-1")
 	_, err = s.db.ExecContext(t.Context(), `INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES(1,'silo','silo-1','mara','Mara','2026-12-01','2026-12-05')`)
 	require.NoError(t, err)
 	// A binary from before the integer play times writes the play row without them.
 	insertFilterPlay(t, s, filterPlay{"heat", "silo", "movie", 1, 949, nil, "Heat", nil, "2026-12-05T18:41:00.000000000Z", 3700.0})
 	require.NoError(t, s.Close())
 
-	s, err = Open(t.Context(), path, clock)
+	s, err = openTestStore(t.Context(), path, clock)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	for _, period := range []string{"7d", "all"} {
@@ -445,4 +450,11 @@ func TestWatchStatsCountPlaysAnOlderBinaryWrote(t *testing.T) {
 		require.NotNil(t, stats.Peak, period)
 		assert.Equal(t, "2026-12-05T18:41:00.000000000Z", stats.Peak.At, period)
 	}
+}
+
+func recordServer(t testing.TB, s *Store, kind, id string) {
+	t.Helper()
+	c, err := s.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: kind, URL: "http://" + kind + ".test"}, "token")
+	require.NoError(t, err)
+	require.NoError(t, s.BeginWatchSync(t.Context(), c, id))
 }

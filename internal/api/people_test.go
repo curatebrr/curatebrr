@@ -21,11 +21,13 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestPeopleJoinCountOnceAndSeparate(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "people.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "people.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
@@ -33,7 +35,7 @@ func TestPeopleJoinCountOnceAndSeparate(t *testing.T) {
 	hash := sha256.Sum256([]byte("people-key"))
 	require.NoError(t, db.RotateAPIKey(t.Context(), "owner", hex.EncodeToString(hash[:])))
 	for _, kind := range []string{"plex", "silo"} {
-		c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "http://" + kind + ".test"}, "fake")
+		c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: kind, URL: "http://" + kind + ".test"}, "fake")
 		require.NoError(t, err)
 		require.NoError(t, db.BeginWatchSync(t.Context(), c, kind+"-server"))
 		mediaType := map[string]string{"plex": "track", "silo": "movie"}[kind]
@@ -187,7 +189,7 @@ func TestPeopleOpenAPIContract(t *testing.T) {
 }
 
 func TestLinkedPeopleListAndRefuseOwnerChanges(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "linked.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "linked.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	owner, err := db.CreateOwner(t.Context(), "owner", "soren", "unused")

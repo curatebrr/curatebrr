@@ -18,6 +18,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -58,12 +59,13 @@ func TestActivitySeriesIdentityDoesNotMatchMovie(t *testing.T) {
 	f := newMovieAPI(t, remote, "http://sonarr.invalid/base")
 	c := f.connection
 	c.Kind = "sonarr"
+	c.Uses = &groups.Uses{Requests: true, Refreshes: true}
 	var err error
 	f.connection, err = f.db.UpdateConnection(t.Context(), c, nil)
 	require.NoError(t, err)
 	poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
 	require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
-	_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/tv"}}}, SelectedLibraries: []string{"tv"}}, "secret")
+	_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "tv", Paths: []string{"/tv"}}}, SelectedLibraries: []string{"tv"}}, "secret")
 	require.NoError(t, err)
 	anchor := filepath.Join(t.TempDir(), "anchor")
 	require.NoError(t, os.WriteFile(anchor, nil, 0600))
@@ -75,7 +77,7 @@ func TestActivitySeriesIdentityDoesNotMatchMovie(t *testing.T) {
 		files = []map[string]any{one, two}
 		history = "[" + event(1, monday, one) + "," + event(2, tuesday, two) + "]"
 	}
-	plex, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex Movies", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+	plex, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Plex Movies", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), plex, nil, []store.LibraryFile{{LibraryID: "movies", Path: "/movies/Other/movie.mkv", Size: 7, Identities: []string{"tvdb:1234"}, Series: false}}, nil, true, time.Now(), "2026-11-28", nil, ""))
 	reading = true

@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -59,7 +60,7 @@ func TestRequestDefaultsValidation(t *testing.T) {
 		return nil, nil
 	}))
 	for _, kind := range []string{"radarr", "sonarr", "lidarr"} {
-		c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "http://arr.invalid"}, "secret")
+		c, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, Name: kind, URL: "http://arr.invalid"}, "secret")
 		require.NoError(t, err)
 		for _, row := range []struct {
 			field   string

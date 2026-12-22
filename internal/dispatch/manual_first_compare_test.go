@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -103,7 +104,7 @@ func firstCompareMismatch(t *testing.T, unknown bool) (*passFixture, store.Refre
 		}
 	}
 	require.NotEmpty(t, selected.ID)
-	peer, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://peer.invalid", ProfileID: "admin",
+	peer, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://peer.invalid", ProfileID: "admin",
 		Libraries: []store.Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "peer-token")
 	require.NoError(t, err)
 	makeObservation := func(server store.Connection) store.RefreshConfirmation {

@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -27,7 +28,7 @@ func TestActivityCommittedBeforeSendWaitsForItsOwnDeadline(t *testing.T) {
 				Type: "downloadFolderImported", Date: f.now, Payload: json.RawMessage(`{"data":{"importedPath":"/Movies/Test {tmdb-7}/movie.mkv"}}`)}}, []store.ArrTitle{f.title()}, false))
 		},
 		"new source": func(t *testing.T, f *passFixture) {
-			other, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr-4k.invalid"}, "arr-token")
+			other, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://radarr-4k.invalid"}, "arr-token")
 			require.NoError(t, err)
 			require.NoError(t, f.db.SaveArrPoll(t.Context(), other, f.now, []store.ArrEvent{{HistoryID: 1, TitleID: 7, TitleKey: f.title().Key,
 				Type: "downloadFolderImported", Date: f.now, Payload: json.RawMessage(`{"data":{"importedPath":"/Movies/Test {tmdb-7}/movie.mkv"}}`)}}, []store.ArrTitle{f.title()}, false))

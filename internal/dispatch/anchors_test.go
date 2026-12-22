@@ -23,9 +23,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestMissingAnchorHoldsFiftyEventsAcrossRestart(t *testing.T) {
@@ -49,7 +51,7 @@ func TestMissingAnchorHoldsFiftyEventsAcrossRestart(t *testing.T) {
 	anchor := filepath.Join(dir, "remote-storage.anchor")
 	require.NoError(t, os.WriteFile(anchor, nil, 0o600))
 	file := filepath.Join(dir, "held.db")
-	db, err := store.Open(t.Context(), file, store.WithClock(func() time.Time { return clock }))
+	db, err := storetest.Open(t.Context(), file, store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	config, err := json.Marshal(map[string]any{
 		"kind": "silo", "url": remote.URL,
@@ -59,9 +61,10 @@ func TestMissingAnchorHoldsFiftyEventsAcrossRestart(t *testing.T) {
 	require.NoError(t, err)
 	var media store.Connection
 	require.NoError(t, json.Unmarshal(config, &media))
+	media.Uses = &groups.Uses{Refreshes: true}
 	_, err = db.CreateConnection(t.Context(), media, "token")
 	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
 	require.NoError(t, err)
 	service := dispatch.New(db, 2*time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor))
 	require.NoError(t, os.Remove(anchor))
@@ -77,7 +80,7 @@ func TestMissingAnchorHoldsFiftyEventsAcrossRestart(t *testing.T) {
 	assert.Empty(t, refreshes, "no refresh may be sent with a missing anchor")
 	mu.Unlock()
 	require.NoError(t, db.Close())
-	db, err = store.Open(t.Context(), file, store.WithClock(func() time.Time { return clock }))
+	db, err = storetest.Open(t.Context(), file, store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	service = dispatch.New(db, 2*time.Minute, zerolog.Nop(), nil, dispatch.WithAnchorPath(anchor))
@@ -116,43 +119,49 @@ func (g *pausedAvailability) Available(ctx context.Context, c store.Connection) 
 }
 
 func TestNewDueActivityConsumesPausedHeldRevisionExactlyOnce(t *testing.T) {
-	clock := time.Now()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "race.db"), store.WithClock(func() time.Time { return clock }))
-	require.NoError(t, err)
-	defer func() { require.NoError(t, db.Close()) }()
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo.invalid",
-		Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
-	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
-	require.NoError(t, err)
-	var present atomic.Bool
-	var sent atomic.Int64
-	transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
-		sent.Add(1)
-		return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+	synctest.Test(t, func(t *testing.T) {
+		clock := time.Now()
+		db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "race.db"), store.WithClock(func() time.Time { return clock }))
+		require.NoError(t, err)
+		defer func() { require.NoError(t, db.Close()) }()
+		_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo.invalid",
+			Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
+		require.NoError(t, err)
+		source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
+		require.NoError(t, err)
+		var present atomic.Bool
+		var sent atomic.Int64
+		transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+			sent.Add(1)
+			return &http.Response{StatusCode: 202, Body: http.NoBody}, nil
+		})
+		gate := &pausedAvailability{Availability: health.New(db, "/anchor", zerolog.Nop(), transport,
+			health.WithStat(func(string) (os.FileInfo, error) {
+				if !present.Load() {
+					return nil, os.ErrNotExist
+				}
+				return nil, nil
+			})), started: make(chan struct{}), release: make(chan struct{})}
+		service := dispatch.New(db, time.Second, zerolog.Nop(), transport, dispatch.WithAvailability(gate))
+		queueRunnerEpisode(t, db, source, 1)
+		clock = clock.Add(time.Second)
+		require.NoError(t, service.Dispatch(t.Context(), clock))
+		present.Store(true)
+		gate.pause.Store(true)
+		done := make(chan error, 1)
+		go func() { done <- service.Dispatch(t.Context(), clock) }()
+		<-gate.started
+		queueRunnerEpisode(t, db, source, 2)
+		clock = clock.Add(time.Second)
+		next := make(chan error, 1)
+		go func() { next <- service.Dispatch(t.Context(), clock) }()
+		synctest.Wait()
+		require.Zero(t, sent.Load())
+		close(gate.release)
+		require.NoError(t, <-next)
+		require.NoError(t, <-done)
+		require.EqualValues(t, 1, sent.Load(), "a consumed held revision must not send after newer activity completes")
 	})
-	gate := &pausedAvailability{Availability: health.New(db, "/anchor", zerolog.Nop(), transport,
-		health.WithStat(func(string) (os.FileInfo, error) {
-			if !present.Load() {
-				return nil, os.ErrNotExist
-			}
-			return nil, nil
-		})), started: make(chan struct{}), release: make(chan struct{})}
-	service := dispatch.New(db, time.Second, zerolog.Nop(), transport, dispatch.WithAvailability(gate))
-	queueRunnerEpisode(t, db, source, 1)
-	clock = clock.Add(time.Second)
-	require.NoError(t, service.Dispatch(t.Context(), clock))
-	present.Store(true)
-	gate.pause.Store(true)
-	done := make(chan error, 1)
-	go func() { done <- service.Dispatch(t.Context(), clock) }()
-	<-gate.started
-	queueRunnerEpisode(t, db, source, 2)
-	clock = clock.Add(time.Second)
-	require.NoError(t, service.Dispatch(t.Context(), clock))
-	close(gate.release)
-	require.NoError(t, <-done)
-	require.EqualValues(t, 1, sent.Load(), "a consumed held revision must not send after newer activity completes")
 }
 
 type failedHealthRecord struct{ dispatch.Availability }
@@ -183,17 +192,17 @@ func TestPostAttemptHealthErrorDoesNotRetryCompletedHTTP(t *testing.T) {
 
 func TestHeldServerDoesNotReplayHealthyPeerOrBypassNewQuietDeadline(t *testing.T) {
 	clock := time.Now()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "peers.db"), store.WithClock(func() time.Time { return clock }))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "peers.db"), store.WithClock(func() time.Time { return clock }))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	servers := make([]store.Connection, 0, 2)
 	for _, host := range []string{"sick", "healthy"} {
-		c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://" + host + ".invalid",
+		c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://" + host + ".invalid",
 			Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
 		require.NoError(t, err)
 		servers = append(servers, c)
 	}
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
 	require.NoError(t, err)
 	var mu sync.Mutex
 	sent := make(map[string]int)

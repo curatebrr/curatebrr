@@ -1,3 +1,5 @@
+import { ownerGroups } from "@/test/groups"
+import { GroupContext } from "@/lib/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
@@ -119,9 +121,11 @@ function setup(view: "queue" | "accounts", initial: Approval = pending) {
   })
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
-    <QueryClientProvider client={client}>
-      {view === "queue" ? <ApprovalQueue /> : <HouseholdAccounts />}
-    </QueryClientProvider>
+    <GroupContext.Provider value={ownerGroups({ cinema: "radarr", shows: "sonarr", other: "sonarr" })}>
+      <QueryClientProvider client={client}>
+        {view === "queue" ? <ApprovalQueue /> : <HouseholdAccounts />}
+      </QueryClientProvider>
+    </GroupContext.Provider>
   )
   return Object.assign(server, { refresh: () => client.invalidateQueries() })
 }

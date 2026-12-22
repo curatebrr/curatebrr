@@ -22,6 +22,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/compare"
 	"github.com/curatebrr/curatebrr/internal/config"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
@@ -38,9 +39,11 @@ func TestRouteTableRequiresOwner(t *testing.T) {
 	schedule, err := compare.ParseSchedule(cfg.CompareTime, cfg.TimeZone)
 	require.NoError(t, err)
 	file := filepath.Join(t.TempDir(), "curatebrr.db")
-	db, err := store.Open(t.Context(), file, store.WithLocation(schedule.Location))
+	db, err := storetest.Open(t.Context(), file, store.WithLocation(schedule.Location))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://plex.invalid", Uses: &groups.Uses{Playback: true}}, "fixture")
+	require.NoError(t, err)
 	app, err := newApp(db, cfg, schedule, zerolog.Nop())
 	require.NoError(t, err)
 	router := app.router

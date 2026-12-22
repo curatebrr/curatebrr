@@ -20,6 +20,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -145,11 +146,11 @@ func TestReturnVideoDiscoveryOptions(t *testing.T) {
 				require.NoError(t, f.db.DeleteTMDBKey(t.Context()))
 				require.NoError(t, f.db.DeleteTMDBKey(t.Context()))
 			}
-			sonarr, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "arr-secret")
+			sonarr, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "arr-secret")
 			require.NoError(t, err)
 			var second store.Connection
 			if row.secondRadarr {
-				second, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "Movies 4K", URL: "http://radarr4k.invalid"}, "arr-secret")
+				second, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "radarr", Name: "Movies 4K", URL: "http://radarr4k.invalid"}, "arr-secret")
 				require.NoError(t, err)
 			}
 			if row.withoutArrs {
@@ -197,7 +198,18 @@ func TestReturnVideoDiscoveryOptions(t *testing.T) {
 			for _, r := range result.Rows {
 				keys = append(keys, [2]string{r.Kind, r.Row})
 			}
-			require.Equal(t, [][2]string{{"movie", "trending"}, {"tv", "trending"}, {"movie", "upcoming"}, {"album", "upcoming"}}, keys)
+			if row.missingKey || row.withoutArrs {
+				require.Empty(t, keys)
+				require.Equal(t, http.StatusOK, w.Code)
+				require.Equal(t, "available", result.Status)
+				require.Empty(t, reads)
+				if row.missingKey {
+					request := f.call("POST", "/api/requests", map[string]any{"connectionId": f.connection.ID, "tmdbId": 329865, "qualityProfileId": 4, "rootFolderPath": "/movies"}, true)
+					require.Equal(t, 201, request.Code, request.Body.String())
+				}
+				return
+			}
+			require.Equal(t, [][2]string{{"movie", "trending"}, {"tv", "trending"}, {"movie", "upcoming"}}, keys)
 			if row.wantUnavailable {
 				require.Equal(t, "unavailable", result.Status)
 				for _, r := range result.Rows[:3] {
@@ -269,10 +281,6 @@ func TestReturnVideoDiscoveryOptions(t *testing.T) {
 			mu.Unlock()
 			if row.wantTVTarget && !row.arrFailure {
 				request := f.call("POST", "/api/requests", map[string]any{"connectionId": sonarr.ID, "tvdbId": result.Rows[1].Cards[0].TVDBID, "allSeasons": true, "qualityProfileId": 4, "rootFolderPath": "/tv"}, true)
-				require.Equal(t, 201, request.Code, request.Body.String())
-			}
-			if row.missingKey {
-				request := f.call("POST", "/api/requests", map[string]any{"connectionId": f.connection.ID, "tmdbId": 329865, "qualityProfileId": 4, "rootFolderPath": "/movies"}, true)
 				require.Equal(t, 201, request.Code, request.Body.String())
 			}
 		})

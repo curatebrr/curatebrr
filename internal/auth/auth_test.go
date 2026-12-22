@@ -16,6 +16,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const credentials = `{"username":"owner","password":"correct horse battery staple"}`
@@ -57,7 +58,7 @@ func router(s *store.Store, secure bool) http.Handler {
 
 func database(t *testing.T) *store.Store {
 	t.Helper()
-	s, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "auth.db"))
+	s, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "auth.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	return s
@@ -104,7 +105,7 @@ func TestFirstRunSignInAndSignOut(t *testing.T) {
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	w = request(t, r, http.MethodGet, "/api/auth/me", "", cookie, "")
 	require.Equal(t, http.StatusOK, w.Code)
-	require.JSONEq(t, `{"username":"owner","apiKeySet":false}`, w.Body.String())
+	requireOwnerResponse(t, `{"username":"owner","apiKeySet":false}`, w.Body.String())
 	w = request(t, r, http.MethodPost, "/api/auth/sign-out", "", cookie, "")
 	require.Equal(t, http.StatusNoContent, w.Code)
 	w = request(t, r, http.MethodGet, "/api/auth/me", "", cookie, "")
@@ -134,7 +135,7 @@ func TestSignInSucceedsAfterRepeatedFailures(t *testing.T) {
 	cookie := w.Result().Cookies()[0]
 	w = request(t, r, http.MethodGet, "/api/auth/me", "", cookie, "")
 	require.Equal(t, http.StatusOK, w.Code)
-	require.JSONEq(t, `{"username":"owner","apiKeySet":false}`, w.Body.String())
+	requireOwnerResponse(t, `{"username":"owner","apiKeySet":false}`, w.Body.String())
 }
 
 func TestOnlyOneConcurrentOwnerCreationSucceeds(t *testing.T) {
@@ -158,7 +159,7 @@ func TestOnlyOneConcurrentOwnerCreationSucceeds(t *testing.T) {
 
 func TestAPIKeyRotationAndRestartPersistence(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "auth.db")
-	s, err := store.Open(t.Context(), path)
+	s, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	r := router(s, false)
 	cookie := setup(t, r)
@@ -176,7 +177,7 @@ func TestAPIKeyRotationAndRestartPersistence(t *testing.T) {
 	first := generate("")
 	w := request(t, r, http.MethodGet, "/api/auth/me", "", nil, first)
 	require.Equal(t, http.StatusOK, w.Code)
-	require.JSONEq(t, `{"username":"owner","apiKeySet":true}`, w.Body.String())
+	requireOwnerResponse(t, `{"username":"owner","apiKeySet":true}`, w.Body.String())
 	w = request(t, r, http.MethodGet, "/api/auth/me", "", nil, "invalid")
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	second := generate("")
@@ -184,7 +185,7 @@ func TestAPIKeyRotationAndRestartPersistence(t *testing.T) {
 	w = request(t, r, http.MethodGet, "/api/auth/me", "", nil, first)
 	require.Equal(t, http.StatusUnauthorized, w.Code)
 	require.NoError(t, s.Close())
-	s, err = store.Open(t.Context(), path)
+	s, err = storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	r = router(s, false)
@@ -194,7 +195,7 @@ func TestAPIKeyRotationAndRestartPersistence(t *testing.T) {
 	}{{cookie: cookie}, {key: second}} {
 		w = request(t, r, http.MethodGet, "/api/auth/me", "", tc.cookie, tc.key)
 		require.Equal(t, http.StatusOK, w.Code)
-		require.JSONEq(t, `{"username":"owner","apiKeySet":true}`, w.Body.String())
+		requireOwnerResponse(t, `{"username":"owner","apiKeySet":true}`, w.Body.String())
 		require.NotContains(t, w.Body.String(), second)
 	}
 	w = request(t, r, http.MethodGet, "/api/auth/api-key", "", cookie, "")
@@ -237,4 +238,18 @@ func TestCredentialRequestsRequireJSONAndNonemptyValues(t *testing.T) {
 	r.ServeHTTP(w, req)
 	require.Equal(t, http.StatusUnsupportedMediaType, w.Code)
 	setup(t, r)
+}
+
+func requireOwnerResponse(t *testing.T, want, body string) {
+	t.Helper()
+	var response map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal([]byte(body), &response))
+	var view store.GroupView
+	require.NoError(t, json.Unmarshal(response["groups"], &view))
+	require.True(t, view.Active)
+	require.NotEmpty(t, view.Version)
+	delete(response, "groups")
+	remaining, err := json.Marshal(response)
+	require.NoError(t, err)
+	require.JSONEq(t, want, string(remaining))
 }

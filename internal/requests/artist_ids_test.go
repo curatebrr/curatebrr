@@ -16,8 +16,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type stepClock struct{ now time.Time }
@@ -41,11 +43,11 @@ func TestArtistIDsMatchNamesOnceAndShareTheRead(t *testing.T) {
 		_, _ = w.Write([]byte(libraries[r.URL.Path]))
 	}))
 	defer server.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "artists.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "artists.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	for _, name := range []string{"one", "two"} {
-		_, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: name, URL: server.URL + "/" + name}, "key")
+		_, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: name, URL: server.URL + "/" + name}, "key")
 		require.NoError(t, err)
 	}
 	clock := &stepClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
@@ -92,11 +94,11 @@ func TestArtistIDsLinkNoNameWhileALibraryIsDown(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"artistName":"Genesis","foreignArtistId":"genesis-band"},{"artistName":"Radiohead","foreignArtistId":"radiohead"}]`))
 	}))
 	defer server.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "artists.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "artists.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	for _, name := range []string{"one", "two"} {
-		_, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: name, URL: server.URL + "/" + name}, "key")
+		_, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: name, URL: server.URL + "/" + name}, "key")
 		require.NoError(t, err)
 	}
 	clock := &stepClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
@@ -135,11 +137,11 @@ func TestArtistIDsSendEachKeyToTheAddressStoredWithIt(t *testing.T) {
 	}))
 	defer server.Close()
 	var err error
-	db, err = store.Open(t.Context(), filepath.Join(t.TempDir(), "artists.db"))
+	db, err = storetest.Open(t.Context(), filepath.Join(t.TempDir(), "artists.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	for _, name := range []string{"one", "two"} {
-		c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: name, URL: server.URL + "/" + name}, "key")
+		c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: name, URL: server.URL + "/" + name}, "key")
 		require.NoError(t, err)
 		connections = append(connections, c)
 	}

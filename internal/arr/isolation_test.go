@@ -19,7 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestStalledArrPollIsolation(t *testing.T) {
@@ -91,15 +93,15 @@ func TestStalledArrPollIsolation(t *testing.T) {
 					}
 				}))
 				defer healthy.Close()
-				db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
+				db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "arr.db"))
 				require.NoError(t, err)
 				defer func() { require.NoError(t, db.Close()) }()
-				blocked, err := db.CreateConnection(t.Context(), store.Connection{Kind: stalledKind, URL: stalled.URL}, "secret")
+				blocked, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: stalledKind, URL: stalled.URL}, "secret")
 				require.NoError(t, err)
 				if !backfill {
 					require.NoError(t, db.SaveArrPoll(t.Context(), blocked, time.Time{}, nil, nil, true))
 				}
-				connection, err := db.CreateConnection(t.Context(), store.Connection{Kind: healthyKind, URL: healthy.URL}, "secret")
+				connection, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: healthyKind, URL: healthy.URL}, "secret")
 				require.NoError(t, err)
 				poller := arr.New(db, zerolog.Nop(), nil)
 				require.NoError(t, poller.Poll(t.Context(), connection.ID))

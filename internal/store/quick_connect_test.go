@@ -11,7 +11,7 @@ import (
 )
 
 func TestPendingDevicesIsolateUnreadableRecord(t *testing.T) {
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "devices.db"))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "devices.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.db.ExecContext(t.Context(), "INSERT INTO application_secrets(name,value) VALUES(?,?)", "quick.bad", []byte("bad"))

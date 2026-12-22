@@ -9,6 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -35,7 +36,7 @@ func TestPassRecordsCompletionEvenWithoutDueConfirmations(t *testing.T) {
 
 func TestLidarrRecordsSentReceiptWithoutConfirmation(t *testing.T) {
 	f := newPassFixture(t)
-	source, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "token")
+	source, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "token")
 	require.NoError(t, err)
 	folder := "/Movies/Music"
 	require.NoError(t, f.db.SaveLidarrWebhook(t.Context(), source, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{}`)}, []string{folder}))

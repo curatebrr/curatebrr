@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -60,7 +61,7 @@ func TestCatalogCompareRecordsPlexGUIDs(t *testing.T) {
 				}))
 				defer upstream.Close()
 				var err error
-				server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: kind, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
+				server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: kind, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
 				require.NoError(t, err)
 				require.NoError(t, f.db.RecordPlexGUIDs(t.Context(), server.ID, []store.PlexGUID{{LibraryID: "chosen", Identity: identity, GUID: "plex://" + kind + "/old"}}, f.now))
 				s := f.service()

@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
@@ -69,7 +70,21 @@ type memoryStore struct {
 	saves       int
 }
 
-func (*memoryStore) Runtime(context.Context) (store.Runtime, error) { return store.Runtime{}, nil }
+func (m *memoryStore) Runtime(ctx context.Context) (store.Runtime, error) {
+	providers := groups.Providers{Anchor: true}
+	settings := groups.Existing(providers)
+	inventory := map[string]groups.Connection{"source": {Kind: "radarr"}}
+	settings.Connections["source"] = groups.Uses{Refreshes: true}
+	connections, err := m.Connections(ctx)
+	if err != nil {
+		return store.Runtime{}, err
+	}
+	for _, c := range connections {
+		inventory[c.ID] = groups.Connection{Kind: c.Kind, Selected: true}
+		settings.Connections[c.ID] = groups.Uses{Refreshes: true}
+	}
+	return store.Runtime{Chosen: true, Resolution: settings.Resolve(inventory, providers)}, nil
+}
 
 func newStore() (*memoryStore, store.Connection) {
 	c := store.Connection{ID: "silo", Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Revision: "one"}

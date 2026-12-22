@@ -15,8 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func historyEntry(id string, minute int) silo.HistoryEntry {
@@ -92,10 +94,10 @@ func TestSiloSyncPagingOverlapIdentityAndRecovery(t *testing.T) {
 			}))
 			defer remote.Close()
 			var err error
-			db, err = store.Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+			db, err = storetest.Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			connection, err = db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: remote.URL, ProfileID: "p"}, "history-key")
+			connection, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: remote.URL, ProfileID: "p"}, "history-key")
 			require.NoError(t, err)
 			service := New(db, zerolog.Nop(), nil, WithSiloReadInterval(0))
 			if scenario == "page failure" {

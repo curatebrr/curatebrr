@@ -20,21 +20,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestUnreachableRefreshesAreHeldBeforeHealthThresholdAndResentOnce(t *testing.T) {
 	for _, kind := range []string{"silo", "plex"} {
 		for _, failure := range []string{"connection", "timeout", "503"} {
 			t.Run(kind+"/"+failure, func(t *testing.T) {
-				db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "unreachable.db"))
+				db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "unreachable.db"))
 				require.NoError(t, err)
 				defer func() { require.NoError(t, db.Close()) }()
-				media, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://media.invalid",
+				media, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind, URL: "http://media.invalid",
 					Libraries: []store.Library{{ID: "tv", Paths: []string{"/TV"}}}, SelectedLibraries: []string{"tv"}}, "token")
 				require.NoError(t, err)
-				source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
+				source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "key")
 				require.NoError(t, err)
 				var recovered atomic.Bool
 				var attempts, accepted atomic.Int32
@@ -156,7 +158,7 @@ func TestHeldFoldersKeepTheirOwnQuietDeadlinesInsideRecoveryInterval(t *testing.
 	})
 }
 
-func TestOlderFailureCannotRecreateHoldAfterNewerRefreshSucceeded(t *testing.T) {
+func TestNewerRefreshClearsHoldAfterOlderFailure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		db, source := runnerStore(t)
 		queueRunnerEpisode(t, db, source, 1)
@@ -189,12 +191,13 @@ func TestOlderFailureCannotRecreateHoldAfterNewerRefreshSucceeded(t *testing.T) 
 		synctest.Wait()
 		time.Sleep(time.Second)
 		synctest.Wait()
-		require.EqualValues(t, 2, calls.Load(), "newer activity keeps its own deadline")
+		require.EqualValues(t, 1, calls.Load(), "the older delivery still holds the folder lock")
+		releaseOlder()
+		synctest.Wait()
+		require.EqualValues(t, 2, calls.Load())
 		pending, err := db.PendingRefreshes(t.Context())
 		require.NoError(t, err)
 		require.Empty(t, pending, "newer successful delivery has completed the folder")
-		releaseOlder()
-		synctest.Wait()
 		time.Sleep(time.Minute)
 		synctest.Wait()
 		held, err := db.HeldRefreshes(t.Context())

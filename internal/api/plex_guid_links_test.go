@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -96,7 +97,7 @@ func TestPlexGUIDLinkResolution(t *testing.T) {
 				if kind == "album" {
 					libraryType = "artist"
 				}
-				server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
+				server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
 				require.NoError(t, err)
 				link := plexGUIDTestLink(t, f, server, identity, kind)
 				stored := guid
@@ -194,7 +195,7 @@ func plexGUIDTestLink(t *testing.T, f *movieAPI, server store.Connection, identi
 	if kind != "album" {
 		return "/api/activity/open?" + url.Values{"connectionId": {server.ID}, "libraryId": {"chosen"}, "identity": {identity}}.Encode()
 	}
-	source, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "key")
+	source, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "key")
 	require.NoError(t, err)
 	group := strings.TrimPrefix(identity, "mbid:")
 	at := time.Now()
@@ -267,7 +268,7 @@ func TestPlexGUIDLinkRequestCounts(t *testing.T) {
 			if kind == "album" {
 				libraryType = "artist"
 			}
-			server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
+			server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
 			require.NoError(t, err)
 			link := plexGUIDTestLink(t, f, server, identity, kind)
 			baseline := 3
@@ -360,9 +361,9 @@ func TestPlexAlbumConfirmedCopyGUID(t *testing.T) {
 				}))
 				defer upstream.Close()
 				f := newMovieAPI(t, nil)
-				server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: "artist", Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
+				server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: upstream.URL, Libraries: []store.Library{{ID: "chosen", Type: "artist", Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "token")
 				require.NoError(t, err)
-				source, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: upstream.URL}, "key")
+				source, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: upstream.URL}, "key")
 				require.NoError(t, err)
 				at := time.Now()
 				payload := []byte(`{"album":{"mbId":"` + group + `","title":"Album"},"artist":{"name":"Artist"}}`)

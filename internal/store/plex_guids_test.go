@@ -9,14 +9,16 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestPlexGUIDObservations(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "guids.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "guids.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	server, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Type: "movie"}}, SelectedLibraries: []string{"movies"}}, "token")
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Type: "movie"}}, SelectedLibraries: []string{"movies"}}, "token")
 	require.NoError(t, err)
 	at := time.Now()
 	write := func(guids ...string) {

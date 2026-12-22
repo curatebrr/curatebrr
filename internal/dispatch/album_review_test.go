@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -54,7 +55,8 @@ func TestLargeCompleteAlbumFitsTwoRequests(t *testing.T) {
 		assert.NoError(t, json.MarshalWrite(w, map[string]any{"MediaContainer": map[string]any{"size": len(items), "offset": 0, "totalSize": total, "Metadata": items}}))
 	}))
 	t.Cleanup(remote.Close)
-	c := store.Connection{Kind: "plex", URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}
+	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Refreshes: true}, URL: remote.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
+	require.NoError(t, err)
 	observed, complete, _, err := requests.New(f.db, zerolog.Nop(), nil).AlbumTracks(t.Context(), c, "token", albumCheck(t, f), store.AlbumScope{Tracks: 60})
 	require.NoError(t, err, "a valid complete 60-track album should fit its two-request album+tracks read")
 	require.True(t, complete)
@@ -91,7 +93,7 @@ func TestMultiDiscChecksOwedTogetherShareOneScope(t *testing.T) {
 	require.NoError(t, err)
 	remote := httptest.NewServer(f.plex)
 	t.Cleanup(remote.Close)
-	two, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: remote.URL, Libraries: one.Libraries, SelectedLibraries: one.SelectedLibraries}, "token")
+	two, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: remote.URL, Libraries: one.Libraries, SelectedLibraries: one.SelectedLibraries}, "token")
 	require.NoError(t, err)
 	folders := []string{"/Music/Artist/Album/CD1", "/Music/Artist/Album/CD2"}
 	payload := []byte(`{"eventType":"Download","artist":{"name":"Artist"},"album":{"mbId":"` + importedGroup + `","title":"Album"},"trackFiles":[{"path":"/Music/Artist/Album/CD1/01.flac"},{"path":"/Music/Artist/Album/CD2/02.flac"}]}`)

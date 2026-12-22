@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -31,10 +32,10 @@ func TestAlbumConfirmationsSinceKeepsAllServersOfNewAlbums(t *testing.T) {
 			first := f.plex
 			if scenario.serverKind != "plex" {
 				var err error
-				first, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: scenario.serverKind, URL: "http://silo.invalid"}, "key")
+				first, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: scenario.serverKind, Libraries: f.plex.Libraries, SelectedLibraries: f.plex.SelectedLibraries, URL: "http://silo.invalid"}, "key")
 				require.NoError(t, err)
 			}
-			second, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://second.invalid"}, "key")
+			second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Libraries: f.plex.Libraries, SelectedLibraries: f.plex.SelectedLibraries, URL: "http://second.invalid"}, "key")
 			require.NoError(t, err)
 			folder := "/Music/Artist/Album"
 			payload := []byte(`{"album":{"mbId":"` + albumGroup + `","title":"Album"},"artist":{"name":"Artist"}}`)

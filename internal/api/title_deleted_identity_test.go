@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -17,7 +18,7 @@ func TestTitleDeletedReceiptOverridesCatalogIdentity(t *testing.T) {
 	f := newMovieAPI(t, requestTransport(func(*http.Request) (*http.Response, error) { return radarrResponse(503, `{}`), nil }))
 	title := store.ArrTitle{ID: 31, Key: "/media/Title", Path: "/media/Title", ExternalID: "tmdb:969681", Files: []store.ArrFile{{Path: "/media/Title/current.mkv", Size: 42}}}
 	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, time.Now(), nil, []store.ArrTitle{title}, true))
-	server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "chosen", Type: "movies", Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
+	server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "chosen", Type: "movies", Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
 	require.NoError(t, err)
 	files := []store.LibraryFile{{LibraryID: "chosen", Path: title.Files[0].Path, Size: 42, Identities: []string{"tmdb:969681"}}}
 	observations := []store.RefreshConfirmation{{Origin: "compare", ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: f.connection.ID, SourceKind: "radarr", TitleID: title.ID, Title: title, Folder: title.Path, LibraryID: "chosen", TargetRevision: "compare", State: store.ConfirmationDeleted}}

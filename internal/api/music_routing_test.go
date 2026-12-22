@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -26,7 +27,7 @@ func TestMusicRoutingChoices(t *testing.T) {
 				names := []string{"Portable", "Archive"}
 				for i, label := range names {
 					servers[label] = &musicRemote{t: t, releaseType: "Album", albumMissing: true, scanBeforeResponse: true}
-					c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: label, URL: "http://" + label + ".invalid/base"}, "music-secret")
+					c, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: label, URL: "http://" + label + ".invalid/base"}, "music-secret")
 					require.NoError(t, err)
 					rules = append(rules, map[string]any{"name": label + " albums", "choice": label, "kind": "music", "connectionId": c.ID, "qualityProfileId": 4, "rootFolderPath": []string{"/music", "/other"}[i]})
 				}

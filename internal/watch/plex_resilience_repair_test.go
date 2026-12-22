@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type repairPlex struct {
@@ -80,10 +82,10 @@ func newRepairPlex(t *testing.T) *repairPlex {
 	}))
 	t.Cleanup(remote.Close)
 	var err error
-	f.db, err = store.Open(t.Context(), filepath.Join(t.TempDir(), "repair.db"))
+	f.db, err = storetest.Open(t.Context(), filepath.Join(t.TempDir(), "repair.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.db.Close()) })
-	f.c, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: remote.URL}, "fake")
+	f.c, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: remote.URL}, "fake")
 	require.NoError(t, err)
 	f.svc = New(f.db, zerolog.Nop(), nil)
 	f.svc.now = func() time.Time { return f.at }
@@ -196,7 +198,7 @@ func TestRepairIdentityCadenceAndRecovery(t *testing.T) {
 
 func TestRepairLowestConnectionRecordsOnePlay(t *testing.T) {
 	f := newRepairPlex(t)
-	second, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Second", URL: f.c.URL}, "fake")
+	second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Second", URL: f.c.URL}, "fake")
 	require.NoError(t, err)
 	low, high := f.c, second
 	if low.ID > high.ID {

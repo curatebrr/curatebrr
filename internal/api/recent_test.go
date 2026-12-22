@@ -23,7 +23,9 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/watch"
 )
 
@@ -35,7 +37,7 @@ func (unavailablePosters) TitlePosters(context.Context, []string) (map[string]st
 
 func TestRecentlyAdded(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "recent.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "recent.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(ctx, "owner", "owner", "unused")
@@ -92,12 +94,12 @@ func TestRecentlyAdded(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	plex, err := db.CreateConnection(ctx, store.Connection{Kind: "plex", URL: server.URL, Libraries: []store.Library{
+	plex, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Kind: "plex", URL: server.URL, Libraries: []store.Library{
 		{ID: "1", Type: "movie"}, {ID: "2", Type: "show"}, {ID: "3", Type: "artist"}, {ID: "down", Type: "movie"}, {ID: "private", Type: "movie"},
 	}, SelectedLibraries: []string{"1", "2", "3", "down"}}, "fake")
 	require.NoError(t, err)
 	require.NoError(t, db.RecordPlexGUIDs(ctx, plex.ID, []store.PlexGUID{{LibraryID: "2", Identity: "tvdb:42", GUID: "plex://show/severance"}}, time.Now()))
-	_, err = db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: server.URL, ProfileID: "1", Libraries: []store.Library{
+	_, err = db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Kind: "silo", URL: server.URL, ProfileID: "1", Libraries: []store.Library{
 		{ID: "movies", Type: "movies"}, {ID: "tv", Type: "series"}, {ID: "private", Type: "movies"},
 	}, SelectedLibraries: []string{"movies", "tv"}}, "fake")
 	require.NoError(t, err)

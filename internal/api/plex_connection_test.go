@@ -24,6 +24,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type plexTransport func(*http.Request) (*http.Response, error)
@@ -73,7 +74,7 @@ func TestPlexPINConnectStoresOwnerTokenWithLibrarySelection(t *testing.T) {
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	dbPath := filepath.Join(t.TempDir(), "plex.db")
-	db, err := store.Open(t.Context(), dbPath)
+	db, err := storetest.Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(t.Context(), "owner", "soren", "unchanged-password")
@@ -155,7 +156,7 @@ func TestPlexPINConnectStoresOwnerTokenWithLibrarySelection(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "documented-owner-secret")
 	require.NotContains(t, logs.String(), "documented-owner-secret")
-	db, err = store.Open(t.Context(), dbPath)
+	db, err = storetest.Open(t.Context(), dbPath)
 	require.NoError(t, err)
 	secret, err := db.ConnectionCredential(t.Context(), c.ID)
 	require.NoError(t, err)

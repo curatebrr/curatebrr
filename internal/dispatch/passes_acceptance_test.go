@@ -20,7 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // These acceptance tests cross ingestion, durable storage, dispatch, the real
@@ -93,7 +95,7 @@ func TestAcceptanceRetrySurvivesDatabaseAndServiceRestart(t *testing.T) {
 	require.Equal(t, 2, f.refreshCount())
 	require.NoError(t, f.db.Close())
 	var err error
-	f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	f.newService()
 	f.now = first.Add(2 * time.Hour)
@@ -387,14 +389,14 @@ func newAcceptanceFixture(t *testing.T, kind string, interval time.Duration) *ac
 	dir := t.TempDir()
 	f := &acceptanceFixture{kind: kind, interval: interval, now: time.Date(2026, 11, 5, 12, 0, 0, 0, time.UTC), database: filepath.Join(dir, "acceptance.db"), anchor: filepath.Join(dir, "anchor")}
 	var err error
-	f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.db.Close()) })
 	require.NoError(t, os.WriteFile(f.anchor, nil, 0o600))
-	_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://media.invalid", ProfileID: "admin",
+	_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind, URL: "http://media.invalid", ProfileID: "admin",
 		Mapping: store.PathMapping{From: "/arr", To: "/media"}, Libraries: []store.Library{{ID: "movies", Paths: []string{"/media/Movies"}}}, SelectedLibraries: []string{"movies"}}, "media-token")
 	require.NoError(t, err)
-	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://arr.invalid"}, "arr-token")
+	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://arr.invalid"}, "arr-token")
 	require.NoError(t, err)
 	f.newService()
 	return f
@@ -495,4 +497,44 @@ func (f *acceptanceFixture) refreshCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.refreshes
+}
+
+func TestAcceptancePlexPauseKeepsRetryReceiptAcrossRestart(t *testing.T) {
+	ctx := t.Context()
+	f := newAcceptanceFixture(t, "plex", time.Hour)
+	title := f.title()
+	payload := map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}}
+	f.save(t, 1, "downloadFolderImported", title, payload)
+	f.dispatch(t)
+	f.now = f.now.Add(time.Hour)
+	require.NoError(t, f.service.Pass(ctx, f.now))
+	receipt := f.records(t)[0]
+	require.Equal(t, store.ConfirmationRetry, receipt.State)
+	require.Equal(t, 2, f.refreshCount())
+	pause := func(paused bool) {
+		t.Helper()
+		snap, err := f.db.GroupSettings(ctx, groups.Providers{Anchor: true})
+		require.NoError(t, err)
+		snap.Settings.Connections[receipt.ServerID] = groups.Uses{Refreshes: true, Paused: paused}
+		require.NoError(t, f.db.SaveGroupSettings(ctx, snap, snap.Settings))
+	}
+	pause(true)
+	require.NoError(t, f.db.Close())
+	var err error
+	f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+	require.NoError(t, err)
+	f.newService()
+	f.now = f.now.Add(time.Hour)
+	require.NoError(t, f.service.Pass(ctx, f.now))
+	require.Equal(t, 1, f.reads)
+	require.Equal(t, receipt, f.records(t)[0])
+	pause(false)
+	f.save(t, 1, "downloadFolderImported", title, payload)
+	f.dispatch(t)
+	require.NoError(t, f.service.Pass(ctx, f.now))
+	final := f.records(t)
+	require.Len(t, final, 1)
+	require.Equal(t, store.ConfirmationMismatch, final[0].State)
+	require.Equal(t, receipt.RetryAt, final[0].RetryAt)
+	require.Equal(t, 2, f.refreshCount(), "duplicate delivery must not repeat either refresh")
 }

@@ -19,7 +19,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestAcceptanceLostAnchorBeforeRetryKeepsDeliveryAndSettlementTime(t *testing.T) {
@@ -71,7 +73,7 @@ func TestAcceptanceFailedRetrySurvivesRestartWithoutFalseMismatch(t *testing.T) 
 	require.Equal(t, store.ConfirmationRetry, f.records(t)[0].State)
 	require.NoError(t, f.db.Close())
 	var err error
-	f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	f.service = newRecoveryService(f, f.db, remote)
 	held, err := f.db.HeldRefreshes(t.Context())
@@ -108,7 +110,7 @@ func TestAcceptanceSonarrUsesSeriesIdentityWithTMDBFolder(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			f := newAcceptanceFixture(t, kind, time.Hour)
 			var err error
-			f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.invalid"}, "sonarr-token")
+			f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.invalid"}, "sonarr-token")
 			require.NoError(t, err)
 			title := f.title()
 			title.Path, title.Key = "/arr/Movies/Show {tmdb-7}", "/arr/Movies/Show {tmdb-7}"
@@ -194,7 +196,7 @@ func TestAcceptanceTwoSourcesShareOneRetryWhileDispatcherRuns(t *testing.T) {
 		f.service = newRecoveryService(f, f.db, remote)
 		payload := map[string]any{"data": map[string]string{"importedPath": f.title().Files[0].Path}}
 		f.save(t, 1, "downloadFolderImported", f.title(), payload)
-		second, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://second-arr.invalid"}, "second-token")
+		second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second-arr.invalid"}, "second-token")
 		require.NoError(t, err)
 		f.source = second
 		f.save(t, 1, "downloadFolderImported", f.title(), payload)
@@ -359,7 +361,7 @@ func TestCompareSharesRecoveredRetrySettlement(t *testing.T) {
 			sources := []store.CompareSource{{Connection: source, Before: before, Titles: before}}
 			files := []store.LibraryFile{{LibraryID: "movies", Path: "/media/Movies/Old {tmdb-7}/unknown.mkv", Size: 100}}
 			if difference == "arr-owned" {
-				second, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://second-arr.invalid"}, "token")
+				second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second-arr.invalid"}, "token")
 				require.NoError(t, err)
 				title := store.ArrTitle{ID: 2, Key: unknownPath, Path: known.Folder, Files: []store.ArrFile{{Path: unknownPath, Size: 100}}}
 				require.NoError(t, f.db.SaveArrPoll(t.Context(), second, f.now, nil, []store.ArrTitle{title}, true))
@@ -372,7 +374,7 @@ func TestCompareSharesRecoveredRetrySettlement(t *testing.T) {
 			}
 			require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, sources, files, []store.RefreshConfirmation{unknown}, false, f.now, "2026-11-05", nil, ""))
 			require.NoError(t, f.db.Close())
-			f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+			f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 			require.NoError(t, err)
 			f.service = newRecoveryService(f, f.db, remote)
 			remote.fail = false

@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -28,9 +29,9 @@ func TestRequestWatchedProgress(t *testing.T) {
 	series.Progress = store.SeriesProgress{Total: 3}
 	_, err = f.db.SaveSeriesRequest(t.Context(), series)
 	require.NoError(t, err)
-	server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid"}, "secret")
+	server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid"}, "secret")
 	require.NoError(t, err)
-	plex, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: "http://plex.invalid"}, "secret")
+	plex, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: "http://plex.invalid"}, "secret")
 	require.NoError(t, err)
 	read := func(id string) map[string]any {
 		t.Helper()
@@ -58,6 +59,7 @@ func TestRequestWatchedProgress(t *testing.T) {
 		if kind == "plex" {
 			connection, source = plex, "recorder"
 		}
+		require.NoError(t, f.db.BeginWatchSync(t.Context(), connection, "installation"))
 		require.NoError(t, f.db.SaveWatchPage(t.Context(), connection, "installation", []store.ViewerPlay{{Viewer: store.Viewer{NativeID: viewer, Name: viewer}, Play: store.Play{
 			NativeID: native, ServerKind: kind, ServerID: "installation", Source: source, StartedAt: "2026-12-01T12:00:00.000000000Z", EndedAt: ended, Completed: completed, TMDBID: new(tmdb), TVDBID: new(tvdb), SeasonNumber: new(season), EpisodeNumber: new(episode),
 		}}}, nil, true))

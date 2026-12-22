@@ -16,6 +16,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -56,9 +57,9 @@ func TestReadSelectedUpcomingAlbumSource(t *testing.T) {
 			}))
 			defer remote.Close()
 			f := newMovieAPI(t, http.DefaultTransport)
-			_, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Music", URL: remote.URL}, "lidarr-key")
+			_, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: remote.URL}, "lidarr-key")
 			require.NoError(t, err)
-			_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: remote.URL, Libraries: []store.Library{{ID: "music", Name: "Music", Type: "artist"}}, SelectedLibraries: []string{"music"}}, "plex-key")
+			_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "plex", Name: "Plex", URL: remote.URL, Libraries: []store.Library{{ID: "music", Name: "Music", Type: "artist"}}, SelectedLibraries: []string{"music"}}, "plex-key")
 			require.NoError(t, err)
 			f.router, err = api.NewRouter(auth.New(f.db, false), connections.New(f.db, nil, zerolog.Nop()), api.WithRequests(f.requests.Routes()), api.WithDiscover(f.requests.Discovery()))
 			require.NoError(t, err)

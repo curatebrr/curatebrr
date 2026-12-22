@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -46,7 +47,7 @@ func TestActivityOpen(t *testing.T) {
 						return nil, nil
 					}
 				}))
-				server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "http://" + kind + ".invalid", Libraries: []store.Library{{ID: "chosen", Type: "movie"}}, SelectedLibraries: []string{"chosen"}}, "secret")
+				server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, Name: kind, URL: "http://" + kind + ".invalid", Libraries: []store.Library{{ID: "chosen", Type: "movie"}}, SelectedLibraries: []string{"chosen"}}, "secret")
 				require.NoError(t, err)
 				q := url.Values{"connectionId": {server.ID}, "libraryId": {"chosen"}, "identity": {"tmdb:603"}}
 				if scenario == "legacy revision" || scenario == "token rotated" {
@@ -70,7 +71,7 @@ func TestActivityOpen(t *testing.T) {
 					require.NoError(t, f.db.DeleteConnection(t.Context(), server.ID))
 				}
 				if scenario == "unsupported" {
-					server, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr.invalid"}, "secret")
+					server, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://radarr.invalid"}, "secret")
 					require.NoError(t, err)
 					q.Set("connectionId", server.ID)
 				}

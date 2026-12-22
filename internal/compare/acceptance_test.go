@@ -20,7 +20,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/discord"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type compareFixture struct {
@@ -45,10 +47,10 @@ func newCompareFixture(t *testing.T, movies, series []store.ArrTitle, cards map[
 	f := &compareFixture{t: t, movies: movies, series: series, cards: cards, files: files,
 		now: time.Date(2030, 1, 2, 6, 0, 0, 0, time.FixedZone("EST", -5*60*60))}
 	var err error
-	f.db, err = store.Open(t.Context(), filepath.Join(t.TempDir(), "compare.db"), store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), filepath.Join(t.TempDir(), "compare.db"), store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.db.Close()) })
-	f.server, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.test", ProfileID: "admin",
+	f.server, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.test", ProfileID: "admin",
 		Mapping: store.PathMapping{From: "/arr", To: "/media"},
 		Libraries: []store.Library{
 			{ID: "movies", Type: "movies", Paths: []string{"/media/Movies"}},
@@ -57,13 +59,13 @@ func newCompareFixture(t *testing.T, movies, series []store.ArrTitle, cards map[
 			{ID: "music", Type: "music", Paths: []string{"/media/Music"}},
 		}, SelectedLibraries: []string{"movies", "tv", "music"}}, "silo-key")
 	require.NoError(t, err)
-	f.radarr, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr.test"}, "radarr-key")
+	f.radarr, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://radarr.test"}, "radarr-key")
 	require.NoError(t, err)
-	f.sonarr, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.test"}, "sonarr-key")
+	f.sonarr, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.test"}, "sonarr-key")
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.radarr, f.now, nil, movies, true))
 	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.sonarr, f.now, nil, series, true))
-	_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.test/webhook"}, "")
+	_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.test/webhook"}, "")
 	require.NoError(t, err)
 	return f
 }
@@ -361,7 +363,7 @@ func TestNewArrBackfillProducesOnlyOneAdditionalSummary(t *testing.T) {
 		s := f.service()
 		require.NoError(t, s.Tick(t.Context()))
 		require.Len(t, f.summaries, 1)
-		source, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", URL: "http://sonarr.test"}, "sonarr-key")
+		source, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "sonarr", URL: "http://sonarr.test"}, "sonarr-key")
 		require.NoError(t, err)
 		require.NoError(t, f.db.SaveArrPoll(t.Context(), source, f.now, nil, []store.ArrTitle{}, true))
 		require.NoError(t, s.Tick(t.Context()))

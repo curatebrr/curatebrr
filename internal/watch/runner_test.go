@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestRunnerStartupWakeTickAndCancellation(t *testing.T) {
@@ -55,10 +57,10 @@ func TestRunnerStartupWakeTickAndCancellation(t *testing.T) {
 		}
 	}))
 	defer remote.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "runner.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "runner.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: remote.URL}, "fake")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: remote.URL}, "fake")
 	require.NoError(t, err)
 	service := New(db, zerolog.Nop(), nil)
 	ticks := make(chan time.Time, 1)
@@ -114,10 +116,10 @@ func TestPlexRunnerOwnTickAndWake(t *testing.T) {
 		}
 	}))
 	defer remote.Close()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "plex-runner.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "plex-runner.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: remote.URL}, "fake")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: remote.URL}, "fake")
 	require.NoError(t, err)
 	service := New(db, zerolog.Nop(), nil)
 	ctx, cancel := context.WithCancel(t.Context())
@@ -186,7 +188,7 @@ func TestPollLogLevel(t *testing.T) {
 }
 
 func TestPollLoggedSkipsShutdown(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "shutdown.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "shutdown.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var logs bytes.Buffer

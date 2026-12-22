@@ -27,8 +27,10 @@ import (
 	"github.com/curatebrr/curatebrr/internal/api"
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type requestTransport func(*http.Request) (*http.Response, error)
@@ -86,7 +88,7 @@ func writeEmptyMovieDB(t *testing.T, path string) {
 	emptyMovieDB.once.Do(func() {
 		const name = "empty.db"
 		dir := t.TempDir()
-		db, err := store.Open(t.Context(), filepath.Join(dir, name))
+		db, err := storetest.Open(t.Context(), filepath.Join(dir, name))
 		require.NoError(t, err)
 		require.NoError(t, db.Close())
 		data, err := fs.ReadFile(os.DirFS(dir), name)
@@ -102,13 +104,13 @@ func newMovieAPI(t *testing.T, remote http.RoundTripper, address ...string) *mov
 	f := &movieAPI{t: t, path: filepath.Join(t.TempDir(), "requests.db"), apiKey: "request-owner-api-key", transport: remote}
 	writeEmptyMovieDB(t, f.path)
 	var err error
-	f.db, err = store.Open(t.Context(), f.path)
+	f.db, err = storetest.Open(t.Context(), f.path)
 	require.NoError(t, err)
 	base := "http://radarr.invalid/base"
 	if len(address) > 0 {
 		base = address[0]
 	}
-	f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "Movies", URL: base}, "request-secret")
+	f.connection, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Movies", URL: base}, "request-secret")
 	require.NoError(t, err)
 	f.requests = requests.New(f.db, zerolog.New(&f.logs), remote, requests.WithClock(musicBrainzClock))
 	f.router, err = api.NewRouter(auth.New(f.db, false), connections.New(f.db, nil, zerolog.Nop()), api.WithRequests(f.requests.Routes()), api.WithActivity(http.HandlerFunc(f.requests.Activity)), api.WithActivityOpen(http.HandlerFunc(f.requests.OpenActivity)))
@@ -140,7 +142,7 @@ func (f *movieAPI) restart(options ...store.Option) {
 	f.t.Helper()
 	require.NoError(f.t, f.db.Close())
 	var err error
-	f.db, err = store.Open(f.t.Context(), f.path, options...)
+	f.db, err = storetest.Open(f.t.Context(), f.path, options...)
 	require.NoError(f.t, err)
 	f.requests = requests.New(f.db, zerolog.New(&f.logs), f.transport, requests.WithClock(musicBrainzClock))
 	f.router, err = api.NewRouter(auth.New(f.db, false), connections.New(f.db, nil, zerolog.Nop()), api.WithRequests(f.requests.Routes()), api.WithActivity(http.HandlerFunc(f.requests.Activity)), api.WithActivityOpen(http.HandlerFunc(f.requests.OpenActivity)))

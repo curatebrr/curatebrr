@@ -19,13 +19,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestJellyfinRestrictedConnection(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "jellyfin.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "jellyfin.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	var log bytes.Buffer
@@ -65,8 +67,8 @@ func TestJellyfinRestrictedConnection(t *testing.T) {
 		}
 		return result
 	}
-	const draft = `{"kind":"jellyfin","name":"Lab","url":"https://server.invalid/one","selectedLibraries":["lab"]}`
-	const create = `{"kind":"jellyfin","name":"Lab","url":"https://server.invalid/one","selectedLibraries":["lab"],"credential":"test-secret"}`
+	const draft = `{"uses":{"playback":true},"kind":"jellyfin","name":"Lab","url":"https://server.invalid/one","selectedLibraries":["lab"]}`
+	const create = `{"uses":{"playback":true},"kind":"jellyfin","name":"Lab","url":"https://server.invalid/one","selectedLibraries":["lab"],"credential":"test-secret"}`
 	send("POST", "/libraries", create, 200)
 	send("POST", "/", strings.Replace(create, `["lab"]`, `["hidden"]`, 1), 400)
 	var saved store.Connection
@@ -129,10 +131,10 @@ func TestJellyfinRestrictedConnection(t *testing.T) {
 
 func TestJellyfinTestRejectsReplacedCredentialWithUnchangedHealth(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(ctx, store.Connection{Kind: "jellyfin", URL: "http://example.invalid"}, "original")
+	c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "jellyfin", URL: "http://example.invalid"}, "original")
 	require.NoError(t, err)
 	rotate := false
 	transport := roundTripFunc(func(*http.Request) (*http.Response, error) {
@@ -164,10 +166,10 @@ func (failedJellyfinTest) Test(context.Context, store.Connection, string, connec
 
 func TestJellyfinTestKeepsUntypedErrorsPrivate(t *testing.T) {
 	ctx := t.Context()
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(ctx, store.Connection{Kind: "jellyfin", URL: "http://example.invalid"}, "original")
+	c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "jellyfin", URL: "http://example.invalid"}, "original")
 	require.NoError(t, err)
 	var log bytes.Buffer
 	router := connections.New(db, failedJellyfinTest{}, zerolog.New(&log)).Routes()

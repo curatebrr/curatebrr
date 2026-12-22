@@ -15,19 +15,23 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSQLiteRetainedRecoveryDoesNotStarveNewDownOrRepeatPeers(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "health.db")
-	db, err := store.Open(t.Context(), file)
+	db, err := storetest.Open(t.Context(), file)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: "http://media.invalid"}, "")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
+	require.NoError(t, err)
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
 	require.NoError(t, err)
 	for _, host := range []string{"a.invalid", "b.invalid"} {
-		_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://" + host + "/webhook"}, "")
+		_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://" + host + "/webhook"}, "")
 		require.NoError(t, err)
 	}
 	clock := newClock()
@@ -67,7 +71,7 @@ func TestSQLiteRetainedRecoveryDoesNotStarveNewDownOrRepeatPeers(t *testing.T) {
 	clock.advance(2 * time.Minute)
 	report()
 	require.NoError(t, db.Close())
-	db, err = store.Open(t.Context(), file)
+	db, err = storetest.Open(t.Context(), file)
 	require.NoError(t, err)
 	s = makeService()
 	missing = true

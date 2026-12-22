@@ -16,7 +16,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/webui"
 )
 
@@ -38,12 +40,12 @@ type fixture struct {
 
 func setup(t *testing.T, kind string) fixture {
 	t.Helper()
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "ui.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "ui.db"), storetest.BeforeHistory())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "http://arr"}, "secret")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, Kind: kind, Name: kind, URL: "http://arr"}, "secret")
 	require.NoError(t, err)
-	server, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: "http://plex", Libraries: []store.Library{{ID: "library", Name: "Library", Paths: []string{"/Media"}}}, SelectedLibraries: []string{"library"}}, "secret")
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Plex", URL: "http://plex", Libraries: []store.Library{{ID: "library", Name: "Library", Paths: []string{"/Media"}}}, SelectedLibraries: []string{"library"}}, "secret")
 	require.NoError(t, err)
 	return fixture{db, source, server, webui.New(db, commands{}, anchor(true), "/anchor", 2*time.Minute, 90*time.Minute).Routes(), time.Date(2026, 11, 7, 12, 0, 0, 0, time.UTC)}
 }
@@ -138,7 +140,7 @@ func TestActivityRowsNameTheirTitlePage(t *testing.T) {
 	title := store.ArrTitle{ID: 1, Key: "/Media/Show", Path: "/Media/Show", Name: "Show", ExternalID: "tvdb:42", Files: []store.ArrFile{{Path: "/Media/Show/Season 01/one.mkv", Size: 100}}}
 	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, f.at, []store.ArrEvent{{Type: "downloadFolderImported", TitleID: 1, TitleKey: title.Key, Date: f.at, HistoryID: 1,
 		Payload: json.RawMessage(`{"data":{"importedPath":"/Media/Show/Season 01/one.mkv"}}`)}}, []store.ArrTitle{title}, false))
-	lidarr, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "lidarr", URL: "http://lidarr"}, "secret")
+	lidarr, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, Name: "lidarr", URL: "http://lidarr"}, "secret")
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveLidarrWebhook(t.Context(), lidarr, store.ArrEvent{Type: "Download", Date: f.at.Add(time.Minute), Payload: json.RawMessage(`{"artist":{"mbId":"artist-mbid"}}`)}, []string{"/Media/Album"}))
 	require.NoError(t, f.db.RecordUIRefreshSent(t.Context(), f.server, "/Media/Album", f.at.Add(2*time.Minute), false))
@@ -185,7 +187,7 @@ func TestActivityLidarrTimelineIncludesSentReceipt(t *testing.T) {
 func TestServersShowNoURLCredentialsQueryOrFragment(t *testing.T) {
 	f := setup(t, "radarr")
 	remote := url.URL{Scheme: "http", User: url.UserPassword("owner", "fixture"), Host: "plex.lan:32400", Path: "/base", RawQuery: "X-Plex-Token=fixture", Fragment: "frag"}
-	_, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex Remote", URL: remote.String()}, "secret")
+	_, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Plex Remote", URL: remote.String(), Libraries: []store.Library{{ID: "remote", Name: "Remote", Paths: []string{"/Remote"}}}, SelectedLibraries: []string{"remote"}}, "secret")
 	require.NoError(t, err)
 	var result struct {
 		Items []struct{ Name, URL string }

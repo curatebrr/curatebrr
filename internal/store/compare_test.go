@@ -11,7 +11,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type compareFixture struct {
@@ -27,13 +29,13 @@ type compareFixture struct {
 func newCompareFixture(t *testing.T) compareFixture {
 	t.Helper()
 	name := filepath.Join(t.TempDir(), "compare.db")
-	db, err := store.Open(t.Context(), name)
+	db, err := storetest.Open(t.Context(), name)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	server, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo", Name: "Primary",
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo", Name: "Primary",
 		Libraries: []store.Library{{ID: "movies", Type: "movies", Paths: []string{"/media/Movies"}}}, SelectedLibraries: []string{"movies"}}, "server-token")
 	require.NoError(t, err)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr"}, "arr-token")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://radarr"}, "arr-token")
 	require.NoError(t, err)
 	at := time.Date(2026, 11, 5, 6, 30, 0, 0, time.FixedZone("local", -5*60*60))
 	title := store.ArrTitle{ID: 1, Key: "/media/Movies/One", Name: "One", Path: "/media/Movies/One", ExternalID: "tmdb:1", Files: []store.ArrFile{{Path: "/media/Movies/One/one.mkv", Size: 10}}}
@@ -134,7 +136,7 @@ func TestCompareSummaryReceiptsPersistPerDiscord(t *testing.T) {
 	f := newCompareFixture(t)
 	channels := make([]store.Connection, 0, 2)
 	for range 2 {
-		c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "https://discord.invalid"}, "token")
+		c, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "https://discord.invalid"}, "token")
 		require.NoError(t, err)
 		channels = append(channels, c)
 	}
@@ -151,7 +153,7 @@ func TestCompareSummaryReceiptsPersistPerDiscord(t *testing.T) {
 	}
 	// A separate Store instance reads committed receipts from SQLite, rather
 	// than relying on notifier process memory to suppress another delivery.
-	reopened, err := store.Open(t.Context(), f.path)
+	reopened, err := storetest.Open(t.Context(), f.path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, reopened.Close()) }()
 	for i, channel := range channels {
@@ -167,7 +169,7 @@ func TestCompareSummaryReceiptsPersistPerDiscord(t *testing.T) {
 
 func TestDeletingServerCascadesCompareState(t *testing.T) {
 	f := newCompareFixture(t)
-	channel, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "discord"}, "token")
+	channel, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord"}, "token")
 	require.NoError(t, err)
 	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, f.firstFiles, nil, true, f.at, json.RawMessage(`{}`), "first"))
 	require.NoError(t, f.db.RecordCompareSummary(t.Context(), f.server.ID, "first", channel.ID))

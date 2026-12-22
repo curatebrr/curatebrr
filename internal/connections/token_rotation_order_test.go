@@ -16,6 +16,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type libraryOrderRemote struct {
@@ -36,7 +37,7 @@ func TestTokenOnlyEditThroughHandler(t *testing.T) {
 	} {
 		for _, selected := range []string{`["10","2"]`, `["2","10"]`} {
 			t.Run(name+"/selected "+selected, func(t *testing.T) {
-				db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+				db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, db.Close()) })
 				router := connections.New(db, &libraryOrderRemote{listed: listed}, zerolog.Nop()).Routes()

@@ -14,8 +14,10 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const (
@@ -166,7 +168,7 @@ func mixedRenameHold(t *testing.T, entry string, retry bool) (*acceptanceFixture
 	server, err := f.db.Connection(t.Context(), original.ServerID)
 	require.NoError(t, err)
 	require.NoError(t, f.db.HoldRefresh(t.Context(), server, renameOldFolder, f.now))
-	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://second-arr.invalid"}, "second-token")
+	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second-arr.invalid"}, "second-token")
 	require.NoError(t, err)
 	title := f.title()
 	title.ID = 8
@@ -286,7 +288,7 @@ func TestAcceptanceRenameRetryReceiptSurvivesRestartBeforeLocalCompletion(t *tes
 	require.NoError(t, err)
 	require.Len(t, held, 2)
 	require.NoError(t, f.db.Close())
-	f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+	f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 	require.NoError(t, err)
 	f.service = newRecoveryService(f, f.db, remote)
 	f.now = firstRetry.Add(2 * time.Hour)

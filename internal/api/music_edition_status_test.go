@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -104,9 +105,9 @@ func TestMusicEditionCoverage(t *testing.T) {
 				return radarrResponse(200, string(body)), nil
 			})
 			f := newMovieAPI(t, remote)
-			lidarr, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Lidarr", URL: "http://lidarr.invalid"}, "lidarr-secret")
+			lidarr, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Lidarr", URL: "http://lidarr.invalid"}, "lidarr-secret")
 			require.NoError(t, err)
-			_, err = f.db.CreateConnection(t.Context(), store.Connection{
+			_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true},
 				Kind: "plex", Name: "Plex", URL: "http://plex.invalid",
 				Libraries: []store.Library{{ID: "1", Name: "UK copy", Type: "artist"}, {ID: "2", Name: "Other copy", Type: "artist"}}, SelectedLibraries: []string{"1", "2"},
 			}, "plex-secret")

@@ -20,6 +20,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestAuthenticatedSiloConnectSelectionAndMappedTitle(t *testing.T) {
@@ -43,7 +44,7 @@ func TestAuthenticatedSiloConnectSelectionAndMappedTitle(t *testing.T) {
 	}))
 	defer silo.Close()
 	path := filepath.Join(t.TempDir(), "integrated.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	_, err = db.CreateOwner(t.Context(), "owner", "soren", "unused")
@@ -99,7 +100,7 @@ func TestAuthenticatedSiloConnectSelectionAndMappedTitle(t *testing.T) {
 	response = request(http.MethodPut, "/api/connections/"+c.ID, input)
 	require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 	require.NoError(t, db.Close())
-	db, err = store.Open(t.Context(), path)
+	db, err = storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	reloaded, err := db.Connection(t.Context(), c.ID)
 	require.NoError(t, err)

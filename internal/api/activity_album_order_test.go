@@ -10,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestActivityAlbumsReportEarliestConfirmation(t *testing.T) {
@@ -20,10 +22,11 @@ func TestActivityAlbumsReportEarliestConfirmation(t *testing.T) {
 				t.Fatalf("digest contacted upstream %s", r.URL)
 				return nil, nil
 			}))
+			f.restart(storetest.BeforeHistory())
 			ctx := t.Context()
-			lidarr, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", Name: "Lidarr", URL: "http://lidarr.invalid"}, "key")
+			lidarr, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, Name: "Lidarr", URL: "http://lidarr.invalid"}, "key")
 			require.NoError(t, err)
-			server, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Music", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
+			server, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Music", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
 			require.NoError(t, err)
 			at := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 			group := "22222222-2222-4222-8222-222222222222"
@@ -31,7 +34,7 @@ func TestActivityAlbumsReportEarliestConfirmation(t *testing.T) {
 			require.NoError(t, f.db.SaveLidarrWebhook(ctx, lidarr, store.ArrEvent{Type: "Download", Date: at.Add(-time.Hour), Payload: payload}, []string{"/Music/Artist/Album"}))
 			servers := []store.Connection{server}
 			if scenario == "several servers" || scenario == "earlier server" {
-				second, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Second", URL: "http://second.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "token")
+				second, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Second", URL: "http://second.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "token")
 				require.NoError(t, err)
 				servers = append(servers, second)
 			}
@@ -58,7 +61,7 @@ func TestActivityAlbumsReportEarliestConfirmation(t *testing.T) {
 			case "before":
 				since = at.Add(time.Hour)
 			case "equal":
-				second, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Fraction", URL: "http://fraction.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "token")
+				second, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", Name: "Fraction", URL: "http://fraction.invalid", Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "token")
 				require.NoError(t, err)
 				require.NoError(t, f.db.RecordAlbumRefreshSent(ctx, second, "/Music/Artist/Album", at.Add(-time.Minute), at))
 				checks, err := f.db.AlbumChecks(ctx)

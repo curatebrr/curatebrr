@@ -15,7 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestPollHealthPersistsSanitizedFailureAndClearsOnSuccess(t *testing.T) {
@@ -33,10 +35,10 @@ func TestPollHealthPersistsSanitizedFailureAndClearsOnSuccess(t *testing.T) {
 				}))
 				defer remote.Close()
 				filename := filepath.Join(t.TempDir(), "health.db")
-				db, err := store.Open(t.Context(), filename)
+				db, err := storetest.Open(t.Context(), filename)
 				require.NoError(t, err)
 				defer func() { require.NoError(t, db.Close()) }()
-				c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: remote.URL + "?secret=private-query"}, "private-key")
+				c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, URL: remote.URL + "?secret=private-query"}, "private-key")
 				require.NoError(t, err)
 				poller := arr.New(db, zerolog.Nop(), reviewTransport(func(r *http.Request) (*http.Response, error) {
 					if failed && failure == "transport" {
@@ -74,7 +76,7 @@ func TestPollHealthPersistsSanitizedFailureAndClearsOnSuccess(t *testing.T) {
 				}
 				check(true)
 				require.NoError(t, db.Close())
-				db, err = store.Open(t.Context(), filename)
+				db, err = storetest.Open(t.Context(), filename)
 				require.NoError(t, err)
 				check(true)
 				failed = false

@@ -13,7 +13,7 @@ import (
 func TestDailyScanAfterUsesConfiguredTimeZone(t *testing.T) {
 	location, err := time.LoadLocation("America/New_York")
 	require.NoError(t, err)
-	s, err := Open(t.Context(), filepath.Join(t.TempDir(), "daily.db"), WithLocation(location))
+	s, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "daily.db"), WithLocation(location))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	// The daily read lands just after 05:00 New York time.

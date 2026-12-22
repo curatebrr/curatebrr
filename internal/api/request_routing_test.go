@@ -10,6 +10,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -98,7 +99,7 @@ func newMovieRouting(t *testing.T) *movieRouting {
 		}
 	}))
 	var err error
-	f.second, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "UHD", URL: "http://uhd.invalid/base"}, "uhd-secret")
+	f.second, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "radarr", Name: "UHD", URL: "http://uhd.invalid/base"}, "uhd-secret")
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveTMDBKey(t.Context(), "fixture-key"))
 	for _, id := range []string{f.connection.ID, f.second.ID} {
@@ -252,9 +253,9 @@ func TestSeriesRoutingPreservesSeasonScope(t *testing.T) {
 		return anime.remote(r)
 	}))
 	require.NoError(t, f.db.SaveTMDBKey(t.Context(), "fixture-key"))
-	tv, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://tv.invalid"}, "tv-secret")
+	tv, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://tv.invalid"}, "tv-secret")
 	require.NoError(t, err)
-	target, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "Anime", URL: "http://sonarr.invalid/base"}, "request-secret")
+	target, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "Anime", URL: "http://sonarr.invalid/base"}, "request-secret")
 	require.NoError(t, err)
 	f.setRoutes(
 		store.RequestRule{Name: "Other TV", Kind: "tv", Anime: new(false), ConnectionID: tv.ID},
@@ -305,9 +306,9 @@ func TestSeriesRoutingDetectsOmittedType(t *testing.T) {
 				}
 				return upstream.remote(r)
 			}))
-			tv, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
+			tv, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
 			require.NoError(t, err)
-			_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "Other", URL: "http://other.invalid"}, "other")
+			_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "Other", URL: "http://other.invalid"}, "other")
 			require.NoError(t, err)
 			require.NoError(t, f.db.SaveSeriesDefaults(t.Context(), tv.ID, store.RequestDefaults{
 				RequestTarget: store.RequestTarget{QualityProfileID: 4, RootFolderPath: "/tv"},
@@ -460,7 +461,7 @@ func TestSeriesRoutingIndependentChoices(t *testing.T) {
 				{Name: "Projector", Choice: "Loft", Kind: "tv", RequestTarget: store.RequestTarget{QualityProfileID: 7, RootFolderPath: "/tv/override"}},
 			}
 			for i, host := range hosts {
-				c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: rules[i].Choice, URL: "http://" + host + "/base"}, "request-secret")
+				c, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: rules[i].Choice, URL: "http://" + host + "/base"}, "request-secret")
 				require.NoError(t, err)
 				rules[i].ConnectionID = c.ID
 			}
@@ -521,7 +522,7 @@ func TestMovieRoutingExternalAddAfterRejection(t *testing.T) {
 func TestSeriesRoutingExternalAddAfterRejection(t *testing.T) {
 	upstream := newSonarrFixture(t, false, "standard")
 	f := newMovieAPI(t, requestTransport(upstream.remote))
-	tv, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
+	tv, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
 	require.NoError(t, err)
 	f.setRoutes(store.RequestRule{Name: "TV", Kind: "tv", ConnectionID: tv.ID, RequestTarget: store.RequestTarget{QualityProfileID: 4, RootFolderPath: "/tv"}})
 	input := map[string]any{"connectionId": tv.ID, "tvdbId": 1234, "seriesType": "standard"}

@@ -10,7 +10,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestTitlePosters(t *testing.T) {
@@ -32,10 +34,10 @@ func TestTitlePosters(t *testing.T) {
 		{name: "an unreadable title keeps its poster", later: []store.ArrTitle{{ID: 1, FilesUnavailable: true}}, want: map[string]string{"tmdb:1": arrival}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "posters.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "posters.db"))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr"}, "arr-token")
+			source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://radarr"}, "arr-token")
 			require.NoError(t, err)
 			// Title 2 had no poster image in the arr, so it has no stored poster.
 			require.NoError(t, db.SaveArrPoll(t.Context(), source, at, nil, []store.ArrTitle{movie(1, arrival), movie(2, "")}, true))
@@ -50,7 +52,7 @@ func TestTitlePosters(t *testing.T) {
 }
 
 func TestTitlePostersWithoutIdentities(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "posters.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "posters.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	got, err := db.TitlePosters(t.Context(), nil)

@@ -16,7 +16,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // perfStore holds total plays, one every seven minutes back from now, across Silo and Plex,
@@ -25,7 +27,7 @@ import (
 // CURATEBRR_PLAYS_PERF_DB names the database file.
 func perfStore(t *testing.T, total int) *store.Store {
 	t.Helper()
-	db, err := store.Open(t.Context(), cmp.Or(os.Getenv("CURATEBRR_PLAYS_PERF_DB"), filepath.Join(t.TempDir(), "plays.db")))
+	db, err := storetest.Open(t.Context(), cmp.Or(os.Getenv("CURATEBRR_PLAYS_PERF_DB"), filepath.Join(t.TempDir(), "plays.db")))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
@@ -39,7 +41,7 @@ func perfStore(t *testing.T, total int) *store.Store {
 	}
 	servers := map[string]server{}
 	for _, kind := range []string{"silo", "plex"} {
-		c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "http://" + kind + ".test"}, "fake")
+		c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: kind, Name: kind, URL: "http://" + kind + ".test"}, "fake")
 		require.NoError(t, err)
 		require.NoError(t, db.BeginWatchSync(t.Context(), c, kind+"-server"))
 		servers[kind] = server{c, kind + "-server", nil}

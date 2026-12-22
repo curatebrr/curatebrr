@@ -34,7 +34,7 @@ func TestRulesRequireReselectionAfterReplacement(t *testing.T) {
 	require.NoError(t, f.db.DeleteConnection(t.Context(), f.connection.ID))
 	w = f.call("GET", path, nil, true)
 	require.Contains(t, w.Body.String(), `"destinationChanged":true`)
-	require.Equal(t, 400, f.call("PUT", path, input, true).Code)
+	require.Equal(t, 409, f.call("PUT", path, input, true).Code)
 }
 
 func TestRuleRequiresKnownTMDBLanguage(t *testing.T) {

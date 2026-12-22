@@ -1,3 +1,4 @@
+import { ownerGroups } from "@/test/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { act, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -54,6 +55,7 @@ function visit(page: "sign-in" | "household" | "account", providers: Provider[],
       return Response.json({
         setupRequired: false,
         authenticated: state.authenticated,
+        groups: state.authenticated && page === "account" ? ownerGroups() : undefined,
         requester:
           state.authenticated && page !== "account" ? { username: "alex", movies: true, tv: false } : undefined,
       })

@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -131,7 +132,7 @@ func TestManagedSeriesTags(t *testing.T) {
 		}
 		return server.remote(r)
 	}))
-	tv, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
+	tv, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid/base"}, "request-secret")
 	require.NoError(t, err)
 	f.serveTags("sonarr.invalid", "/base/api/v3/tag")
 	rule := store.RequestRule{Name: "TV", Kind: "tv", ConnectionID: tv.ID, Tags: []store.RequestTag{{ID: 2, Label: "shared"}}}

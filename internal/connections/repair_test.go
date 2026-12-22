@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -41,10 +43,10 @@ func TestPUTCredentialRequiresSameOrigin(t *testing.T) {
 		{name: "new credential", storedURL: "http://old.invalid", requestURL: "http://new.invalid", credential: new("replacement-secret"), allowed: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			stored, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: tc.storedURL}, "stored-secret")
+			stored, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", URL: tc.storedURL}, "stored-secret")
 			require.NoError(t, err)
 			var requests []*http.Request
 			remote := connections.HTTPRemote{SiloTimeout: time.Second, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

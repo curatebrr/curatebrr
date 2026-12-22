@@ -14,7 +14,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // Source-derived variants, not recordings. Payload fields follow Lidarr/Lidarr
@@ -22,6 +24,7 @@ import (
 // Webhook/WebhookBase.cs and WebhookRenamedTrackFile.cs.
 func TestLidarrFolderSelectionAndIgnoredNotifications(t *testing.T) {
 	db := reviewStore(t)
+	storetest.RefreshTarget(t, db)
 	credentials := &store.WebhookCredentials{Username: "webhook", PasswordHash: webhookPasswordHash()}
 	poller := arr.New(db, zerolog.Nop(), nil)
 	router := chi.NewRouter()
@@ -46,7 +49,7 @@ func TestLidarrFolderSelectionAndIgnoredNotifications(t *testing.T) {
 		{"invalid second path is atomic", `{"eventType":"Rename","renamedTrackFiles":[{"previousPath":"/Music/Artist/Album/01.flac","path":"relative/01.flac"}]}`, 400, nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid", Webhook: credentials}, "key")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", URL: "http://lidarr.invalid", Webhook: credentials}, "key")
 			require.NoError(t, err)
 			req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, "/webhooks/arr/"+c.ID, strings.NewReader(test.payload))
 			req.SetBasicAuth("webhook", "webhook-password")
@@ -68,7 +71,8 @@ func TestLidarrInFlightWebhookCannotWriteAfterSourceChange(t *testing.T) {
 	for _, change := range []string{"replace", "replace and restore", "delete"} {
 		t.Run(change, func(t *testing.T) {
 			db := reviewStore(t)
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://first.invalid",
+			storetest.RefreshTarget(t, db)
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", URL: "http://first.invalid",
 				Webhook: &store.WebhookCredentials{Username: "webhook", PasswordHash: webhookPasswordHash()}}, "key")
 			require.NoError(t, err)
 			poller := arr.New(db, zerolog.Nop(), nil)
@@ -110,7 +114,11 @@ func TestLidarrInFlightWebhookCannotWriteAfterSourceChange(t *testing.T) {
 			}
 			unblock()
 			w := <-done
-			require.Equal(t, http.StatusConflict, w.Code, w.Body.String())
+			want := http.StatusConflict
+			if change == "delete" {
+				want = http.StatusNoContent
+			}
+			require.Equal(t, want, w.Code, w.Body.String())
 			events, err := db.ArrEvents(t.Context(), c.ID)
 			require.NoError(t, err)
 			require.Equal(t, before, events, "stale webhook and source changes preserve prior event rows")

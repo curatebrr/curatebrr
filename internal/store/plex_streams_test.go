@@ -9,14 +9,16 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestPlexPollAtomicReplacement(t *testing.T) {
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "plex.db"))
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "plex.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(ctx, Connection{Kind: "plex", Name: "Plex", URL: "http://localhost"}, "fake")
+	c, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: "http://localhost"}, "fake")
 	require.NoError(t, err)
 	row := PlexStream{ConnectionID: c.ID, SessionID: "stream", SessionKey: "1", RatingKey: "track", LastSeenAt: "2026-01-01T00:00:10.000000000Z", LastState: "playing", FirstMissingAt: new("2026-01-01T00:00:20.000000000Z"), MissedPolls: 1, Viewer: Viewer{NativeID: "42", Name: "Shared"}, Play: Play{ServerKind: "plex", ServerID: "machine", Source: "recorder", StartedAt: "2026-01-01T00:00:00.000000000Z", Measured: new(true)}, PositionLag: 7.5, PositionStalled: true, UncountedStart: 2.5, PositionInterrupted: true, ReclaimablePause: 5}
 	require.NoError(t, db.SavePlexPoll(ctx, c, "machine", c.ID, []PlexStream{row}, nil))

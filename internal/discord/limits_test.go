@@ -20,17 +20,19 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func testNotifier(t *testing.T, handler http.HandlerFunc) *Notifier {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "curatebrr.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "curatebrr.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	connection, err := db.CreateConnection(t.Context(), store.Connection{Kind: "discord", Name: "Discord", URL: server.URL}, "")
+	connection, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", Name: "Discord", URL: server.URL}, "")
 	require.NoError(t, err)
 	return New(db, connection.ID, nil)
 }

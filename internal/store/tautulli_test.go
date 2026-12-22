@@ -8,15 +8,17 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestTautulliGUIDsAcrossPlexConnections(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	music, err := db.CreateConnection(t.Context(), Connection{Kind: "plex", URL: "http://plex.invalid"}, "token")
+	music, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: "http://plex.invalid"}, "token")
 	require.NoError(t, err)
-	video, err := db.CreateConnection(t.Context(), Connection{Kind: "plex", URL: "http://plex.invalid", Libraries: []Library{{ID: "movies"}}}, "token")
+	video, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: "http://plex.invalid", Libraries: []Library{{ID: "movies"}}}, "token")
 	require.NoError(t, err)
 	require.NoError(t, db.SavePlexPoll(t.Context(), video, "machine", video.ID, nil, nil))
 	require.NoError(t, db.RecordPlexGUIDs(t.Context(), video.ID, []PlexGUID{{LibraryID: "movies", Identity: "tmdb:19", GUID: "plex://movie/stable"}}, time.Now()))
@@ -32,10 +34,10 @@ func TestTautulliGUIDsAcrossPlexConnections(t *testing.T) {
 }
 
 func TestRepairImportDoesNotDelayViewerRename(t *testing.T) {
-	db, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+	db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), Connection{Kind: "plex", URL: "http://plex.invalid"}, "key")
+	c, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: "http://plex.invalid"}, "key")
 	require.NoError(t, err)
 	require.NoError(t, db.BeginWatchSync(t.Context(), c, "server"))
 	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -64,10 +66,11 @@ func TestTautulliDatasetBinding(t *testing.T) {
 		{"new dataset starts over", "http://tautulli.invalid/other", 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			db, err := Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+			db, err := openTestStore(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			source, err := db.CreateConnection(t.Context(), Connection{Kind: "tautulli", URL: "http://tautulli.invalid"}, "key")
+			recordServer(t, db, "plex", "machine")
+			source, err := db.CreateConnection(t.Context(), Connection{Uses: &groups.Uses{Playback: true}, Kind: "tautulli", URL: "http://tautulli.invalid"}, "key")
 			require.NoError(t, err)
 			require.NoError(t, db.StartTautulli(t.Context(), source))
 			state, err := db.TautulliImport(t.Context(), source.ID)

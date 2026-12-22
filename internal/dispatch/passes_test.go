@@ -17,7 +17,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestDeletedFolderWaitsForConfiguredScanBoundary(t *testing.T) {
@@ -67,13 +69,13 @@ func newPassFixture(t *testing.T, options ...store.Option) *passFixture {
 	dir := t.TempDir()
 	var err error
 	f.dbPath = filepath.Join(dir, "passes.db")
-	f.db, err = store.Open(t.Context(), f.dbPath, append(options, store.WithClock(func() time.Time { return f.now }))...)
+	f.db, err = storetest.Open(t.Context(), f.dbPath, append(options, store.WithClock(func() time.Time { return f.now }))...)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, f.db.Close()) })
-	_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo.invalid", ProfileID: "admin",
+	_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo.invalid", ProfileID: "admin",
 		Libraries: []store.Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "silo-token")
 	require.NoError(t, err)
-	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://radarr.invalid"}, "arr-token")
+	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", URL: "http://radarr.invalid"}, "arr-token")
 	require.NoError(t, err)
 	anchor := filepath.Join(dir, "anchor")
 	require.NoError(t, os.WriteFile(anchor, nil, 0o600))

@@ -11,7 +11,7 @@ import (
 
 func TestRequesterPermissionChanges(t *testing.T) {
 	ctx := t.Context()
-	s, err := Open(ctx, filepath.Join(t.TempDir(), "requesters.db"))
+	s, err := openTestStore(ctx, filepath.Join(t.TempDir(), "requesters.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, s.Close()) })
 	_, err = s.CreateOwner(ctx, "owner", "owner", "fixture")

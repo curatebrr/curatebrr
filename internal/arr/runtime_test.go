@@ -17,6 +17,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestFullyStoppedPollRestoresInventoryOnceAcrossRestart(t *testing.T) {
@@ -58,14 +59,14 @@ func TestFullyStoppedPollRestoresInventoryOnceAcrossRestart(t *testing.T) {
 				assert.NoError(t, json.NewEncoder(w).Encode(response))
 			}))
 			defer remote.Close()
-			db, err := store.Open(ctx, file, store.WithClock(func() time.Time { return now }))
+			db, err := storetest.Open(ctx, file, store.WithClock(func() time.Time { return now }))
 			require.NoError(t, err)
-			source, err := db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Movies", URL: remote.URL}, "key")
+			source, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Movies", URL: remote.URL}, "key")
 			require.NoError(t, err)
-			server, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Movies server", URL: "http://silo.test", SelectedLibraries: []string{"1"}, Libraries: []store.Library{{ID: "1", Paths: []string{"/Movies"}}}}, "key")
+			server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Movies server", URL: "http://silo.test", SelectedLibraries: []string{"1"}, Libraries: []store.Library{{ID: "1", Paths: []string{"/Movies"}}}}, "key")
 			require.NoError(t, err)
 			require.NoError(t, db.SaveArrPoll(ctx, source, now, nil, nil, true))
-			other, err := db.CreateConnection(ctx, store.Connection{Kind: "silo", Name: "Other server", URL: "http://other.test", SelectedLibraries: server.SelectedLibraries, Libraries: server.Libraries}, "other")
+			other, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Other server", URL: "http://other.test", SelectedLibraries: server.SelectedLibraries, Libraries: server.Libraries}, "other")
 			require.NoError(t, err)
 			choose := func(paused bool) {
 				snap, err := db.GroupSettings(ctx, groups.Providers{})
@@ -84,7 +85,7 @@ func TestFullyStoppedPollRestoresInventoryOnceAcrossRestart(t *testing.T) {
 			now = resume
 			choose(false)
 			require.NoError(t, db.Close())
-			db, err = store.Open(ctx, file)
+			db, err = storetest.Open(ctx, file)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			service := arr.New(db, zerolog.Nop(), nil)

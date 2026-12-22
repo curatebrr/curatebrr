@@ -9,18 +9,20 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestRequestListDoesNotCombineCatalogAndTitleFromDifferentComparisons(t *testing.T) {
 	ctx := t.Context()
 	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
-	db, err := store.Open(ctx, filepath.Join(t.TempDir(), "catalog.db"), store.WithLocation(time.UTC), store.WithClock(func() time.Time { return now }))
+	db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "catalog.db"), store.WithLocation(time.UTC), store.WithClock(func() time.Time { return now }))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	source, err := db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Movies", URL: "http://radarr.invalid"}, "secret")
+	source, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Movies", URL: "http://radarr.invalid"}, "secret")
 	require.NoError(t, err)
-	server, err := db.CreateConnection(ctx, store.Connection{
+	server, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true},
 		Kind: "plex", Name: "Cinema", URL: "http://plex.invalid",
 		Libraries: []store.Library{{ID: "video", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"video"},
 	}, "secret")

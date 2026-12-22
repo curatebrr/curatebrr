@@ -19,8 +19,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/connections"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type pinRemote struct {
@@ -32,10 +34,10 @@ func TestPlexRejectsConflictingCredentialsBeforeAuthorization(t *testing.T) {
 	for _, endpoint := range []string{"/", "/libraries", "/saved", "/saved/libraries"} {
 		for _, credential := range []string{"explicit-secret", ""} {
 			t.Run(endpoint+"/"+credential, func(t *testing.T) {
-				db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+				db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 				require.NoError(t, err)
 				t.Cleanup(func() { require.NoError(t, db.Close()) })
-				saved, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Original", URL: "https://plex.invalid"}, "original-secret")
+				saved, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Original", URL: "https://plex.invalid"}, "original-secret")
 				require.NoError(t, err)
 				target := strings.Replace(endpoint, "saved", saved.ID, 1)
 				method := http.MethodPost
@@ -87,10 +89,10 @@ func TestPlexRejectsConflictingCredentialsBeforeAuthorization(t *testing.T) {
 }
 
 func TestSavedPlexLibraryDiscoveryUsesStoredCredential(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "libraries.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "libraries.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	saved, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: "https://plex.invalid", Libraries: []store.Library{{ID: "old", Name: "Old Music", Paths: []string{"/old"}}}, SelectedLibraries: []string{"old"}}, "owner-secret")
+	saved, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", Name: "Plex", URL: "https://plex.invalid", Libraries: []store.Library{{ID: "old", Name: "Old Music", Paths: []string{"/old"}}}, SelectedLibraries: []string{"old"}}, "owner-secret")
 	require.NoError(t, err)
 	remote := &pinRemote{}
 	router := connections.New(db, remote, zerolog.Nop()).Routes()
@@ -133,7 +135,7 @@ func (*pinRemote) Test(context.Context, store.Connection, string, connections.Pr
 }
 
 func TestPlexSaveReusesLibraryAuthorizationAfterPINExpires(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	remote := &pinRemote{}
@@ -205,7 +207,7 @@ func (r *replacingPINRemote) PINToken(_ context.Context, pin plex.PIN) (string, 
 }
 
 func TestPlexNewSignInReplacesPendingAuthorizationAndSaveClearsIt(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	remote := &replacingPINRemote{claimed: make(map[plex.PIN]bool)}
@@ -274,7 +276,7 @@ func (r *blockingPINRemote) PINToken(ctx context.Context, _ plex.PIN) (string, e
 }
 
 func TestCancelledPlexLibraryRequestDoesNotRepeatOrCancelSharedExchange(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	remote := &blockingPINRemote{started: make(chan struct{}), release: make(chan struct{})}
@@ -312,7 +314,7 @@ func TestCancelledPlexLibraryRequestDoesNotRepeatOrCancelSharedExchange(t *testi
 }
 
 func TestPlexNewSignInDoesNotRepeatInFlightExchange(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	remote := &blockingPINRemote{started: make(chan struct{}), release: make(chan struct{})}
@@ -381,7 +383,7 @@ func (r *overlappingSaveRemote) Libraries(ctx context.Context, _ store.Connectio
 }
 
 func TestOlderPlexSaveCannotConsumeNewLibraryAuthorization(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "connections.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	remote := &overlappingSaveRemote{

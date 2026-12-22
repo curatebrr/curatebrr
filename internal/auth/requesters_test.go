@@ -167,7 +167,7 @@ func TestSwitchingToRequesterDropsPendingPlexSignIn(t *testing.T) {
 	back := request(t, h.router, http.MethodPost, "/auth/sign-in", credentials, guest, "")
 	require.Equal(t, http.StatusOK, back.Code)
 	require.JSONEq(t, anonymousStatus, request(t, h.router, http.MethodGet, "/auth/status", "", guest, "").Body.String())
-	require.JSONEq(t, `{"authenticated":true,"setupRequired":false}`, request(t, h.router, http.MethodGet, "/auth/status", "", back.Result().Cookies()[0], "").Body.String())
+	requireOwnerResponse(t, `{"authenticated":true,"setupRequired":false}`, request(t, h.router, http.MethodGet, "/auth/status", "", back.Result().Cookies()[0], "").Body.String())
 }
 
 func TestPlexCannotSignInAsRequester(t *testing.T) {

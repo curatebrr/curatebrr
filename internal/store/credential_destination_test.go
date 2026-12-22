@@ -7,12 +7,13 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
 func TestReplacementDiscordGetsActiveDown(t *testing.T) {
 	f := newCompareFixture(t)
-	target, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "discord"}, "http://old.invalid/webhook")
+	target, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "discord"}, "http://old.invalid/webhook")
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveServerHealth(t.Context(), f.server, store.ServerHealth{Unhealthy: true, OutageID: "active"}))
 	rows, err := f.db.OutageDeliveries(t.Context(), f.server, "active")

@@ -16,12 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
 func TestRefreshNowRestartsOnlyRequestedMismatch(t *testing.T) {
 	f, row := manualMismatch(t)
-	other, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://other.invalid", ProfileID: "admin",
+	other, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://other.invalid", ProfileID: "admin",
 		Libraries: []store.Library{{ID: "movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "other-token")
 	require.NoError(t, err)
 	targets, err := f.db.RefreshTargets(t.Context(), other, row.Folder, nil)
@@ -143,7 +144,8 @@ func TestManualRefreshRetiredAfterLibraryDeselectionRestoresMismatch(t *testing.
 	require.NoError(t, f.service.RefreshNow(t.Context(), before.ServerID, store.UIRefreshTitleID(before)))
 	server, err := f.db.Connection(t.Context(), before.ServerID)
 	require.NoError(t, err)
-	server.SelectedLibraries = nil
+	server.Libraries = append(server.Libraries, store.Library{ID: "tv", Paths: []string{"/TV"}})
+	server.SelectedLibraries = []string{"tv"}
 	_, err = f.db.UpdateConnection(t.Context(), server, nil)
 	require.NoError(t, err)
 	f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), nil,

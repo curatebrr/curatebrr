@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -197,7 +198,7 @@ func TestHouseholdSourceAndDestination(t *testing.T) {
 			source, err := f.db.HouseholdSource(ctx, kind)
 			require.NoError(t, err)
 			require.Equal(t, f.connection.ID, source.ConnectionID)
-			c, err := f.db.CreateConnection(ctx, store.Connection{Kind: arrKind(kind), Name: "Other", URL: "http://second.invalid"}, "fixture")
+			c, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: arrKind(kind), Name: "Other", URL: "http://second.invalid"}, "fixture")
 			require.NoError(t, err)
 			other := &approvalArr{tags: []store.RequestTag{{ID: 1, Label: "different"}}}
 			f.service.transport = approvalDestinations{"home.invalid": f.arr, "second.invalid": other}
@@ -263,7 +264,7 @@ func TestHouseholdAutomaticSeriesRouting(t *testing.T) {
 			f := approvalSetup(t, "tv")
 			ctx := t.Context()
 			require.NoError(t, f.db.SetRequestPermissions(ctx, f.one, store.RequestPermissions{Enabled: true, TV: true, AutoTV: true}))
-			c, err := f.db.CreateConnection(ctx, store.Connection{Kind: "sonarr", Name: "Alternate", URL: "http://second.invalid"}, "fixture")
+			c, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "sonarr", Name: "Alternate", URL: "http://second.invalid"}, "fixture")
 			require.NoError(t, err)
 			other := &approvalArr{alternatives: true, tags: []store.RequestTag{{ID: 1, Label: "animation"}}}
 			f.service.transport = householdSeriesLookup{approvalDestinations{"home.invalid": f.arr, "second.invalid": other}, kind}
@@ -530,7 +531,7 @@ func TestHouseholdRerouteRequiresReview(t *testing.T) {
 				ctx := t.Context()
 				f := approvalSetup(t, kind)
 				require.NoError(t, f.db.SaveHouseholdSource(ctx, kind, store.HouseholdSource{ConnectionID: f.connection.ID, Generation: f.connection.ArrGeneration}))
-				c, err := f.db.CreateConnection(ctx, store.Connection{Kind: arrKind(kind), Name: "Other", URL: "http://second.invalid"}, "fixture")
+				c, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true}, Kind: arrKind(kind), Name: "Other", URL: "http://second.invalid"}, "fixture")
 				require.NoError(t, err)
 				other := &approvalArr{}
 				f.service.transport = approvalDestinations{"home.invalid": f.arr, "second.invalid": other}

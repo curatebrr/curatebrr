@@ -23,6 +23,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 	"github.com/curatebrr/curatebrr/internal/watch"
 	"github.com/curatebrr/curatebrr/internal/webui"
 )
@@ -37,14 +38,16 @@ type uiAnchor struct{ present bool }
 func (a *uiAnchor) AnchorState(context.Context) (bool, error) { return a.present, nil }
 
 func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "ui.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "ui.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	_, err = db.CreateOwner(t.Context(), "owner", "owner", "unused")
 	require.NoError(t, err)
 	digest := sha256.Sum256([]byte("ui-api-key"))
 	require.NoError(t, db.RotateAPIKey(t.Context(), "owner", hex.EncodeToString(digest[:])))
-	server, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo:8080", ProfileID: "admin", Libraries: []store.Library{{ID: "movies", Name: "Movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "ui-server-secret")
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo:8080", ProfileID: "admin", Libraries: []store.Library{{ID: "movies", Name: "Movies", Paths: []string{"/Movies"}}}, SelectedLibraries: []string{"movies"}}, "ui-server-secret")
+	require.NoError(t, err)
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Radarr", URL: "http://radarr:7878"}, "arr-secret")
 	require.NoError(t, err)
 	commands := &uiCommands{}
 	anchor := &uiAnchor{present: true}
@@ -77,8 +80,6 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	router.ServeHTTP(anonymous, httptest.NewRequestWithContext(t.Context(), http.MethodGet, missing, nil))
 	require.Equal(t, http.StatusUnauthorized, anonymous.Code)
 	require.Equal(t, http.StatusNotFound, request(http.MethodGet, missing).Code)
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "Radarr", URL: "http://radarr:7878"}, "arr-secret")
-	require.NoError(t, err)
 	require.Equal(t, http.StatusNotFound, request(http.MethodGet, "/api/servers/"+source.ID+"/libraries").Code)
 	now := time.Now().UTC()
 	folder := "/Movies/Arrival"
@@ -136,7 +137,7 @@ func TestUIRoutesProtectReadsCommandsAndStream(t *testing.T) {
 	require.Equal(t, targets[0].Seen, mismatches.Items[0].Actual)
 	require.Equal(t, http.StatusAccepted, request("POST", "/api/mismatches/"+mismatches.Items[0].ID+"/refresh").Code)
 	require.Equal(t, 1, commands.refresh)
-	lidarr, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Lidarr", URL: "http://lidarr:8686"}, "music-secret")
+	lidarr, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, Name: "Lidarr", URL: "http://lidarr:8686"}, "music-secret")
 	require.NoError(t, err)
 	require.NoError(t, db.SaveLidarrWebhook(t.Context(), lidarr, store.ArrEvent{Type: "Download", Date: now, Payload: json.RawMessage(`{"isUpgrade":true}`)}, []string{folder}))
 	require.NoError(t, db.RecordUIRefreshSent(t.Context(), server, folder, now, false))

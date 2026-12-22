@@ -11,6 +11,7 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -62,7 +63,7 @@ func TestTitleLibraryIdentity(t *testing.T) {
 				source := f.connection
 				if series {
 					var err error
-					source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "secret")
+					source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", Name: "TV", URL: "http://sonarr.invalid"}, "secret")
 					require.NoError(t, err)
 				}
 				if kind == "silo" {
@@ -71,7 +72,7 @@ func TestTitleLibraryIdentity(t *testing.T) {
 						libraryType = "series"
 					}
 				}
-				server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: kind, Name: kind, URL: "http://" + kind + ".invalid", Libraries: []store.Library{{ID: "chosen", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
+				server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: kind, Name: kind, URL: "http://" + kind + ".invalid", Libraries: []store.Library{{ID: "chosen", Type: libraryType, Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
 				require.NoError(t, err)
 				title := store.ArrTitle{ID: 31, Key: "/media/arr/title", Path: "/media/arr/title", ExternalID: identity, Files: []store.ArrFile{{Path: "/media/arr/title/different.mkv", Size: 99}}}
 				require.NoError(t, f.db.SaveArrPoll(t.Context(), source, time.Now(), nil, []store.ArrTitle{title}, true))
@@ -138,7 +139,7 @@ func TestTitleLibraryIdentityKeepsUnknownHonest(t *testing.T) {
 				require.Equal(t, http.MethodGet, r.Method)
 				return radarrResponse(503, `{}`), nil
 			}))
-			server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "chosen", Type: "movies", Paths: []string{"/media"}}, {ID: "other", Type: "movies", Paths: []string{"/other"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
+			server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "chosen", Type: "movies", Paths: []string{"/media"}}, {ID: "other", Type: "movies", Paths: []string{"/other"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
 			require.NoError(t, err)
 			library := "chosen"
 			if row.unselected {
@@ -194,7 +195,7 @@ func TestTitleIdentityDoesNotReplaceCurrentFileAgreement(t *testing.T) {
 			require.NoError(t, err)
 			title := store.ArrTitle{ID: 31, Key: "/media/Title", Path: "/media/Title", ExternalID: "tmdb:969681", Files: []store.ArrFile{{Path: "/media/Title/current.mkv", Size: 42}}}
 			require.NoError(t, f.db.SaveArrPoll(t.Context(), f.connection, time.Now(), nil, []store.ArrTitle{title}, true))
-			server, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "chosen", Type: "movies", Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
+			server, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "chosen", Type: "movies", Paths: []string{"/media"}}}, SelectedLibraries: []string{"chosen"}}, "secret")
 			require.NoError(t, err)
 			filePath := "/media/Library/other.mkv"
 			if sameFile {

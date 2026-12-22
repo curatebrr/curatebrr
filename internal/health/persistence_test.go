@@ -14,20 +14,24 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestSQLiteFailedRecoveredIsReportedUntilAcknowledgedAfterRestart(t *testing.T) {
 	for _, kind := range []string{"silo", "plex"} {
 		t.Run(kind, func(t *testing.T) {
 			file := filepath.Join(t.TempDir(), "health.db")
-			db, err := store.Open(t.Context(), file)
+			db, err := storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://media.invalid"}, "")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 			require.NoError(t, err)
-			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind, Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
+			require.NoError(t, err)
+			_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 			require.NoError(t, err)
 			clock := newClock()
 			present := false
@@ -73,7 +77,7 @@ func TestSQLiteFailedRecoveredIsReportedUntilAcknowledgedAfterRestart(t *testing
 			require.True(t, available, "Discord failure cannot hold recovered refreshes")
 			require.Equal(t, 2, attempts, "one POST per health report")
 			require.NoError(t, db.Close())
-			db, err = store.Open(t.Context(), file)
+			db, err = storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			s = makeService()
 			require.NoError(t, s.Check(t.Context()))
@@ -88,7 +92,7 @@ func TestSQLiteFailedRecoveredIsReportedUntilAcknowledgedAfterRestart(t *testing
 			require.Equal(t, 4, attempts, "later health report retries when the persisted deadline is due")
 			require.NoError(t, s.Check(t.Context()))
 			require.NoError(t, db.Close())
-			db, err = store.Open(t.Context(), file)
+			db, err = storetest.Open(t.Context(), file)
 			require.NoError(t, err)
 			s = makeService()
 			require.NoError(t, s.Check(t.Context()))
@@ -103,12 +107,14 @@ func TestSQLiteFailedRecoveredIsReportedUntilAcknowledgedAfterRestart(t *testing
 func TestSQLitePendingRecoveredClearsAfterLastDiscordConnectionDeleted(t *testing.T) {
 	for _, kind := range []string{"silo", "plex"} {
 		t.Run(kind, func(t *testing.T) {
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "health.db"))
 			require.NoError(t, err)
 			defer func() { require.NoError(t, db.Close()) }()
-			c, err := db.CreateConnection(t.Context(), store.Connection{Kind: kind, URL: "http://media.invalid"}, "")
+			_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 			require.NoError(t, err)
-			discord, err := db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+			c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind, Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://media.invalid"}, "")
+			require.NoError(t, err)
+			discord, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 			require.NoError(t, err)
 			clock := newClock()
 			present := false
@@ -171,11 +177,13 @@ func TestSQLitePendingRecoveredClearsAfterLastDiscordConnectionDeleted(t *testin
 
 func TestSQLiteOutageSurvivesRestartAndCredentialRotation(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "health.db")
-	db, err := store.Open(t.Context(), file)
+	db, err := storetest.Open(t.Context(), file)
 	require.NoError(t, err)
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "silo", URL: "http://silo.invalid"}, "original")
+	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Uses: &groups.Uses{Refreshes: true}}, "key")
 	require.NoError(t, err)
-	_, err = db.CreateConnection(t.Context(), store.Connection{Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}, URL: "http://silo.invalid"}, "original")
+	require.NoError(t, err)
+	_, err = db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "discord", URL: "http://discord.invalid/webhook"}, "")
 	require.NoError(t, err)
 	clock := newClock()
 	present := false
@@ -201,7 +209,7 @@ func TestSQLiteOutageSurvivesRestartAndCredentialRotation(t *testing.T) {
 	first := h.OutageID
 	require.NotEmpty(t, first)
 	require.NoError(t, db.Close())
-	db, err = store.Open(t.Context(), file)
+	db, err = storetest.Open(t.Context(), file)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	s = makeService()

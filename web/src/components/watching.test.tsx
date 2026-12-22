@@ -1,3 +1,4 @@
+import { ownerGroups } from "@/test/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
@@ -142,7 +143,7 @@ function serve(
       const [route, search] = url.split("?")
       const data =
         route === "/auth/status"
-          ? { setupRequired: false, authenticated: true }
+          ? { setupRequired: false, authenticated: true, groups: ownerGroups({ "silo-1": "silo", "plex-1": "plex" }) }
           : route === "/api/auth/me"
             ? { username: "owner" }
             : route === "/api/servers"

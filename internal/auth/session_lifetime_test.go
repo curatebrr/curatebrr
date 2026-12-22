@@ -16,7 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const (
@@ -67,7 +67,7 @@ func storedToken(cookie *http.Cookie) string {
 func plexHarness(t *testing.T) (*accountsHarness, string) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "plex.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	return accountsWithDB(t, db), path

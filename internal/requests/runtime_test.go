@@ -74,7 +74,7 @@ func TestPauseDuringApproval(t *testing.T) {
 func TestHouseholdUsesOnlyEligibleLookup(t *testing.T) {
 	ctx := t.Context()
 	f := approvalSetup(t, "movie")
-	other, err := f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", Name: "Other", URL: "http://other.invalid"}, "fixture")
+	other, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "radarr", Name: "Other", URL: "http://other.invalid"}, "fixture")
 	require.NoError(t, err)
 	f.choose(t, func(s groups.Settings) { s.Connections[other.ID] = groups.Uses{Refreshes: true} })
 	a, err := f.service.requestHousehold(ctx, f.one, householdAsk("movie", "first"))
@@ -157,7 +157,7 @@ func TestSharedLidarrReads(t *testing.T) {
 	f := approvalSetup(t, "movie")
 	ctx := t.Context()
 	plex := f.statusServer(t, "plex")
-	music, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", Name: "Music", URL: "http://music.invalid", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "fixture")
+	music, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Name: "Music", URL: "http://music.invalid", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}}, "fixture")
 	require.NoError(t, err)
 	var calls []string
 	f.service.transport = runtimeTransport(func(r *http.Request) (*http.Response, error) {
@@ -203,7 +203,7 @@ func TestSharedLidarrReads(t *testing.T) {
 func TestWaitingMusicResumesAfterPause(t *testing.T) {
 	f := approvalSetup(t, "movie")
 	ctx := t.Context()
-	music, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", Name: "Music", URL: "http://music.invalid"}, "fixture")
+	music, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Name: "Music", URL: "http://music.invalid"}, "fixture")
 	require.NoError(t, err)
 	record, err := f.db.BeginMusicRequest(ctx, store.MusicRequest{OwnerID: "owner", ConnectionID: music.ID, ArrGeneration: music.ArrGeneration, ArtistMbid: "band"})
 	require.NoError(t, err)
@@ -358,7 +358,7 @@ func TestWatchedUsesRecordingServers(t *testing.T) {
 func TestArtworkRequiresMatchingPlexUse(t *testing.T) {
 	ctx := t.Context()
 	f := approvalSetup(t, "movie")
-	plex, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", Name: "Music", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "2", Type: "artist"}}, SelectedLibraries: []string{"2"}}, "fixture")
+	plex, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true, Playback: true}, Kind: "plex", Name: "Music", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "2", Type: "artist"}}, SelectedLibraries: []string{"2"}}, "fixture")
 	require.NoError(t, err)
 	var calls []string
 	f.service.transport = runtimeTransport(func(r *http.Request) (*http.Response, error) {

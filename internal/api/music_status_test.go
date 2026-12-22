@@ -13,6 +13,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -309,7 +310,7 @@ func TestReadMusicLibraryStatus(t *testing.T) {
 			})
 			f := newMovieAPI(t, remote)
 			lidarrURL := url.URL{Scheme: "http", Host: "lidarr.invalid", User: url.UserPassword("owner", "lidarr-password"), Path: "/base", RawQuery: "token=lidarr-url-secret"}
-			lidarr, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", Name: "Music", URL: lidarrURL.String()}, "music-secret")
+			lidarr, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "lidarr", Name: "Music", URL: lidarrURL.String()}, "music-secret")
 			require.NoError(t, err)
 			kind := "artist"
 			if row.oldLibraryType {
@@ -320,11 +321,11 @@ func TestReadMusicLibraryStatus(t *testing.T) {
 				selected = append(selected, "2")
 			}
 			plexURL := url.URL{Scheme: "http", Host: "plex.invalid", User: url.UserPassword("owner", "password"), Path: "/base", RawQuery: "X-Plex-Token=url-secret"}
-			plex, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex music", URL: plexURL.String(), Libraries: []store.Library{{ID: "1", Name: "Music", Type: kind}, {ID: "2", Name: "More music", Type: "artist"}, {ID: "3", Name: "Unselected", Type: "artist"}}, SelectedLibraries: selected}, "plex-secret")
+			plex, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "plex", Name: "Plex music", URL: plexURL.String(), Libraries: []store.Library{{ID: "1", Name: "Music", Type: kind}, {ID: "2", Name: "More music", Type: "artist"}, {ID: "3", Name: "Unselected", Type: "artist"}}, SelectedLibraries: selected}, "plex-secret")
 			require.NoError(t, err)
 			serverIDs := []string{plex.ID}
 			if row.secondServer {
-				another, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Other Plex", URL: "http://plex-two.invalid/base", Libraries: []store.Library{{ID: "1", Name: "Music", Type: "artist"}}, SelectedLibraries: []string{"1"}}, "plex-secret")
+				another, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "plex", Name: "Other Plex", URL: "http://plex-two.invalid/base", Libraries: []store.Library{{ID: "1", Name: "Music", Type: "artist"}}, SelectedLibraries: []string{"1"}}, "plex-secret")
 				require.NoError(t, err)
 				serverIDs = append(serverIDs, another.ID)
 			}

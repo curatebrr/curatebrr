@@ -8,14 +8,16 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestRuleReplacementPreservesOrderOnFailure(t *testing.T) {
 	ctx := t.Context()
-	db, err := Open(ctx, filepath.Join(t.TempDir(), "rules.db"))
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "rules.db"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	c, err := db.CreateConnection(ctx, Connection{Kind: "sonarr", URL: "http://tv.invalid", Name: "TV"}, "fixture")
+	c, err := db.CreateConnection(ctx, Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "sonarr", URL: "http://tv.invalid", Name: "TV"}, "fixture")
 	require.NoError(t, err)
 	rules := []RequestRule{
 		{Name: "Korean", Kind: "tv", OriginalLanguage: "ko", Anime: new(false), ConnectionID: c.ID, Choice: "Home", Tags: []RequestTag{{ID: 7, Label: "family"}, {ID: 11, Label: "classic"}}, RequestTarget: RequestTarget{QualityProfileID: 7, RootFolderPath: "/tv"}},

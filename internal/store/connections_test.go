@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func connectionProofDir(t *testing.T) string {
@@ -28,7 +29,7 @@ func connectionProofDir(t *testing.T) string {
 func TestConnectionsPersistEncryptedCredentials(t *testing.T) {
 	dir := connectionProofDir(t)
 	path := filepath.Join(dir, "persistence.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	c := store.Connection{Kind: "silo", Name: "Primary", URL: "http://silo:8080", ProfileID: "owner-profile",
 		Mapping:           store.PathMapping{From: "/arr/library/", To: "/server/library/"},
@@ -55,7 +56,7 @@ func TestConnectionsPersistEncryptedCredentials(t *testing.T) {
 	require.NoError(t, err)
 	require.NotContains(t, string(data), "connection-proof-original-secret")
 	require.NotContains(t, string(data), replacement)
-	db, err = store.Open(t.Context(), path)
+	db, err = storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	read, err := db.Connection(t.Context(), created.ID)
@@ -75,7 +76,7 @@ func TestConnectionsPersistEncryptedCredentials(t *testing.T) {
 func TestConnectionURLsDoNotLeakSecrets(t *testing.T) {
 	dir := connectionProofDir(t)
 	path := filepath.Join(dir, "urls.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	const marker = "connection-proof-url-secret"
 	radarr := url.URL{Scheme: "http", Host: "arr.invalid:7878", Path: "/proxy",

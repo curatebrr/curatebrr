@@ -17,6 +17,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/auth"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 const (
@@ -40,7 +41,7 @@ type profileHarness struct {
 func newProfileHarness(t *testing.T, transport http.RoundTripper) *profileHarness {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "profiles.db")
-	db, err := store.Open(t.Context(), path)
+	db, err := storetest.Open(t.Context(), path)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
 	h := &profileHarness{db: db, dbPath: path, clock: &clock{now: time.Now()}, log: &lockedLog{}, publicURL: "https://example.com"}

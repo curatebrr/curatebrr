@@ -18,7 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 // testTautulliInterval replaces the one-second production pacing, which the tautulli package proves.
@@ -27,7 +29,7 @@ const testTautulliInterval = time.Millisecond
 func TestTautulliImport(t *testing.T) {
 	for _, scenario := range []string{"recorder cutoff", "no recorder", "failed page", "mismatch", "failed Plex history", "open stream"} {
 		t.Run(scenario, func(t *testing.T) {
-			db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
+			db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "watch.db"))
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, db.Close()) })
 			failPage := scenario == "failed page"
@@ -117,7 +119,7 @@ func TestTautulliImport(t *testing.T) {
 				assert.NoError(t, json.MarshalWrite(w, response))
 			}))
 			defer upstream.Close()
-			pc, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: upstream.URL + "/plex", Libraries: []store.Library{{ID: "1"}}}, "plex-key")
+			pc, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "plex", URL: upstream.URL + "/plex", Libraries: []store.Library{{ID: "1"}}}, "plex-key")
 			require.NoError(t, err)
 			require.NoError(t, db.RecordPlexGUIDs(t.Context(), pc.ID, []store.PlexGUID{{LibraryID: "1", Identity: "tmdb:19", GUID: "plex://movie/stable"}}, time.Now()))
 			if scenario == "recorder cutoff" || scenario == "open stream" {
@@ -129,7 +131,7 @@ func TestTautulliImport(t *testing.T) {
 					require.NoError(t, db.SaveWatchPage(t.Context(), pc, "server", []store.ViewerPlay{{Viewer: store.Viewer{NativeID: "42", Name: "Current name"}, Play: p}}, nil, true))
 				}
 			}
-			source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "tautulli", URL: upstream.URL + "/tautulli"}, "private-api-key")
+			source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "tautulli", URL: upstream.URL + "/tautulli"}, "private-api-key")
 			require.NoError(t, err)
 			require.NoError(t, db.StartTautulli(t.Context(), source))
 			svc := New(db, zerolog.New(&log), nil, WithTautulliRequestInterval(testTautulliInterval))
@@ -221,7 +223,7 @@ func TestTautulliImport(t *testing.T) {
 				}
 			}
 			if scenario == "no recorder" {
-				another, e := db.CreateConnection(t.Context(), store.Connection{Kind: "tautulli", URL: upstream.URL + "/tautulli"}, "private-api-key")
+				another, e := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "tautulli", URL: upstream.URL + "/tautulli"}, "private-api-key")
 				require.NoError(t, e)
 				require.NoError(t, db.StartTautulli(t.Context(), another))
 				require.NoError(t, svc.Poll(t.Context(), another.ID))

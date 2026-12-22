@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -49,7 +50,7 @@ func multipleMixedRetries(t *testing.T, entry string) (*acceptanceFixture, *rena
 	server, err := f.db.Connection(t.Context(), retries[0].ServerID)
 	require.NoError(t, err)
 	require.NoError(t, f.db.HoldRefresh(t.Context(), server, renameOldFolder, f.now))
-	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", URL: "http://third-arr.invalid"}, "third-token")
+	f.source, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://third-arr.invalid"}, "third-token")
 	require.NoError(t, err)
 	ordinary := f.title()
 	ordinary.ID = 9

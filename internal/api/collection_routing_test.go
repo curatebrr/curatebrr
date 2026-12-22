@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -24,7 +25,7 @@ func TestCollectionRoutingPreflight(t *testing.T) {
 	}{
 		{"mixed languages", 409, 0},
 		{"seed disappears", 200, 0},
-		{"added sibling", 200, 200},
+		{"added sibling", 404, 200},
 		{"replaced sibling", 200, 200},
 		{"managed elsewhere", 200, 200},
 		{"monitored elsewhere", 200, 200},
@@ -99,7 +100,7 @@ func TestCollectionRoutingPreflight(t *testing.T) {
 							_, err := f.db.UpdateConnection(t.Context(), second, nil)
 							require.NoError(t, err)
 						case "added sibling":
-							_, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "Another", URL: "http://another.invalid"}, "fixture")
+							_, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "radarr", Name: "Another", URL: "http://another.invalid"}, "fixture")
 							require.NoError(t, err)
 						case "replaced sibling":
 							f.connection.URL = "http://replacement.invalid"
@@ -140,7 +141,7 @@ func TestCollectionRoutingPreflight(t *testing.T) {
 				return nil, nil
 			}))
 			var err error
-			second, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "radarr", Name: "Korean", URL: "http://second.invalid/base"}, "fixture")
+			second, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true}, Kind: "radarr", Name: "Korean", URL: "http://second.invalid/base"}, "fixture")
 			require.NoError(t, err)
 			require.NoError(t, f.db.SaveTMDBKey(t.Context(), "fixture"))
 			require.NoError(t, f.db.SaveRequestRules(t.Context(), []store.RequestRule{{Kind: "movie", Name: "Korean", RequestTarget: store.RequestTarget{QualityProfileID: 7}, OriginalLanguage: "ko", ConnectionID: second.ID}}))
@@ -149,22 +150,35 @@ func TestCollectionRoutingPreflight(t *testing.T) {
 				managed[1] = true
 				input["live"] = true
 			}
-			preview := f.call("POST", "/api/requests/preview", input, true)
-			require.Equal(t, 200, preview.Code, preview.Body.String())
-			var route struct {
-				Token string `json:"routeToken"`
+			preview := func() {
+				t.Helper()
+				delete(input, "routeToken")
+				result := f.call("POST", "/api/requests/preview", input, true)
+				require.Equal(t, 200, result.Code, result.Body.String())
+				var route struct {
+					Token string `json:"routeToken"`
+				}
+				require.NoError(t, json.Unmarshal(result.Body.Bytes(), &route))
+				require.NotEmpty(t, route.Token)
+				require.Empty(t, writes)
+				input["routeToken"] = route.Token
 			}
-			require.NoError(t, json.Unmarshal(preview.Body.Bytes(), &route))
-			require.NotEmpty(t, route.Token)
-			require.Empty(t, writes)
+			preview()
 			delete(input, "live")
-			input["routeToken"] = route.Token
 			if scenario == "mixed languages" {
 				secondLanguage = "en"
 			}
 			submitting = true
 			response := f.call("POST", "/api/requests", input, true)
 			require.Equal(t, tc.first, response.Code, response.Body.String())
+			if scenario == "added sibling" {
+				require.JSONEq(t, `{"error":"arr connection unavailable"}`, response.Body.String())
+				require.Empty(t, writes)
+				require.JSONEq(t, "[]", f.call("GET", "/api/requests", nil, true).Body.String())
+				preview()
+				response = f.call("POST", "/api/requests", input, true)
+				require.Equal(t, 200, response.Code, response.Body.String())
+			}
 			if tc.first == 502 {
 				require.Contains(t, response.Body.String(), "Korean")
 			}

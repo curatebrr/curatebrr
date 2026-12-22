@@ -1,3 +1,5 @@
+import { ownerGroups } from "@/test/groups"
+import { GroupContext } from "@/lib/groups"
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterContextProvider } from "@tanstack/react-router"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
@@ -99,9 +101,11 @@ function openDialog(
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <RouterContextProvider router={createAppRouter(createMemoryHistory())}>
-      <QueryClientProvider client={client}>
-        <RequestDialog kind="movie" id={movie.tmdbId} connectionId={source.id} onClose={() => {}} />
-      </QueryClientProvider>
+      <GroupContext.Provider value={ownerGroups({ source: "radarr", destination: "radarr" })}>
+        <QueryClientProvider client={client}>
+          <RequestDialog kind="movie" id={movie.tmdbId} connectionId={source.id} onClose={() => {}} />
+        </QueryClientProvider>
+      </GroupContext.Provider>
     </RouterContextProvider>
   )
   return { previews, submissions, reads, catalog }

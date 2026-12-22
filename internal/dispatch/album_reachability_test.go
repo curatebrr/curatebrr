@@ -21,8 +21,10 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/requests"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 type confirmationCatalog struct {
@@ -138,12 +140,12 @@ func newReachabilityFixture(t *testing.T, catalog *confirmationCatalog) reachabi
 		_, _ = w.Write(data)
 	}))
 	t.Cleanup(lidarr.Close)
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "albums.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "albums.db"), storetest.BeforeHistory())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
-	source, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: lidarr.URL}, "key")
+	source, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: lidarr.URL}, "key")
 	require.NoError(t, err)
-	server, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", URL: plex.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
+	server, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "plex", URL: plex.URL, Libraries: []store.Library{{ID: "music", Type: "artist", Paths: []string{"/Music"}}}, SelectedLibraries: []string{"music"}}, "token")
 	require.NoError(t, err)
 	anchor := filepath.Join(t.TempDir(), "mounted.bin")
 	require.NoError(t, os.WriteFile(anchor, nil, 0o600))

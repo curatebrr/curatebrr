@@ -11,14 +11,17 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestLidarrIntentsKeepLatestActivityAcrossOutOfOrderCommits(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "lidarr.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "lidarr.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
-	c, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://lidarr.invalid"}, "key")
+	storetest.RefreshTarget(t, db)
+	c, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://lidarr.invalid"}, "key")
 	require.NoError(t, err)
 	latest := time.Date(2026, 11, 4, 10, 1, 0, 0, time.UTC)
 	folders := []string{"/Music/Artist/Album"}
@@ -45,7 +48,7 @@ func TestLidarrIntentsKeepLatestActivityAcrossOutOfOrderCommits(t *testing.T) {
 	require.JSONEq(t, `{"latest":true}`, string(events[0].Payload))
 	// Different kinds and source connections must not overwrite one another.
 	require.NoError(t, db.SaveLidarrWebhook(t.Context(), c, store.ArrEvent{Type: "Rename", Date: latest, Payload: json.RawMessage(`{}`)}, folders))
-	other, err := db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://other.invalid"}, "key")
+	other, err := db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "lidarr", Webhook: &store.WebhookCredentials{Username: "test", PasswordHash: "fixture"}, URL: "http://other.invalid"}, "key")
 	require.NoError(t, err)
 	require.NoError(t, db.SaveLidarrWebhook(t.Context(), other, store.ArrEvent{Type: "Download", Date: latest, Payload: json.RawMessage(`{}`)}, folders))
 	events, err = db.ArrEvents(t.Context(), c.ID)

@@ -17,6 +17,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -111,10 +112,10 @@ func TestProjectVideoProgressFromEvidence(t *testing.T) {
 			owner, err := f.db.OwnerID(t.Context())
 			require.NoError(t, err)
 			poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
-			siloConnection, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+			siloConnection, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
 			if row.phase == "plex" {
-				_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Name: "Plex", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+				_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "plex", Name: "Plex", URL: "http://plex.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 				require.NoError(t, err)
 			}
 			anchor := filepath.Join(t.TempDir(), "anchor")
@@ -290,9 +291,9 @@ func TestKeepSuccessOutcomesInUI(t *testing.T) {
 				return radarrResponse(200, `[]`), nil
 			})
 			f := newMovieAPI(t, remote)
-			_, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "discord", Name: "Discord", URL: "https://discord.com/api/webhooks/123"}, "https://discord.com/api/webhooks/123/test-token")
+			_, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "discord", Name: "Discord", URL: "https://discord.com/api/webhooks/123"}, "https://discord.com/api/webhooks/123/test-token")
 			require.NoError(t, err)
-			_, err = f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
+			_, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: []store.Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "secret")
 			require.NoError(t, err)
 			poll := arr.New(f.db, zerolog.Nop(), remote, arr.WithRequests(f.requests))
 			require.NoError(t, poll.Poll(t.Context(), f.connection.ID))
@@ -420,6 +421,7 @@ func TestProjectRequestedTVCompletionScope(t *testing.T) {
 			f = newMovieAPI(t, remote, "http://sonarr.invalid/base")
 			c := f.connection
 			c.Kind = "sonarr"
+			c.Uses = &groups.Uses{Requests: true, Refreshes: true}
 			var err error
 			f.connection, err = f.db.UpdateConnection(t.Context(), c, nil)
 			require.NoError(t, err)
@@ -435,7 +437,7 @@ func TestProjectRequestedTVCompletionScope(t *testing.T) {
 				libraries = append(libraries, store.Library{ID: "other", Paths: []string{"/other"}})
 				selected = append(selected, "other")
 			}
-			siloConnection, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: libraries, SelectedLibraries: selected}, "secret")
+			siloConnection, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Requests: true, Refreshes: true}, Kind: "silo", Name: "Silo", URL: "http://silo.invalid", Libraries: libraries, SelectedLibraries: selected}, "secret")
 			require.NoError(t, err)
 			anchor := filepath.Join(t.TempDir(), "anchor")
 			require.NoError(t, os.WriteFile(anchor, nil, 0600))

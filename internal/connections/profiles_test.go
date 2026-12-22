@@ -17,6 +17,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func registryRequest(t *testing.T, router http.Handler, method, target string, input any) *httptest.ResponseRecorder {
@@ -31,7 +32,7 @@ func registryRequest(t *testing.T, router http.Handler, method, target string, i
 }
 
 func TestSiloProfileDiscoveryAndSavedSelection(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "profiles.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "profiles.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	var requests []string
@@ -89,7 +90,7 @@ func TestSiloProfileDiscoveryAndSavedSelection(t *testing.T) {
 }
 
 func TestArrWebhookSetupMetadataReflectsStoredCredentials(t *testing.T) {
-	db, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "webhooks.db"))
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "webhooks.db"))
 	require.NoError(t, err)
 	defer func() { require.NoError(t, db.Close()) }()
 	router := connections.New(db, nil, zerolog.Nop(), connections.WithPublicURL("https://curatebrr.example/")).Routes()

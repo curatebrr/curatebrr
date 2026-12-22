@@ -14,6 +14,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/dispatch"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestNoPathConfirmationIsDroppedOnceAcrossPassesAndRestart(t *testing.T) {
@@ -57,7 +58,7 @@ func TestNoPathConfirmationIsDroppedOnceAcrossPassesAndRestart(t *testing.T) {
 			require.NoError(t, f.service.Pass(t.Context(), f.now.Add(time.Hour)))
 
 			require.NoError(t, f.db.Close())
-			f.db, err = store.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+			f.db, err = storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
 			require.NoError(t, err)
 			newService()
 			require.NoError(t, f.service.Pass(t.Context(), f.now.Add(2*time.Hour)))

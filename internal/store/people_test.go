@@ -112,6 +112,7 @@ func TestJoinViewersRules(t *testing.T) {
 
 func TestPersonSuggestionsMatchNamesAndNeverJoin(t *testing.T) {
 	s := statsStore(t, "silo", "plex")
+	recordServer(t, s, "plex", "plex-2")
 	_, err := s.db.ExecContext(t.Context(), `INSERT INTO watch_viewers(id,server_kind,server_id,native_id,name,first_seen_at,last_seen_at) VALUES
  (7,'silo','silo-1','soren','SOREN','2026-01-01','2026-12-11'),(8,'plex','plex-1','mara','Ma ra','2026-01-01','2026-12-11'),
  (9,'silo','silo-1','lu-2','Lu','2026-01-01','2026-12-11'),(10,'plex','plex-2','soren','soren','2026-01-01','2026-12-11')`)

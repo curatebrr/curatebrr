@@ -1,3 +1,6 @@
+import { applySources } from "@/lib/outside-sources"
+import { ownerGroups } from "@/test/groups"
+import { GroupContext } from "@/lib/groups"
 import { watchSessionChanges } from "@/lib/auth"
 import { serverOptions } from "@/lib/ui-api"
 import { AppLogo } from "@/components/app-logo"
@@ -42,20 +45,35 @@ const activity = {
   arrs: ["Radarr"],
   servers: [{ id: "silo", name: "Silo" }],
 }
+const workspaceGroups = ownerGroups({
+  "radarr/one": "radarr",
+  "lidarr/one": "lidarr",
+  archive: "lidarr",
+  waiting: "silo",
+  empty: "silo",
+})
+const browserSources = ["selected", ...[...Object.keys(workspaceGroups.resolved.sources), "library"].sort()].join(",")
 function serve(extra: (path: string, init?: RequestInit) => unknown = () => undefined) {
+  applySources(browserSources)
   const requests: { path: string; method: string; body: unknown }[] = []
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
       const path = String(input)
       requests.push({ path, method: init?.method || "GET", body: init?.body ? JSON.parse(String(init.body)) : null })
+      if (path === "/api/groups")
+        return Response.json(workspaceGroups, { headers: { "Curatebrr-Sources": browserSources } })
       const result = extra(path, init) ?? (path === "/api/requests/approvals" ? [] : undefined)
       if (result instanceof Response) return result
       const data =
         result !== undefined
           ? result
           : path === "/auth/status"
-            ? { setupRequired: false, authenticated: true }
+            ? {
+                setupRequired: false,
+                authenticated: true,
+                groups: workspaceGroups,
+              }
             : path === "/api/auth/me"
               ? { username: "owner" }
               : path.startsWith("/api/ui/activity?")
@@ -1475,6 +1493,8 @@ test("connection edits omit blank secrets, tests call the API and removal requir
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   const update = requests.find(request => request.method === "PUT")
   expect(update?.body).toEqual({
+    groupVersion: "saved",
+    uses: { requests: true, refreshes: true, playback: false, paused: false, recentlyAdded: false },
     kind: "radarr",
     name: "Movies",
     url: "http://radarr:7878",
@@ -1846,9 +1866,11 @@ test("Requests lists every saved kind, and opens each on its title page", async 
   fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
   await screen.findByText("7 of 7 requests")
   const cover = screen.getByRole("img", { name: "Discovery poster" })
-  expect(cover.getAttribute("src")).toBe("/api/music-art/album/release?name=Discovery&artistId=artist")
+  expect(cover.getAttribute("src")).toBe(
+    `/api/music-art/album/release?name=Discovery&artistId=artist&sources=${encodeURIComponent(browserSources)}`
+  )
   expect(screen.getByRole("img", { name: "Daft Punk poster" }).getAttribute("src")).toBe(
-    "/api/music-art/artist/artist?name=Daft+Punk"
+    `/api/music-art/artist/artist?name=Daft+Punk&sources=${encodeURIComponent(browserSources)}`
   )
   fireEvent.error(cover)
   expect(cover.getAttribute("src")).toBe("https://art.example/discovery.jpg")
@@ -2131,29 +2153,31 @@ test("series type changes the resolved defaults and is sent with a TV request", 
   vi.stubGlobal("fetch", fetcher)
   render(
     <RouterContextProvider router={createAppRouter(createMemoryHistory())}>
-      <QueryClientProvider client={client}>
-        <TitleRequest
-          connection={{ ...savedConnection, id: "sonarr", kind: "sonarr" }}
-          title={{
-            kind: "tv",
-            series: {
-              id: 0,
-              tvdbId: 1234,
-              title: "Anime title",
-              titleSlug: "anime",
-              year: 2026,
-              overview: "",
-              seriesType: "anime",
-              monitored: false,
-              monitorNewItems: "none",
-              qualityProfileId: 0,
-              rootFolderPath: "",
-              seasons: [{ seasonNumber: 1, monitored: false }],
-            },
-          }}
-          onSubmitted={() => {}}
-        />
-      </QueryClientProvider>
+      <GroupContext.Provider value={ownerGroups()}>
+        <QueryClientProvider client={client}>
+          <TitleRequest
+            connection={{ ...savedConnection, id: "sonarr", kind: "sonarr" }}
+            title={{
+              kind: "tv",
+              series: {
+                id: 0,
+                tvdbId: 1234,
+                title: "Anime title",
+                titleSlug: "anime",
+                year: 2026,
+                overview: "",
+                seriesType: "anime",
+                monitored: false,
+                monitorNewItems: "none",
+                qualityProfileId: 0,
+                rootFolderPath: "",
+                seasons: [{ seasonNumber: 1, monitored: false }],
+              },
+            }}
+            onSubmitted={() => {}}
+          />
+        </QueryClientProvider>
+      </GroupContext.Provider>
     </RouterContextProvider>
   )
   expect(await screen.findByLabelText("Series type")).toHaveProperty("value", "anime")
@@ -2764,7 +2788,7 @@ test("a request link shows that request on the artist page, and the switcher sho
     /^\/api\/music-art\/album\/release-group\?/
   )
   expect((await screen.findByRole("img", { name: "Daft Punk poster" })).getAttribute("src")).toBe(
-    "/api/music-art/artist/artist-mbid?name=Daft+Punk"
+    `/api/music-art/artist/artist-mbid?name=Daft+Punk&sources=${encodeURIComponent(browserSources)}`
   )
   expect(block.textContent).toContain("Lidarr did not monitor this release.")
   expect(block.textContent).not.toContain("monitored.")
@@ -2949,7 +2973,12 @@ test.each(["sidebar", "account"])(
         signedOut = true
         return {}
       }
-      if (path === "/auth/status") return { authenticated: !signedOut, setupRequired: false }
+      if (path === "/auth/status")
+        return {
+          authenticated: !signedOut,
+          setupRequired: false,
+          groups: signedOut ? undefined : workspaceGroups,
+        }
     })
     await screen.findByRole("heading", { name: "Activity" })
     await act(async () => {
