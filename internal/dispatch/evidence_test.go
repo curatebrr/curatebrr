@@ -891,13 +891,14 @@ func TestMismatchAfterRejectedImport(t *testing.T) {
 			miss := store.RefreshConfirmation{ServerID: plex.ID, ServerRevision: plex.Revision, ConnectionID: f.source.ID, SourceKind: f.source.Kind,
 				LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files,
 				State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now}
+			var silo store.Connection
 			switch change {
 			case "same file":
 				save(2)
 			case "held with new target":
 				compare(plex, false, miss)
 			default:
-				silo, err := f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: plex.Mapping, Libraries: plex.Libraries, SelectedLibraries: plex.SelectedLibraries}, "fixture")
+				silo, err = f.db.CreateConnection(ctx, store.Connection{Kind: "silo", URL: "http://silo.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: plex.Mapping, Libraries: plex.Libraries, SelectedLibraries: plex.SelectedLibraries}, "fixture")
 				require.NoError(t, err)
 				compare(silo, false)
 				compare(plex, false, miss)
@@ -921,6 +922,24 @@ func TestMismatchAfterRejectedImport(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, f.service.RefreshNow(ctx, plex.ID, id), store.ErrNotMismatch)
+			if change == "held with reused target" {
+				// If the arr returns to the first file, a retired receipt
+				// cannot cover the new miss or suppress its first send.
+				title = f.title()
+				compare(silo, false)
+				miss.Title, miss.Expected = title, title.Files
+				for range 2 {
+					compare(plex, false, miss)
+					f.dispatch(t)
+				}
+				sends := 0
+				for _, host := range f.refreshHosts {
+					if host == "media.invalid" {
+						sends++
+					}
+				}
+				require.Equal(t, 3, sends, "original, retry and one new send")
+			}
 			if change == "report only" {
 				settings, err := f.db.GroupSettings(ctx)
 				require.NoError(t, err)

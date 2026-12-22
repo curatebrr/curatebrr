@@ -226,6 +226,17 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 				miss.Title, miss.Expected = fresh, fresh.Files[1:]
 				save(at.Add(5*time.Minute), []store.RefreshConfirmation{miss}, first)
 				check("Waiting")
+				// A rejection consumes the pending row without accepting a
+				// refresh. Returning to the earlier files cannot reactivate
+				// the retired receipt or make its bookmark valid again.
+				pending, err = f.db.PendingRefreshFolder(ctx, title.Path)
+				require.NoError(t, err)
+				require.NotEmpty(t, pending)
+				require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{f.server}))
+				check("Unknown")
+				source.Titles = []store.ArrTitle{title}
+				save(at.Add(6*time.Minute), nil, first, second)
+				check("Unknown")
 			}
 		})
 	}
