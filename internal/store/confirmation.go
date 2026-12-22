@@ -50,7 +50,7 @@ const (
 type RefreshConfirmation struct {
 	// A comparison can replace one server's files without changing the
 	// shared target revision. Fence late answers against the exact record
-	// read by the pass, including older encodings.
+	// read before a pass or an owner retry, including older encodings.
 	passRecord string
 	// CatalogRetry carries the original receipt only while processing a held
 	// manual retry. The state column owns the reservation, not this JSON.
@@ -128,12 +128,25 @@ func (r *RefreshConfirmation) MarkConfirmed(finishedAt time.Time) {
 	}
 }
 
+// A comparison lists only differences in Expected. Its title retains the
+// inventory needed to recognize unchanged siblings in later deliveries.
+func (r RefreshConfirmation) dateFiles() []ArrFile {
+	if r.Origin == "compare" {
+		return r.Title.Files
+	}
+	return r.Expected
+}
+
 // carryConfirmedFiles keeps first confirmation times from the record r replaces
 // for files whose path and size are unchanged.
 func (r *RefreshConfirmation) carryConfirmedFiles(previous RefreshConfirmation) {
 	r.FileConfirmedAt = nil
-	for _, file := range r.Expected {
-		if !slices.Contains(previous.Expected, file) {
+	if len(previous.FileConfirmedAt) == 0 && previous.State != ConfirmationConfirmed {
+		return
+	}
+	sizes := currentFileSizes(previous.dateFiles())
+	for _, file := range r.dateFiles() {
+		if size, ok := sizes[path.Clean(file.Path)]; !ok || file.Size != size {
 			continue
 		}
 		at, ok := previous.FileConfirmedAt[file.Path]
@@ -171,7 +184,7 @@ func queueConfirmationTarget(ctx context.Context, tx *sql.Tx, source Connection,
 			return err
 		}
 		// The next revision invalidates held owner clicks across all servers.
-		if _, err := restoreReservations(ctx, tx, reservedReceipts+"r.connection_id=? AND r.title_id=? AND r.folder=?", source.ID, event.TitleID, folder); err != nil {
+		if _, err := restoreReservations(ctx, tx, false, reservedReceipts+"r.connection_id=? AND r.title_id=? AND r.folder=?", source.ID, event.TitleID, folder); err != nil {
 			return err
 		}
 	}
@@ -256,6 +269,10 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 				return err
 			}
 			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
+			if previous.State == ConfirmationPending && !previous.FinishedAt.IsZero() {
+				// Bind an owner's attempt to the receipt seen before HTTP.
+				r.passRecord = held.String
+			}
 			if previous.State == ConfirmationRetry {
 				r.AutomaticRetryAt = previous.RetryAt
 			}
@@ -383,7 +400,8 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 			}
 			// A compare's shared folder work must not restart another server's
 			// backlog or active confirmation. Arr events still supersede them.
-			if state == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
+			if state == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) &&
+				(old.Origin == "compare" || old.TargetRevision == r.TargetRevision || old.matchesInventory(r.Title.Files)) {
 				continue
 			}
 			if (state == ConfirmationPending || state == ConfirmationRetry) && old.TargetRevision == r.TargetRevision && compareDifferenceCovered(old.Expected, old.Absent, r) {
@@ -447,20 +465,23 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 			return err
 		}
 		if targetRevision == r.TargetRevision && serverRevision == r.ServerRevision {
-			// Only a reserved catalog retry can replace the same revision.
-			// Use the current arr files captured before sending. The old
-			// zero-size receipt cannot supply the new pass's expectations.
-			if r.CatalogRetry == nil || state != ConfirmationPending {
+			// A reserved retry starts a pass over the files captured for
+			// this delivery. The original receipt only describes the click.
+			if state != ConfirmationPending {
 				continue
 			}
-			var saved RefreshConfirmation
-			if err := json.Unmarshal([]byte(previous), &saved); err != nil {
-				return err
-			}
-			if saved.State != r.CatalogRetry.State || !saved.FinishedAt.Equal(r.CatalogRetry.FinishedAt) {
+			if r.CatalogRetry != nil {
+				var saved RefreshConfirmation
+				if err := json.Unmarshal([]byte(previous), &saved); err != nil {
+					return err
+				}
+				if saved.State != r.CatalogRetry.State || !saved.FinishedAt.Equal(r.CatalogRetry.FinishedAt) {
+					continue
+				}
+				previous = ""
+			} else if !r.Redelivery || r.passRecord == "" || previous != r.passRecord {
 				continue
 			}
-			previous = ""
 		}
 		var prior RefreshConfirmation
 		if previous != "" {
@@ -498,14 +519,30 @@ const mismatchFiles = `CASE WHEN r.state = 'mismatch' AND r.target_revision <> '
  THEN (SELECT a.files FROM arr_titles a WHERE a.connection_id = r.connection_id AND a.arr_id = r.title_id AND a.removed = FALSE) END`
 
 func unchangedMismatch(r RefreshConfirmation, files sql.NullString) bool {
-	if !files.Valid || len(r.Expected) == 0 || len(r.Absent) != 0 {
+	if !files.Valid {
 		return false
 	}
 	var current []ArrFile
 	if json.Unmarshal([]byte(files.String), &current) != nil {
 		return false
 	}
+	return r.matchesInventory(current)
+}
+
+func (r RefreshConfirmation) matchesInventory(current []ArrFile) bool {
+	if len(r.Expected) == 0 {
+		return false
+	}
 	sizes := currentFileSizes(current)
+	// A completed rename still carries its former path. It remains a
+	// valid absence requirement unless the arr adopted that path again.
+	for _, old := range r.Absent {
+		for name := range sizes {
+			if withinFolder(name, old) {
+				return false
+			}
+		}
+	}
 	for _, file := range r.Expected {
 		if size, ok := sizes[path.Clean(file.Path)]; !ok || size != file.Size {
 			return false
@@ -514,15 +551,20 @@ func unchangedMismatch(r RefreshConfirmation, files sql.NullString) bool {
 	return true
 }
 
+// Share the same revision and file check between the owner view and the
+// comparison that decides whether an existing miss covers fresh evidence.
+const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '[]') FROM refresh_targets t
+	  WHERE r.origin = '' AND t.connection_id = r.connection_id AND t.folder = r.folder
+	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)`
+
 // RefreshConfirmationSnapshot keeps historical receipts for the event log.
 // NULL means the target hasn't changed. A superseding target returns the
 // current file inventory for a mismatch, or an empty list for other states.
 func (s *Store) RefreshConfirmationSnapshot(ctx context.Context) ([]RefreshConfirmation, error) {
 	return s.refreshConfirmations(ctx, `SELECT r.record, '', r.state,
-	 (SELECT COALESCE(`+mismatchFiles+`, '[]') FROM refresh_targets t
-	  WHERE r.origin = '' AND t.connection_id = r.connection_id AND t.folder = r.folder
-	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)
-	 FROM refresh_confirmations r ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`)
+	 `+supersedingFiles+`
+	 FROM refresh_confirmations r WHERE r.origin <> 'compare' OR r.target_revision <> ''
+	 ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`)
 }
 
 // PendingConfirmations excludes obsolete revisions, terminal records and folders

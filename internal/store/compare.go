@@ -245,7 +245,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	}
 	// Retain open mismatches until they disappear from a fresh catalog. Replacing
 	// them here would turn the owner's backlog into new automatic refresh work.
-	previous, err := compareConfirmations(ctx, tx, server, unavailableSources, observations)
+	previous, err := compareConfirmations(ctx, tx, server, unavailableSources, observations, first)
 	if err != nil {
 		return err
 	}
@@ -299,7 +299,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	}
 	for _, r := range observations {
 		old, exists := previous[compareKey{r.ConnectionID, r.Folder, r.TitleID}]
-		if exists && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
+		if exists && !old.Superseded && old.TargetRevision != "" && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
 			if old.Origin != "compare" {
 				// A catalog cannot rewrite evidence from a sent refresh.
 				continue
@@ -391,6 +391,12 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			}
 			continue
 		}
+		// A state-only observation is current even when it has no queued target.
+		// An empty revision is reserved for detached history.
+		if r.TargetRevision == "" {
+			r.TargetRevision = "compare"
+		}
+		r.carryConfirmedFiles(old)
 		data, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -448,22 +454,25 @@ func compareDifferenceCovered(expected []ArrFile, absent []string, r RefreshConf
 
 // Only catalog-owned observations can be retired here. Dispatched observations
 // retain their transition rules, including terminal notification identity.
-func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, observations []RefreshConfirmation) (map[compareKey]RefreshConfirmation, error) {
+func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, observations []RefreshConfirmation, first bool) (map[compareKey]RefreshConfirmation, error) {
 	current := make(map[compareKey]bool, len(observations))
 	for _, r := range observations {
 		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT record,state,target_revision FROM refresh_confirmations WHERE server_id = ? AND target_revision <> ''`, server.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT r.record,r.state,r.target_revision,
+      CASE WHEN r.state = 'mismatch' THEN `+supersedingFiles+` END
+      FROM refresh_confirmations r WHERE r.server_id = ? AND (r.target_revision <> '' OR ?)`, server.ID, first)
 	if err != nil {
 		return nil, err
 	}
 	previous := map[compareKey]RefreshConfirmation{}
-	var obsolete []compareKey
+	var obsolete, retired []compareKey
 	var narrowed []RefreshConfirmation
 	for rows.Next() {
 		var data, revision string
 		var state ConfirmationState
-		if err := rows.Scan(&data, &state, &revision); err != nil {
+		var files sql.NullString
+		if err := rows.Scan(&data, &state, &revision, &files); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
@@ -475,7 +484,15 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 			r.CatalogRetry = &original
 		}
 		r.State, r.TargetRevision = state, revision
+		r.Superseded = files.Valid && !unchangedMismatch(r, files)
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
+		if revision == "" {
+			// A detached receipt supplies dates only, never current proof.
+			if r.ServerRevision == server.Revision {
+				previous[key] = r
+			}
+			continue
+		}
 		if r.Origin == "compare" {
 			if r.ServerRevision != server.Revision {
 				obsolete = append(obsolete, key)
@@ -484,7 +501,11 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
 				expected, seen := unresolvedFiles(sources, r)
 				if len(expected) == 0 {
-					obsolete = append(obsolete, key)
+					if len(r.FileConfirmedAt) != 0 {
+						retired = append(retired, key)
+					} else {
+						obsolete = append(obsolete, key)
+					}
 				} else if len(expected) < len(r.Expected) || len(seen) > len(r.Seen) {
 					r.Expected, r.Seen = expected, seen
 					r.Difference = "size differs"
@@ -502,6 +523,12 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	}
 	for _, r := range narrowed {
 		if err := updateComparison(ctx, tx, r); err != nil {
+			return nil, err
+		}
+	}
+	for _, key := range retired {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ''
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
 			return nil, err
 		}
 	}
@@ -580,8 +607,9 @@ func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, so
 		// JSON survives a rejected refresh and still supplies confirmation
 		// dates for unchanged files when a replacement is accepted.
 		if previous.State == ConfirmationPending && !previous.FinishedAt.IsZero() {
-			if _, err := restoreReservations(ctx, tx, reservedReceipts+"r.server_id=? AND r.connection_id=? AND r.folder=? AND r.title_id=?",
-				server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
+			restored, err := restoreReservations(ctx, tx, true, reservedReceipts+"r.server_id=? AND r.connection_id=? AND r.folder=? AND r.title_id=?",
+				server.ID, r.ConnectionID, r.Folder, r.TitleID)
+			if err != nil || restored {
 				return err
 			}
 		}

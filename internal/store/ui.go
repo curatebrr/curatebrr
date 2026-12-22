@@ -380,7 +380,7 @@ func (s *Store) RestoreManualMismatch(ctx context.Context, server Connection, he
 	if !current {
 		return false, nil
 	}
-	restored, err := restoreReservations(ctx, tx, reservedReceipts+"r.server_id = ? AND r.folder = ?", server.ID, held.Folder)
+	restored, err := restoreReservations(ctx, tx, false, reservedReceipts+"r.server_id = ? AND r.folder = ?", server.ID, held.Folder)
 	if err != nil || !restored {
 		return false, err
 	}
@@ -401,7 +401,7 @@ const reservedReceipts = `SELECT r.record, r.target_revision FROM refresh_confir
 // A held click has no new receipt until the server accepts it. Restore the
 // exact terminal result before rejection or target replacement detaches it.
 // The caller owns the hold, which may also cover other files.
-func restoreReservations(ctx context.Context, tx *sql.Tx, query string, args ...any) (bool, error) {
+func restoreReservations(ctx context.Context, tx *sql.Tx, retire bool, query string, args ...any) (bool, error) {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return false, err
@@ -441,8 +441,14 @@ func restoreReservations(ctx context.Context, tx *sql.Tx, query string, args ...
 			}
 			data = string(encoded)
 		}
+		// The reservation may have used a newer shared revision. Revoke
+		// its link in the same guarded write that restores the receipt.
+		revision := r.TargetRevision
+		if retire {
+			revision = ""
+		}
 		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = ?, target_revision = ?
-		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ? AND record = ?`, data, r.State, r.TargetRevision, r.ServerID, r.ConnectionID, r.Folder, r.TitleID, saved.revision, r.ServerRevision, saved.data); err != nil {
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND state = 'pending' AND target_revision = ? AND server_revision = ? AND record = ?`, data, r.State, revision, r.ServerID, r.ConnectionID, r.Folder, r.TitleID, saved.revision, r.ServerRevision, saved.data); err != nil {
 			return false, err
 		}
 	}
