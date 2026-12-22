@@ -432,7 +432,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt.Runtime, connection, targets)
+	targets, err = s.recheck(ctx, rt.Runtime, connection, targets, held, mapped)
 	if err != nil {
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
@@ -590,7 +590,7 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt.Runtime, c, targets)
+	targets, err = s.recheck(ctx, rt.Runtime, c, targets, &h, mapped)
 	if err != nil {
 		return err, nil
 	}

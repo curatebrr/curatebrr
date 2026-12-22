@@ -3,12 +3,15 @@
 package store
 
 import (
+	"encoding/json"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
 func TestDailyScanAfterUsesConfiguredTimeZone(t *testing.T) {
@@ -72,4 +75,45 @@ func TestRefreshTargetsLookUpOneFolder(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A replacement can keep every SQL key and timestamp while an earlier
+// pass is reading the server. Neither answer can consume the other pass.
+func TestLatePassCannotConsumeReplacement(t *testing.T) {
+	ctx := t.Context()
+	db, err := openTestStore(ctx, filepath.Join(t.TempDir(), "late.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	uses := &groups.Uses{Refreshes: true}
+	plex, err := db.CreateConnection(ctx, Connection{Kind: "plex", Uses: uses, URL: "http://plex.invalid", Libraries: []Library{{ID: "movies", Paths: []string{"/movies"}}}, SelectedLibraries: []string{"movies"}}, "fixture")
+	require.NoError(t, err)
+	arr, err := db.CreateConnection(ctx, Connection{Kind: "radarr", Uses: uses, URL: "http://arr.invalid"}, "fixture")
+	require.NoError(t, err)
+	at := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+	old := sendImportRefresh(t, db, plex, "/movies/one", at, arr)[0]
+	replacement := old
+	replacement.Expected = []ArrFile{{Path: "/movies/one/new.mkv", Size: 210}}
+	replacement.Title.Files = replacement.Expected
+	// Legacy formatting must be accepted without re-encoding the captured row.
+	data, err := json.MarshalIndent(replacement, "", "  ")
+	require.NoError(t, err)
+	_, err = db.db.ExecContext(ctx, "UPDATE refresh_confirmations SET record = ? WHERE server_id = ?", string(data), plex.ID)
+	require.NoError(t, err)
+	changed, err := db.DropConfirmation(ctx, old)
+	require.NoError(t, err)
+	require.False(t, changed)
+	retry := old
+	retry.State, retry.RetryAt = ConfirmationRetry, at.Add(time.Hour)
+	changed, err = db.AdvanceConfirmation(ctx, old, retry)
+	require.NoError(t, err)
+	require.False(t, changed)
+	due, err := db.PendingConfirmations(ctx)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	require.Equal(t, replacement.Expected, due[0].Expected)
+	confirmed := due[0]
+	confirmed.MarkConfirmed(at.Add(time.Hour))
+	changed, err = db.AdvanceConfirmation(ctx, due[0], confirmed)
+	require.NoError(t, err)
+	require.True(t, changed)
 }

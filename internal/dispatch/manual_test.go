@@ -29,11 +29,14 @@ func TestRefreshNowRestartsOnlyRequestedMismatch(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.NoError(t, f.db.RecordRefreshSent(t.Context(), other, targets, f.now, false))
-	otherPending := targets[0]
-	otherPending.FirstSentAt = f.now
-	otherMismatch := otherPending
+	rowsBefore, err := f.db.PendingConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rowsBefore, 1)
+	otherPending := rowsBefore[0]
+	require.Equal(t, other.ID, otherPending.ServerID)
+	otherMismatch := targets[0]
+	otherMismatch.FirstSentAt = f.now
 	otherMismatch.State, otherMismatch.FinishedAt = store.ConfirmationMismatch, f.now
-	otherPending.CredentialRevision = other.CredentialRevision
 	changed, err := f.db.AdvanceConfirmation(t.Context(), otherPending, otherMismatch)
 	require.NoError(t, err)
 	require.True(t, changed)
@@ -243,8 +246,11 @@ func TestRetiredManualHoldCannotRestoreReplacementEndpointAttempt(t *testing.T) 
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
 	require.NoError(t, f.db.RecordRefreshSent(t.Context(), replacement, targets, f.now, false))
-	pending := targets[0]
-	pending.FirstSentAt = f.now
+	rowsBefore, err := f.db.RefreshConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rowsBefore, 1)
+	pending := rowsBefore[0]
+	require.Equal(t, replacement.Revision, pending.ServerRevision)
 	mismatch := pending
 	mismatch.State, mismatch.FinishedAt = store.ConfirmationMismatch, f.now
 	pending.CredentialRevision = replacement.CredentialRevision

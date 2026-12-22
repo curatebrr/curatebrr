@@ -385,6 +385,7 @@ type acceptanceFixture struct {
 	gonePaths     map[string]bool
 	mu            sync.Mutex
 	refreshPaths  []string
+	refreshHosts  []string
 	reads         int
 	notices       []string
 	omitSize      bool
@@ -437,6 +438,7 @@ func (f *acceptanceFixture) newService() {
 				gone = f.gonePaths[name]
 			}
 			f.refreshPaths = append(f.refreshPaths, name)
+			f.refreshHosts = append(f.refreshHosts, r.URL.Host)
 			f.mu.Unlock()
 			if beforeRefresh != nil {
 				beforeRefresh()
@@ -455,7 +457,7 @@ func (f *acceptanceFixture) newService() {
 		}
 		status := http.StatusOK
 		var payload any
-		if f.kind == "silo" {
+		if f.kind == "silo" || r.URL.Host == "silo.invalid" {
 			versions := make([]map[string]any, 0, len(files))
 			for _, file := range files {
 				versions = append(versions, map[string]any{"file_path": file.Path, "file_size": file.Size})

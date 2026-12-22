@@ -314,15 +314,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			continue
 		}
 		if !first {
-			// This catalog disproves a completed observation. Retire only this
-			// server's receipt so shared targets can start a fresh pass cycle
-			// without invalidating another server's active target revision.
-			if exists && (old.State == ConfirmationConfirmed || old.State == ConfirmationDeleted) {
-				if _, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, r.ConnectionID, r.Folder, r.TitleID); err != nil {
-					return err
-				}
-			}
-			active, err := compareTargetActive(ctx, tx, server, sources, r, old)
+			active, err := prepareCompareTarget(ctx, tx, server, sources, r, old)
 			if err != nil {
 				return err
 			}
@@ -570,11 +562,19 @@ func unavailableCompareTitle(sources []CompareSource, connectionID string, title
 	return false
 }
 
-func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, r, previous RefreshConfirmation) (bool, error) {
-	// A current pending/retry observation already owns these differences. A new
-	// desired file can still create new work; an unchanged compare cannot reset
-	// a pass or invalidate the HTTP result currently in flight.
-	covered := compareDifferenceCovered(previous.Expected, previous.Absent, r)
+// prepareCompareTarget returns whether the existing work covers the difference.
+// Retire disproven observations on this server only. The shared target may
+// still be in use by another server's pass.
+func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, r, previous RefreshConfirmation) (bool, error) {
+	retire := func() error {
+		_, err := tx.ExecContext(ctx, `DELETE FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, r.ConnectionID, r.Folder, r.TitleID)
+		return err
+	}
+	if previous.State == ConfirmationConfirmed || previous.State == ConfirmationDeleted {
+		if err := retire(); err != nil {
+			return false, err
+		}
+	}
 	var revision, data string
 	err := tx.QueryRowContext(ctx, `SELECT revision,compare_record FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`, r.ConnectionID, r.Folder, r.TitleID).Scan(&revision, &data)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -586,8 +586,10 @@ func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sou
 	// A held catalog retry will use the latest arr inventory, not the
 	// old receipt's zero sizes. Check that inventory below so a genuinely
 	// new desired file still supersedes the reservation.
-	if revision == previous.TargetRevision && previous.CatalogRetry == nil && (previous.State == ConfirmationPending || previous.State == ConfirmationRetry) {
-		return covered, nil
+	sameTarget := revision == previous.TargetRevision && previous.CatalogRetry == nil
+	activePass := previous.State == ConfirmationPending || previous.State == ConfirmationRetry
+	if sameTarget && activePass && compareDifferenceCovered(previous.Expected, previous.Absent, r) {
+		return true, nil
 	}
 	// A target waiting for its first dispatch uses the saved arr inventory.
 	// Preserve it only when that inventory already covers the desired files.
@@ -617,6 +619,16 @@ func compareTargetActive(ctx context.Context, tx *sql.Tx, server Connection, sou
 	for _, f := range r.Expected {
 		if !slices.Contains(expected, f) {
 			return false, nil
+		}
+	}
+	// Another server may already have saved the replacement in the arr
+	// inventory. The target revision will then be reused, but neither the
+	// old pass nor the old mismatch covers the newly proven difference.
+	// If this comparison changes the inventory, the early return above
+	// leaves the old record intact until the new revision is dispatched.
+	if data == "" && sameTarget && (activePass || previous.State == ConfirmationMismatch) {
+		if err := retire(); err != nil {
+			return false, err
 		}
 	}
 	var active int

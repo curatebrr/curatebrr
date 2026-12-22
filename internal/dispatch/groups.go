@@ -5,6 +5,7 @@ package dispatch
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync/atomic"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
@@ -21,9 +22,23 @@ func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 	return true
 }
 
-func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation) ([]store.RefreshConfirmation, error) {
+func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, held *store.HeldRefresh, mapped string) ([]store.RefreshConfirmation, error) {
+	// A retry remains in state retry until its next pass. When an owner
+	// reservation shares that folder, only an undelivered retry can keep
+	// the send alive if the owner's difference resolves.
+	if held != nil && slices.ContainsFunc(targets, func(r store.RefreshConfirmation) bool { return r.CatalogRetry != nil }) &&
+		slices.ContainsFunc(targets, func(r store.RefreshConfirmation) bool { return !r.AutomaticRetryAt.IsZero() }) {
+		receipt, err := s.db.RetryReceipt(ctx, server, mapped)
+		if err != nil {
+			return nil, err
+		}
+		held.RetryReceipt = receipt
+	}
 	valid := targets[:0]
 	for _, row := range targets {
+		if held != nil && held.CoversRetry(row.AutomaticRetryAt) {
+			continue
+		}
 		if (row.CoveredBeforePause && !row.Redelivery) || !rt.Allows(groups.Refreshes, row.ConnectionID) {
 			continue
 		}

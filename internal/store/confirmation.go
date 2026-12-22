@@ -48,9 +48,14 @@ const (
 // Terminal states remain readable, but never enter passes again. New activity
 // replaces the observation only after its own targeted refresh is dispatched.
 type RefreshConfirmation struct {
+	// A comparison can replace one server's files without changing the
+	// shared target revision. Fence late answers against the exact record
+	// read by the pass, including older encodings.
+	passRecord string
 	// CatalogRetry carries the original receipt only while processing a held
 	// manual retry. The state column owns the reservation, not this JSON.
 	CatalogRetry       *RefreshConfirmation `json:"-"`
+	AutomaticRetryAt   time.Time            `json:"-"`
 	Redelivery         bool                 `json:"-"`
 	CoveredBeforePause bool                 `json:"-"`
 	PausedFiles        []ArrFile            `json:"-"`
@@ -246,6 +251,9 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 				return err
 			}
 			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
+			if previous.State == ConfirmationRetry {
+				r.AutomaticRetryAt = previous.RetryAt
+			}
 			if previous.State == ConfirmationConfirmed || previous.State == ConfirmationMismatch {
 				r.CatalogRetry = &previous
 				hasCatalogRetry = true
@@ -352,7 +360,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		for _, r := range records {
 			// An owner reservation needs its own evidence check before
 			// delivery. Its earlier pass cannot cover the new attempt.
-			if r.CatalogRetry != nil {
+			if hasCatalogRetry && r.Redelivery {
 				filtered = append(filtered, r)
 				continue
 			}
@@ -518,6 +526,9 @@ func (s *Store) refreshConfirmations(ctx context.Context, query string, args ...
 		}
 		r.State = state
 		r.CredentialRevision = credentialRevision
+		if (state == ConfirmationPending && r.FinishedAt.IsZero()) || state == ConfirmationRetry {
+			r.passRecord = data
+		}
 		all = append(all, r)
 	}
 	return all, rows.Err()
@@ -548,11 +559,11 @@ func (s *Store) AdvanceConfirmation(ctx context.Context, previous, next RefreshC
 		return false, err
 	}
 	result, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = ?
-	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = ?
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = ? AND record = ?
 	 AND EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id AND t.revision = refresh_confirmations.target_revision)
 	 AND EXISTS (SELECT 1 FROM connections c WHERE c.id = refresh_confirmations.server_id AND c.revision = refresh_confirmations.server_revision AND c.credential_revision = ?)
 	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`,
-		string(data), next.State, previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision, previous.State, previous.CredentialRevision)
+		string(data), next.State, previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision, previous.State, previous.passRecord, previous.CredentialRevision)
 	if err != nil {
 		return false, err
 	}
@@ -591,12 +602,12 @@ func (s *Store) AdvanceConfirmation(ctx context.Context, previous, next RefreshC
 // preserve newer work. Returning true means this caller committed the deletion.
 func (s *Store) DropConfirmation(ctx context.Context, previous RefreshConfirmation) (bool, error) {
 	result, err := s.db.ExecContext(ctx, `DELETE FROM refresh_confirmations
-	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = ?
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND target_revision = ? AND server_revision = ? AND state = ? AND record = ?
 	 AND state IN ('pending', 'retry')
 	 AND EXISTS (SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id AND t.revision = refresh_confirmations.target_revision)
 	 AND EXISTS (SELECT 1 FROM connections c WHERE c.id = refresh_confirmations.server_id AND c.revision = refresh_confirmations.server_revision AND c.credential_revision = ?)
 	 AND NOT EXISTS (SELECT 1 FROM refresh_pending p WHERE p.folder = refresh_confirmations.folder)`,
-		previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision, previous.State, previous.CredentialRevision)
+		previous.ServerID, previous.ConnectionID, previous.Folder, previous.TitleID, previous.TargetRevision, previous.ServerRevision, previous.State, previous.passRecord, previous.CredentialRevision)
 	if err != nil {
 		return false, err
 	}
@@ -652,6 +663,10 @@ func (s *Store) RecordRetrySent(ctx context.Context, server Connection, held Hel
 		return err
 	}
 	for _, r := range records {
+		// Do not re-date a retry already accepted before a sibling's send.
+		if held.CoversRetry(r.RetryAt) {
+			continue
+		}
 		delivery := RetryDelivery{SentAt: sentAt, Gone: gone}
 		if fallback, ok := fallbacks[r.RetryFolder]; ok {
 			delivery = fallback
