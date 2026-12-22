@@ -514,17 +514,17 @@ func TestArtistTimelineSeparatesSourcesAndReleases(t *testing.T) {
 	require.NoError(t, err)
 	const artist = "aaaaaaaa-1111-2222-3333-444444444444"
 	for i, tc := range []struct {
-		source        store.Connection
-		artist, title string
+		source          store.Connection
+		identity, title string
 	}{
-		{f.source, artist, "First"},
-		{f.source, strings.ToUpper(artist), "Second"},
-		{f.source, "bbbbbbbb-1111-2222-3333-444444444444", "Different"},
-		{other, "cccccccc-1111-2222-3333-444444444444", "Unrelated"},
+		{f.source, `"artist":{"mbId":"aaaaaaaa-1111-2222-3333-444444444444"}`, "First"},
+		{f.source, `"Artist":{"MBId":"AAAAAAAA-1111-2222-3333-444444444444"}`, "Second"},
+		{f.source, `"artist":{"mbId":"bbbbbbbb-1111-2222-3333-444444444444"}`, "Different"},
+		{other, `"artist":{"mbId":"cccccccc-1111-2222-3333-444444444444"}`, "Unrelated"},
 	} {
 		at := f.at.Add(time.Duration(i) * time.Hour)
 		folder := "/Media/" + tc.title
-		payload := json.RawMessage(fmt.Sprintf(`{"artist":{"mbId":"%s","name":"Artist"},"album":{"mbId":"%08d-1111-2222-3333-444444444444","title":"%s"}}`, tc.artist, i, tc.title))
+		payload := json.RawMessage(fmt.Sprintf(`{%s,"album":{"mbId":"%08d-1111-2222-3333-444444444444","title":"%s"}}`, tc.identity, i, tc.title))
 		require.NoError(t, f.db.SaveLidarrWebhook(ctx, tc.source, store.ArrEvent{Type: "Download", Date: at, Payload: payload}, []string{folder}))
 		require.NoError(t, f.db.RecordAlbumRefreshSent(ctx, f.server, folder, at, at))
 		checks, err := f.db.AlbumChecks(ctx)

@@ -124,7 +124,7 @@ func (s *Store) ArrTitleEvents(ctx context.Context, id, titleKey string) ([]ArrE
 func (s *Store) ArtistEvents(ctx context.Context, source, artist string) ([]ArrEvent, error) {
 	return s.arrEvents(ctx, `SELECT event_key,history_id,title_id,title_key,event_type,occurred_at,payload,backfill
  FROM arr_events WHERE connection_id=? AND json_valid(payload)
- AND lower(trim(json_extract(payload,'$.artist.mbId'),char(9,10,11,12,13,32)))=?
+ AND lower(trim(json_extract(lower(payload),'$.artist.mbid'),char(9,10,11,12,13,32)))=?
  ORDER BY occurred_at,event_key`, source, strings.ToLower(artist))
 }
 
