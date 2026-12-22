@@ -246,24 +246,26 @@ func (s *Service) readSnapshot(ctx context.Context, servers bool) (snapshot, err
 		return data, err
 	}
 	data.fallback = make(map[string]bool)
-	for _, row := range data.confirmations {
+	byID := make(map[string]store.Connection, len(data.connections))
+	for _, server := range data.connections {
+		byID[server.ID] = server
+	}
+	for i := range data.confirmations {
+		row := &data.confirmations[i]
+		server := byID[row.ServerID]
+		row.State = connections.DisplayState(server, *row)
 		if !rt.Option(groups.Refreshes, groups.Retries) || row.RetryFolder == "" || row.FirstSentAt.IsZero() {
 			continue
 		}
-		for _, server := range data.connections {
-			if server.ID != row.ServerID {
-				continue
-			}
-			mapped, eligible := connections.EligiblePath(server, row.RetryFolder)
-			if !eligible {
-				continue
-			}
-			at, readErr := s.db.RetryReceipt(ctx, server, mapped)
-			if readErr != nil {
-				return data, readErr
-			}
-			data.fallback[server.ID+"\x00"+row.Folder] = !at.IsZero() && !at.Before(row.FirstSentAt)
+		mapped, eligible := connections.EligiblePath(server, row.RetryFolder)
+		if !eligible {
+			continue
 		}
+		at, readErr := s.db.RetryReceipt(ctx, server, mapped)
+		if readErr != nil {
+			return data, readErr
+		}
+		data.fallback[server.ID+"\x00"+row.Folder] = !at.IsZero() && !at.Before(row.FirstSentAt)
 	}
 	return data, err
 }
@@ -307,15 +309,6 @@ type activityResult struct {
 	Summary activitySummary `json:"summary"`
 	Arrs    []string        `json:"arrs"`
 	Servers []namedID       `json:"servers"`
-}
-
-// receiptPath maps paths already scoped at delivery, without inventing library roots.
-func receiptPath(server store.Connection, name string) (string, bool) {
-	if server.FileRefreshServer() {
-		mapped := connections.MappedPath(server.Mapping, name)
-		return mapped, path.IsAbs(mapped)
-	}
-	return connections.EligiblePath(server, name)
 }
 
 func sourceName(c store.Connection) string {
@@ -399,6 +392,8 @@ func rowState(data snapshot, source store.Connection, event store.ArrEvent, serv
 }
 func confirmationState(row store.RefreshConfirmation) (string, string) {
 	switch row.State {
+	case "unknown":
+		return "Unknown", "The recorded file evidence is inconclusive."
 	case store.ConfirmationSent:
 		return "Sent", "Targeted refresh sent without a confirmation check."
 	case store.ConfirmationConfirmed, store.ConfirmationDeleted:
@@ -414,7 +409,7 @@ func confirmationState(row store.RefreshConfirmation) (string, string) {
 	return "Sent", "Awaiting a later hourly pass."
 }
 
-var statePriority = []string{"Held", "Waiting", "Mismatch", "Retried", "Sent", "Sent to new location", "Left to Silo's daily scan", "Confirmed"}
+var statePriority = []string{"Held", "Waiting", "Mismatch", "Retried", "Sent", "Sent to new location", "Left to Silo's daily scan", "Unknown", "Confirmed"}
 
 func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
 	data, err := s.snapshot(r.Context())
@@ -438,6 +433,8 @@ func (s *Service) activity(w http.ResponseWriter, r *http.Request) {
 			}
 		case store.ConfirmationMismatch:
 			result.Summary.Mismatches++
+		case "unknown":
+			continue
 		default:
 			result.Summary.Awaiting++
 		}
@@ -696,7 +693,7 @@ func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
 func mismatchFor(row store.RefreshConfirmation, server, source store.Connection) mismatch {
 	expected := make([]store.ArrFile, 0, len(row.Expected))
 	for _, f := range row.Expected {
-		mapped, eligible := receiptPath(server, f.Path)
+		mapped, eligible := connections.RefreshPath(server, f.Path)
 		if eligible {
 			f.Path = mapped
 			expected = append(expected, f)

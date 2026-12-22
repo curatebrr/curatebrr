@@ -3216,7 +3216,7 @@ components:
         posterUrl: {type: string, format: uri, description: "Remote arr poster or cover URL without credentials, query or fragment"}
         arrUrl: {type: string, format: uri, description: "Known managed title on the original current arr connection, without credentials, query or fragment"}
         arrStatus: {type: string, enum: [imported, missing, removed], description: "Current stored arr files or removal state. Imported does not imply media-server confirmation."}
-        progressStatus: {type: string, enum: [requested, searching, downloading, imported, confirmed], description: "One server must confirm the current movie files or all requested aired episodes. A selected Silo library takes priority for the files it covers, even offline. Silo catalog matches survive midnight. Recorded mismatches block confirmation. Plex, Jellyfin and Emby require a current mapped path and matching positive size. Jellyfin and Emby require separate refresh confirmation. Only a comparison completed today in the configured time zone can fill a gap in Plex refresh evidence. Split coverage leaves the request imported."}
+        progressStatus: {type: string, enum: [requested, searching, downloading, imported, confirmed], description: "One server must confirm the current movie files or all requested aired episodes. A selected Silo library takes priority for the files it covers, even offline. Silo catalog matches survive midnight. A current Silo path confirms presence even if comparison reports a different size. Missing or zero sizes alone cannot prove a file mismatch. Plex, Jellyfin and Emby require a current mapped path and matching positive size. Jellyfin and Emby require separate refresh confirmation. Only a comparison completed today in the configured time zone can fill a gap in Plex refresh evidence. Split coverage leaves the request imported."}
         confirmedBy: {type: string, description: "Name of the media server that confirmed this request. Omitted until one server covers the whole request."}
         progressProblems: {type: array, items: {type: string}, description: "Visible acquisition or agreement problems. Unknown, stale, held and unreadable evidence never establishes success."}
         progressHistory:
@@ -3557,7 +3557,7 @@ components:
               library: {type: string}
               arr: {type: string}
               sourceKind: {type: string, enum: [radarr, sonarr, lidarr]}
-              state: {type: string, enum: [Waiting, Held, Sent, Sent to new location, "Left to Silo's daily scan", Confirmed, Retried, Mismatch]}
+              state: {type: string, enum: [Waiting, Held, Sent, Sent to new location, "Left to Silo's daily scan", Confirmed, Retried, Mismatch, Unknown]}
               note: {type: string}
               folder: {type: string}
               at: {type: string, format: date-time, nullable: true, description: The held folder's last activity, when Waiting's quiet period ends, or when the state was reached.}
@@ -3619,7 +3619,7 @@ components:
         server: {type: string}
         state:
           type: string
-          enum: [Waiting, Held, Sent, Sent to new location, "Left to Silo's daily scan", Confirmed, Retried, Mismatch]
+          enum: [Waiting, Held, Sent, Sent to new location, "Left to Silo's daily scan", Confirmed, Retried, Mismatch, Unknown]
         occurredAt: {type: string, format: date-time}
         note: {type: string}
         titleRef:

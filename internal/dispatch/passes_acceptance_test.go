@@ -257,6 +257,9 @@ func TestAcceptancePlexRequiresMatchingSizeWhileSiloRequiresPresence(t *testing.
 			f.now = f.now.Add(time.Hour)
 			require.NoError(t, f.service.Pass(t.Context(), f.now))
 			require.Equal(t, 1, f.reads)
+			for _, folder := range f.refreshPaths {
+				require.Equal(t, fileRoot, folder)
+			}
 			want := store.ConfirmationConfirmed
 			if kind == "plex" {
 				want = store.ConfirmationRetry
@@ -381,7 +384,7 @@ type acceptanceFixture struct {
 	clock         func() time.Time
 	gonePaths     map[string]bool
 	mu            sync.Mutex
-	refreshes     int
+	refreshPaths  []string
 	reads         int
 	notices       []string
 	omitSize      bool
@@ -419,7 +422,7 @@ func (f *acceptanceFixture) newService() {
 		}
 		refresh := r.Method == http.MethodPost || strings.HasSuffix(r.URL.Path, "/refresh")
 		if refresh {
-			f.refreshes++
+			name := r.URL.Query().Get("path")
 			beforeRefresh := f.beforeRefresh
 			gone := false
 			if r.Method == http.MethodPost {
@@ -430,8 +433,10 @@ func (f *acceptanceFixture) newService() {
 					f.mu.Unlock()
 					return nil, err
 				}
-				gone = f.gonePaths[input.Path]
+				name = input.Path
+				gone = f.gonePaths[name]
 			}
+			f.refreshPaths = append(f.refreshPaths, name)
 			f.mu.Unlock()
 			if beforeRefresh != nil {
 				beforeRefresh()
@@ -512,7 +517,7 @@ func (f *acceptanceFixture) records(t *testing.T) []store.RefreshConfirmation {
 func (f *acceptanceFixture) refreshCount() int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.refreshes
+	return len(f.refreshPaths)
 }
 
 func TestAcceptancePlexPauseKeepsRetryReceiptAcrossRestart(t *testing.T) {

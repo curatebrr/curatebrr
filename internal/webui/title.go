@@ -224,7 +224,7 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 		}
 	}
 	for _, server := range data.connections {
-		mapped, eligible := receiptPath(server, title.Path)
+		mapped, eligible := connections.RefreshPath(server, title.Path)
 		if !server.MediaServer() || !eligible {
 			continue
 		}
@@ -270,7 +270,7 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 				}
 			}
 			for _, f := range c.Expected {
-				if path, ok := receiptPath(server, f.Path); ok {
+				if path, ok := connections.RefreshPath(server, f.Path); ok {
 					row.Receipt = append(row.Receipt, store.ArrFile{Path: path, Size: f.Size})
 				}
 			}

@@ -74,7 +74,7 @@ export function ActivityScreen() {
       ? f.confirmation
       : state === "Retried"
         ? f.retries
-        : state === "Mismatch"
+        : state === "Mismatch" || state === "Unknown"
           ? f.mismatches
           : true
   )

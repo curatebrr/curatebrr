@@ -64,7 +64,7 @@ func TestPlexPassEvidenceAndDiscord(t *testing.T) {
 			switch tc.state {
 			case store.ConfirmationConfirmed:
 				require.Equal(t, 1, f.reads)
-				require.Equal(t, 1, f.refreshCount())
+				require.Equal(t, []string{fileRoot}, f.refreshPaths)
 			case store.ConfirmationPending:
 				require.Equal(t, initial, row)
 				require.Equal(t, 3, f.reads)
