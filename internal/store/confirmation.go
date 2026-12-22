@@ -181,6 +181,28 @@ func queueConfirmationTarget(ctx context.Context, tx *sql.Tx, source Connection,
 	return err
 }
 
+// Both arr and server-owned targets can share one held delivery.
+// Look up only receipts for the same server and target revisions.
+const heldReceiptColumns = `CASE WHEN f.state IN ('retry','pending') THEN f.record END, f.state IS NOT NULL`
+const heldReceiptJoin = `
+     LEFT JOIN refresh_held h ON h.server_id=? AND h.folder=t.folder
+     LEFT JOIN refresh_confirmations f ON f.server_id=h.server_id AND f.server_revision=?
+       AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
+       AND f.target_revision=t.revision`
+
+// Start with the configured arrs. CROSS JOIN keeps SQLite on the
+// (connection_id, folder) target index even without table statistics.
+const arrRefreshTargetsQuery = `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
+     a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE), ` + heldReceiptColumns + `
+     FROM connections c CROSS JOIN refresh_targets t CROSS JOIN arr_titles a
+     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id` + heldReceiptJoin + `
+     WHERE c.kind IN ('radarr', 'sonarr') AND t.connection_id=c.id AND t.folder=?
+       AND a.connection_id=t.connection_id AND a.arr_id=t.title_id`
+
+const serverRefreshTargetsQuery = `SELECT t.compare_record, t.revision, ` + heldReceiptColumns + `
+     FROM refresh_targets t` + heldReceiptJoin + `
+     WHERE t.connection_id = ? AND t.folder = ? AND t.compare_record <> ''`
+
 // RefreshTargets captures the desired revision before dispatch starts HTTP.
 // Held deliveries use the same targets after the pending queue is consumed.
 func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder string, observed []PendingRefresh) (_ []RefreshConfirmation, err error) {
@@ -211,15 +233,6 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	if !matches {
 		return nil, ErrRefreshChanged
 	}
-	// Both arr and server-owned targets can share one held delivery.
-	// Look up only receipts for the same server and target revisions.
-	const heldReceiptColumns = `CASE WHEN f.state IN ('retry','pending') THEN f.record END, f.state IS NOT NULL`
-	const heldReceiptJoin = `
-     LEFT JOIN refresh_held h ON h.server_id=? AND h.folder=t.folder
-     LEFT JOIN refresh_confirmations f ON f.server_id=h.server_id AND f.server_revision=?
-       AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
-       AND f.target_revision=t.revision
-`
 	var records []RefreshConfirmation
 	var delivered []bool
 	filterDelivered := len(observed) == 0 || compareOnly
@@ -244,13 +257,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		records = append(records, r)
 		return nil
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
-	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE),
-`+heldReceiptColumns+`
-	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
-	 JOIN connections c ON c.id = t.connection_id
-     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id
-`+heldReceiptJoin+`     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, server.ID, server.Revision, folder)
+	rows, err := tx.QueryContext(ctx, arrRefreshTargetsQuery, server.ID, server.ID, server.Revision, folder)
 	if err != nil {
 		return nil, err
 	}
@@ -292,9 +299,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	}
 	// Catalog files unknown to the arrs have a server-owned target instead of
 	// an arr title. They enter the same dispatch and confirmation path.
-	rows, err = tx.QueryContext(ctx, `SELECT t.compare_record, t.revision, `+heldReceiptColumns+`
-    FROM refresh_targets t `+heldReceiptJoin+`
-    WHERE t.connection_id = ? AND t.folder = ? AND t.compare_record <> ''`, server.ID, server.Revision, server.ID, folder)
+	rows, err = tx.QueryContext(ctx, serverRefreshTargetsQuery, server.ID, server.Revision, server.ID, folder)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +329,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	// A manual retry can share the directory with another arr's title.
+	// An arr or server-owned title can share a folder with a manual retry.
 	// If its difference resolved, a sibling with a receipt for this exact
 	// revision must not keep the hold alive. Fresh targets still need a send.
 	if hasCatalogRetry && filterDelivered {
