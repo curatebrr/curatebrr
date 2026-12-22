@@ -124,10 +124,10 @@ export function watchGroups(update: () => void) {
   const visible = () => {
     if (!document.hidden) update()
   }
-  document.addEventListener("visibilitychange", visible)
+  window.addEventListener("visibilitychange", visible, true)
   return () => {
     channel?.close()
-    document.removeEventListener("visibilitychange", visible)
+    window.removeEventListener("visibilitychange", visible, true)
   }
 }
 function notify() {
