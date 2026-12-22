@@ -230,6 +230,9 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 		{"renamed file returned", store.ConfirmationMismatch, 123, 0, "resolved"},
 		{"rejection restores zero confirmation", store.ConfirmationConfirmed, 0, 0, "reject"},
 		{"rejection restores mismatch", store.ConfirmationMismatch, 123, 0, "reject"},
+		{"comparison changed before reservation", store.ConfirmationConfirmed, 0, 0, "stale"},
+		{"comparison expired", store.ConfirmationConfirmed, 0, 0, "expired"},
+		{"changed to report only", store.ConfirmationMismatch, 123, 0, "report only"},
 		{"positive confirmation is final", store.ConfirmationConfirmed, 123, 123, "blocked"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -305,6 +308,30 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, files, differences, first, f.now, "", nil, ""))
 			}
 			compare(true, false)
+			if tc.outcome == "stale" {
+				// Recheck the proof selected by RefreshNow inside the write
+				// transaction, including a same-time snapshot without this arr.
+				rejected := func(at time.Time) {
+					t.Helper()
+					_, err := f.db.ResetMismatch(ctx, old, at)
+					require.ErrorIs(t, err, store.ErrNotMismatch)
+					require.Equal(t, original, f.records(t))
+					held, err := f.db.HeldRefreshes(ctx)
+					require.NoError(t, err)
+					require.Empty(t, held)
+				}
+				at := f.now
+				compare(true, true)
+				rejected(at)
+				compare(true, false)
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, nil, nil, nil, true, f.now, "", nil, ""))
+				rejected(f.now)
+				compare(true, false)
+				at = f.now
+				f.now = f.now.Add(24 * time.Hour)
+				rejected(at)
+				return
+			}
 			key := store.UIRefreshTitleID(old)
 			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
 			err = quiet.RefreshNow(ctx, server.ID, key)
@@ -318,6 +345,15 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(sibling)))
 			}
 			compare(false, tc.outcome == "resolved" || shared)
+			switch tc.outcome {
+			case "expired":
+				f.now = f.now.Add(24 * time.Hour)
+			case "report only":
+				settings, err := f.db.GroupSettings(ctx)
+				require.NoError(t, err)
+				settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+				require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
+			}
 			require.NoError(t, f.db.Close())
 			f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
 			require.NoError(t, err)
@@ -370,6 +406,124 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				require.Equal(t, 1, f.refreshCount())
 				require.Equal(t, original, f.records(t))
 			}
+		})
+	}
+}
+
+// An owner retry and the other titles in its folder have independent receipts.
+func TestPlexCatalogRetrySharesFolderWithComparison(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		serverOwned, resolved bool
+	}{
+		{"new arr comparison and retry", false, false},
+		{"new arr comparison only", false, true},
+		{"delivered extra file and retry", true, false},
+		{"delivered extra file and resolved retry", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newAcceptanceFixture(t, "plex", time.Hour)
+			movie := f.title()
+			f.save(t, 1, "downloadFolderImported", movie, map[string]any{"data": map[string]string{"importedPath": movie.Files[0].Path}})
+			f.dispatch(t)
+			finish := func(seen store.ArrFile) store.RefreshConfirmation {
+				t.Helper()
+				rows, err := f.db.PendingConfirmations(ctx)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				done := rows[0]
+				done.State, done.FinishedAt, done.Seen = store.ConfirmationMismatch, f.now, []store.ArrFile{seen}
+				changed, err := f.db.AdvanceConfirmation(ctx, rows[0], done)
+				require.NoError(t, err)
+				require.True(t, changed)
+				return done
+			}
+			const media = fileRoot + "/movie.mkv"
+			old := finish(store.ArrFile{Path: media})
+			server, err := f.db.Connection(ctx, old.ServerID)
+			require.NoError(t, err)
+			extra := store.ArrFile{Path: fileRoot + "/extra.mkv", Size: 5}
+			other := store.ArrTitle{ID: 77, Name: "Extra", Key: movie.Path + "/extra.mkv", Path: movie.Path, Files: []store.ArrFile{{Path: movie.Path + "/extra.mkv", Size: extra.Size}}}
+			second := server
+			if !tc.serverOwned {
+				second, err = f.db.CreateConnection(ctx, store.Connection{Kind: "radarr", URL: "http://other.invalid", Uses: &groups.Uses{Refreshes: true}}, "fixture")
+				require.NoError(t, err)
+			}
+			compare := func(afterClick bool) {
+				t.Helper()
+				f.now = f.now.Add(5 * time.Minute)
+				before, err := f.db.ArrTitles(ctx, f.source.ID)
+				require.NoError(t, err)
+				sources := []store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{movie}}}
+				var files []store.LibraryFile
+				var differences []store.RefreshConfirmation
+				missing := func(c store.Connection, title store.ArrTitle) store.RefreshConfirmation {
+					return store.RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: c.ID, SourceKind: "radarr", LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files, State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now}
+				}
+				if afterClick && tc.resolved {
+					files = append(files, store.LibraryFile{LibraryID: "movies", Path: media, Size: 123})
+				} else {
+					differences = append(differences, missing(f.source, movie))
+				}
+				if tc.serverOwned {
+					files = append(files, store.LibraryFile{LibraryID: "movies", Path: extra.Path, Size: extra.Size})
+					r := missing(server, other)
+					r.Expected, r.Absent, r.Seen = nil, []string{other.Key}, []store.ArrFile{extra}
+					r.Removal, r.Difference = true, "unknown to arr"
+					differences = append(differences, r)
+				} else if afterClick {
+					previous, err := f.db.ArrTitles(ctx, second.ID)
+					require.NoError(t, err)
+					sources = append(sources, store.CompareSource{Connection: second, Before: previous, Titles: []store.ArrTitle{other}})
+					differences = append(differences, missing(second, other))
+				}
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, sources, files, differences, false, f.now, "", nil, ""))
+			}
+			compare(false)
+			if tc.serverOwned {
+				f.now = f.now.Add(2 * time.Minute)
+				require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+				require.Equal(t, server.ID, finish(extra).ConnectionID)
+			}
+			original := f.records(t)
+			sent := f.refreshCount()
+			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+			key := store.UIRefreshTitleID(old)
+			require.NoError(t, quiet.RefreshNow(ctx, server.ID, key))
+			compare(true)
+			if tc.serverOwned {
+				require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+			} else {
+				pending, err := f.db.PendingRefreshes(ctx)
+				require.NoError(t, err)
+				require.Len(t, pending, 1)
+				require.True(t, pending[0].CompareOnly)
+				f.dispatch(t)
+			}
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+			if tc.serverOwned && tc.resolved {
+				require.Equal(t, sent, f.refreshCount())
+				require.Equal(t, original, f.records(t))
+				return
+			}
+			require.Equal(t, sent+1, f.refreshCount())
+			f.files = []store.ArrFile{{Path: media, Size: 123}, extra}
+			f.now = f.now.Add(time.Hour)
+			require.NoError(t, f.service.Pass(ctx, f.now))
+			checks, err := f.db.RequestConfirmations(ctx, f.source, movie.ID)
+			require.NoError(t, err)
+			require.Len(t, checks, 1)
+			if tc.resolved {
+				require.Equal(t, original[0], checks[0])
+			} else {
+				require.Equal(t, store.ConfirmationConfirmed, checks[0].State)
+				require.True(t, checks[0].FirstSentAt.After(old.FirstSentAt))
+			}
+			require.ErrorIs(t, f.service.RefreshNow(ctx, server.ID, key), store.ErrNotMismatch)
+			require.Equal(t, sent+1, f.refreshCount())
 		})
 	}
 }

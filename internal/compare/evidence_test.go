@@ -191,7 +191,12 @@ func TestHistoricalPlexCatalogRequiresSameFileAndSource(t *testing.T) {
 	src := store.CompareSource{Connection: f.radarr, Before: before, Titles: titles}
 	file := store.LibraryFile{LibraryID: "movies", Path: "/media/Movies/Film/film.mkv", Size: 300}
 	at := f.db.RequestTime()
-	require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{src}, []store.LibraryFile{file}, nil, true, at, "", nil, ""))
+	require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{src}, []store.LibraryFile{
+		file,
+		{LibraryID: "movies", Path: "/media/Movies/Film/old.mkv", Size: 5},
+		{LibraryID: "movies", Path: "/media/Movies/Film/discs/cd1.mkv", Size: 12},
+		{LibraryID: "movies", Path: "/media/Movies/Film/similar.mkv2", Size: 13},
+	}, nil, true, at, "", nil, ""))
 	for _, tc := range []struct {
 		name, library string
 		size          int64
@@ -211,6 +216,21 @@ func TestHistoricalPlexCatalogRequiresSameFileAndSource(t *testing.T) {
 			}
 			rows := []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: source.ID, LibraryID: tc.library, TitleID: title.ID, State: "unknown", FinishedAt: at.Add(-time.Minute), Expected: []store.ArrFile{{Path: title.Files[0].Path, Size: tc.size}}}}
 			require.NoError(t, connections.CurrentConfirmations(ctx, f.db, map[string]store.Connection{source.ID: source, server.ID: server}, rows))
+			require.Equal(t, tc.want, rows[0].State)
+		})
+	}
+	for _, tc := range []struct {
+		old  string
+		want store.ConfirmationState
+	}{
+		{"old.mkv", store.ConfirmationMismatch},
+		{"discs", store.ConfirmationMismatch},
+		{"similar.mkv", store.ConfirmationConfirmed},
+		{"gone.mkv", store.ConfirmationConfirmed},
+	} {
+		t.Run("renamed from "+tc.old, func(t *testing.T) {
+			rows := []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: f.radarr.ID, TitleID: title.ID, State: "unknown", FinishedAt: at.Add(-time.Minute), Expected: title.Files, Absent: []string{title.Path + "/" + tc.old}}}
+			require.NoError(t, connections.CurrentConfirmations(ctx, f.db, map[string]store.Connection{server.ID: server, f.radarr.ID: f.radarr}, rows))
 			require.Equal(t, tc.want, rows[0].State)
 		})
 	}

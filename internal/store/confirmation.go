@@ -211,23 +211,49 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	if !matches {
 		return nil, ErrRefreshChanged
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
-	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE),
-     CASE WHEN f.state IN ('retry','pending') THEN f.record END, f.state IS NOT NULL
-	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
-	 JOIN connections c ON c.id = t.connection_id
-     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id
+	// Both arr and server-owned targets can share one held delivery.
+	// Look up only receipts for the same server and target revisions.
+	const heldReceiptColumns = `CASE WHEN f.state IN ('retry','pending') THEN f.record END, f.state IS NOT NULL`
+	const heldReceiptJoin = `
      LEFT JOIN refresh_held h ON h.server_id=? AND h.folder=t.folder
      LEFT JOIN refresh_confirmations f ON f.server_id=h.server_id AND f.server_revision=?
        AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
        AND f.target_revision=t.revision
-     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, server.ID, server.Revision, folder)
+`
+	var records []RefreshConfirmation
+	var delivered []bool
+	filterDelivered := len(observed) == 0 || compareOnly
+	hasCatalogRetry := false
+	addTarget := func(r RefreshConfirmation, held sql.NullString, recorded bool) error {
+		if held.Valid {
+			// A receipt covers the original send, not a confirmation retry or
+			// an owner's new attempt. Only manual pending rows retain FinishedAt.
+			var previous RefreshConfirmation
+			if err := json.Unmarshal([]byte(held.String), &previous); err != nil {
+				return err
+			}
+			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
+			if previous.State == ConfirmationConfirmed || previous.State == ConfirmationMismatch {
+				r.CatalogRetry = &previous
+				hasCatalogRetry = true
+			}
+		}
+		if filterDelivered {
+			delivered = append(delivered, recorded && !r.Redelivery)
+		}
+		records = append(records, r)
+		return nil
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT t.connection_id, t.title_id, t.revision, t.absent, t.removal, t.fallback_folder,
+	 a.title_key, a.name, a.path, a.external_id, a.files, a.removed, c.kind, p.files, COALESCE(p.sent,FALSE),
+`+heldReceiptColumns+`
+	 FROM refresh_targets t JOIN arr_titles a ON a.connection_id = t.connection_id AND a.arr_id = t.title_id
+	 JOIN connections c ON c.id = t.connection_id
+     LEFT JOIN paused_targets p ON p.server_id=? AND p.connection_id=t.connection_id AND p.folder=t.folder AND p.title_id=t.title_id
+`+heldReceiptJoin+`     WHERE t.folder = ? AND c.kind IN ('radarr', 'sonarr')`, server.ID, server.ID, server.Revision, folder)
 	if err != nil {
 		return nil, err
 	}
-	var records []RefreshConfirmation
-	var delivered []bool
-	hasCatalogRetry := false
 	for rows.Next() {
 		r := RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, Folder: folder, State: ConfirmationPending}
 		var paused, held sql.NullString
@@ -235,19 +261,6 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		var absent, files string
 		if err := rows.Scan(&r.ConnectionID, &r.TitleID, &r.TargetRevision, &absent, &r.Removal, &r.RetryFolder, &r.Title.Key, &r.Title.Name, &r.Title.Path, &r.Title.ExternalID, &files, &r.Title.Removed, &r.SourceKind, &paused, &r.CoveredBeforePause, &held, &recorded); err != nil {
 			return nil, errors.Join(err, rows.Close())
-		}
-		if held.Valid {
-			// A receipt covers the original send, not a confirmation retry or
-			// an owner's new attempt. Only manual pending rows retain FinishedAt.
-			var previous RefreshConfirmation
-			if err := json.Unmarshal([]byte(held.String), &previous); err != nil {
-				return nil, errors.Join(err, rows.Close())
-			}
-			r.Redelivery = previous.State == ConfirmationRetry || !previous.FinishedAt.IsZero()
-			if previous.State == ConfirmationConfirmed || previous.State == ConfirmationMismatch {
-				r.CatalogRetry = &previous
-				hasCatalogRetry = true
-			}
 		}
 		if paused.Valid {
 			r.Recheck = true
@@ -270,36 +283,26 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 			r.Absent = slices.DeleteFunc(r.Absent, func(old string) bool { return old == file.Path })
 		}
 
-		if len(observed) == 0 {
-			delivered = append(delivered, recorded && !r.Redelivery)
+		if err := addTarget(r, held, recorded); err != nil {
+			return nil, errors.Join(err, rows.Close())
 		}
-		records = append(records, r)
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
 	}
-	// A manual retry can share the directory with another arr's title.
-	// If its difference resolved, a sibling with a receipt for this exact
-	// revision must not keep the hold alive. Fresh targets still need a send.
-	if hasCatalogRetry && len(observed) == 0 {
-		due := records[:0]
-		for i, r := range records {
-			if !delivered[i] {
-				due = append(due, r)
-			}
-		}
-		records = due
-	}
 	// Catalog files unknown to the arrs have a server-owned target instead of
 	// an arr title. They enter the same dispatch and confirmation path.
-	rows, err = tx.QueryContext(ctx, `SELECT compare_record, revision FROM refresh_targets
-	 WHERE connection_id = ? AND folder = ? AND compare_record <> ''`, server.ID, folder)
+	rows, err = tx.QueryContext(ctx, `SELECT t.compare_record, t.revision, `+heldReceiptColumns+`
+    FROM refresh_targets t `+heldReceiptJoin+`
+    WHERE t.connection_id = ? AND t.folder = ? AND t.compare_record <> ''`, server.ID, server.Revision, server.ID, folder)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
 		var data, revision string
-		if err := rows.Scan(&data, &revision); err != nil {
+		var held sql.NullString
+		var recorded bool
+		if err := rows.Scan(&data, &revision, &held, &recorded); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
@@ -314,10 +317,24 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		// observation while its hourly passes and retry finish.
 		r.Origin = ""
 		r.FirstSentAt, r.RetryAt, r.FinishedAt, r.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}, time.Time{}
-		records = append(records, r)
+		if err := addTarget(r, held, recorded); err != nil {
+			return nil, errors.Join(err, rows.Close())
+		}
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
 		return nil, err
+	}
+	// A manual retry can share the directory with another arr's title.
+	// If its difference resolved, a sibling with a receipt for this exact
+	// revision must not keep the hold alive. Fresh targets still need a send.
+	if hasCatalogRetry && filterDelivered {
+		due := records[:0]
+		for i, r := range records {
+			if !delivered[i] {
+				due = append(due, r)
+			}
+		}
+		records = due
 	}
 	if server.FileRefreshServer() {
 		records, err = loadFiles(ctx, tx, server, folder, records)
@@ -328,6 +345,12 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	if compareOnly {
 		filtered := records[:0]
 		for _, r := range records {
+			// An owner reservation needs its own evidence check before
+			// delivery. Its earlier pass cannot cover the new attempt.
+			if r.CatalogRetry != nil {
+				filtered = append(filtered, r)
+				continue
+			}
 			var data string
 			var state ConfirmationState
 			err := tx.QueryRowContext(ctx, `SELECT record,state FROM refresh_confirmations WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ? AND server_revision = ?`, server.ID, r.ConnectionID, folder, r.TitleID, server.Revision).Scan(&data, &state)
