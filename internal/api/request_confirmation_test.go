@@ -465,6 +465,18 @@ func TestHistoricalPlexSizeNeedsFreshEvidence(t *testing.T) {
 			for _, problem := range record["progressProblems"].([]any) {
 				require.NotContains(t, problem, "Refresh the title")
 			}
+			if tc.size > 0 {
+				// A catalog at the same instant cannot replace the receipt.
+				compareRequestFiles(t, f, plex, original[0].FinishedAt, seen...)
+				older := readConfirmation(t, f, id, "imported", "")
+				require.Equal(t, "unknown", older["mediaServers"].([]any)[0].(map[string]any)["status"])
+			} else {
+				res := f.call("GET", "/api/activity?state=confirmed&since="+url.QueryEscape(original[0].FinishedAt.Add(-time.Hour).Format(time.RFC3339Nano)), nil, true)
+				require.Equal(t, http.StatusOK, res.Code)
+				var digest struct{ Movies []json.RawMessage }
+				require.NoError(t, json.Unmarshal(res.Body.Bytes(), &digest))
+				require.Empty(t, digest.Movies, "a zero receipt cannot announce a new download")
+			}
 			title.Files[0].Size = 42
 			require.NoError(t, f.db.SaveArrPoll(ctx, f.connection, f.db.RequestTime(), nil, []store.ArrTitle{title}, false))
 			compareRequestFiles(t, f, plex, f.db.RequestTime(), seen...)

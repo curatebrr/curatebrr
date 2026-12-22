@@ -178,3 +178,40 @@ func TestLegacyPlexZeroDoesNotHideNewMissingEpisode(t *testing.T) {
 	check("unknown", one, two, three)
 	check(store.ConfirmationMismatch, one, three)
 }
+
+func TestHistoricalPlexCatalogRequiresSameFileAndSource(t *testing.T) {
+	ctx := t.Context()
+	title := compareMovie(9, "/arr/Movies/Film", "film.mkv", 300)
+	titles := []store.ArrTitle{title}
+	f := newCompareFixture(t, titles, nil, nil, nil)
+	server, err := f.db.CreateConnection(ctx, store.Connection{Kind: "plex", URL: "http://plex.invalid", Uses: &groups.Uses{Refreshes: true}, Mapping: f.server.Mapping, Libraries: f.server.Libraries, SelectedLibraries: []string{"movies", "tv"}}, "fixture")
+	require.NoError(t, err)
+	before, err := f.db.ArrTitles(ctx, f.radarr.ID)
+	require.NoError(t, err)
+	src := store.CompareSource{Connection: f.radarr, Before: before, Titles: titles}
+	file := store.LibraryFile{LibraryID: "movies", Path: "/media/Movies/Film/film.mkv", Size: 300}
+	at := f.db.RequestTime()
+	require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{src}, []store.LibraryFile{file}, nil, true, at, "", nil, ""))
+	for _, tc := range []struct {
+		name, library string
+		size          int64
+		replaced      bool
+		want          store.ConfirmationState
+	}{
+		{"current", "movies", 300, false, store.ConfirmationConfirmed},
+		{"both sizes refreshed", "movies", 0, false, store.ConfirmationConfirmed},
+		{"changed desired file", "movies", 299, false, "unknown"},
+		{"other selected library", "tv", 300, false, "unknown"},
+		{"replacement source", "movies", 300, true, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := f.radarr
+			if tc.replaced {
+				source.ArrGeneration++
+			}
+			rows := []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: source.ID, LibraryID: tc.library, TitleID: title.ID, State: "unknown", FinishedAt: at.Add(-time.Minute), Expected: []store.ArrFile{{Path: title.Files[0].Path, Size: tc.size}}}}
+			require.NoError(t, connections.CurrentConfirmations(ctx, f.db, map[string]store.Connection{source.ID: source, server.ID: server}, rows))
+			require.Equal(t, tc.want, rows[0].State)
+		})
+	}
+}
