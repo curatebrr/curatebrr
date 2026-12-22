@@ -513,7 +513,7 @@ export function Workspace({
             )}
           </div>
         </header>
-        <div className="reading-pane" data-scroll-restoration-id="workspace">
+        <div className="reading-pane" data-scroll-restoration-id="workspace" inert={menuOpen}>
           <main className="content" id="content" tabIndex={-1} onClickCapture={rememberLink}>
             {loading && (
               <div className="route-loading" role="status">
