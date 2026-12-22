@@ -3229,3 +3229,86 @@ test.each([
   expect(reads()).toBe(before + 1)
   expect(sources).toHaveLength(1)
 })
+
+test.each([false, true])(
+  "a remote save refreshes Connections once and preserves a draft (editing: %s)",
+  async editing => {
+    const sources = mockLiveUpdates()
+    let broadcast!: () => void
+    vi.stubGlobal(
+      "BroadcastChannel",
+      class {
+        onmessage?: () => void
+        constructor(channel: string) {
+          if (channel.startsWith("curatebrr-groups-")) broadcast = () => this.onmessage?.()
+        }
+        close() {}
+      }
+    )
+    let name = "Radarr"
+    const { requests } = serve(path => {
+      const groups = { ...workspaceGroups, version: name }
+      if (path === "/auth/status") return { authenticated: true, setupRequired: false, groups }
+      if (path === "/api/connections") return [{ ...savedConnection, name }]
+      if (path.startsWith("/api/requests/options?")) return arrOptions
+      if (path === "/api/groups") return Response.json(groups, { headers: { "Curatebrr-Sources": browserSources } })
+    }, "/connections")
+    await screen.findByRole("button", { name: "Edit Radarr" })
+    const feed = sources[0]
+    await act(async () => {
+      feed.onopen?.()
+      feed.onmessage?.()
+    })
+    if (editing) {
+      fireEvent.click(screen.getByRole("button", { name: "Edit Radarr" }))
+      const editor = within(await screen.findByRole("dialog", { name: "Edit Radarr" }))
+      fireEvent.change(editor.getByLabelText("Name"), { target: { value: "Unfinished" } })
+    }
+    const reads = () => requests.filter(r => r.path === "/api/connections").length
+    const before = reads()
+    name = "Cinema"
+    await act(async () => {
+      feed.dispatchEvent(new Event("groups"))
+    })
+    expect(reads()).toBe(before + 1)
+    if (editing) {
+      const editor = within(screen.getByRole("dialog", { name: "Edit Radarr" }))
+      expect(editor.getByLabelText("Name")).toHaveProperty("value", "Unfinished")
+      fireEvent.click(editor.getByRole("button", { name: "Cancel" }))
+    }
+    await screen.findByRole("button", { name: "Edit Cinema" })
+    await act(async () => broadcast())
+    expect(reads()).toBe(before + 1)
+    fireEvent(document, new Event("visibilitychange"))
+    await waitFor(() => expect(reads()).toBe(before + 2))
+  }
+)
+
+test("an initial Connections response cannot undo a newer settings event", async () => {
+  const sources = mockLiveUpdates()
+  let release!: () => void
+  const initial = new Promise<void>(resolve => {
+    release = resolve
+  })
+  let reads = 0
+  serve(async path => {
+    if (path === "/api/groups")
+      return Response.json(
+        { ...workspaceGroups, version: "renamed" },
+        { headers: { "Curatebrr-Sources": browserSources } }
+      )
+    if (path !== "/api/connections") return
+    if (++reads > 1) return [{ ...savedConnection, name: "Cinema" }]
+    await initial
+    return [savedConnection]
+  }, "/connections")
+  await screen.findByRole("heading", { name: "Connections" })
+  expect(reads).toBe(1)
+  await act(async () => {
+    sources[0].dispatchEvent(new Event("groups"))
+  })
+  await act(async () => release())
+  expect(reads).toBe(2)
+  await screen.findByRole("button", { name: "Edit Cinema" })
+  expect(screen.queryByRole("button", { name: "Edit Radarr" })).toBeNull()
+})

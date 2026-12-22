@@ -8,9 +8,9 @@ import { profileProviderOptions, type ProfileProvider } from "@/lib/profile-prov
 import { TautulliImport } from "@/components/tautulli-import"
 import { AppLogo } from "@/components/app-logo"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { type InvalidateQueryFilters, useQuery, useQueryClient } from "@tanstack/react-query"
 import { KeyRound, Link as LinkIcon, Plus } from "lucide-react"
-import { useId, useRef, useState, type FormEvent } from "react"
+import { useEffect, useId, useRef, useState, type FormEvent } from "react"
 import { z } from "zod"
 import { Badge, Heading, Modal, QueryStatus } from "@/components/ui-common"
 import {
@@ -100,6 +100,13 @@ function ConnectionUses({
       )}
     </fieldset>
   )
+}
+
+// A successful connection write changes the settings version. Connections
+// refreshes its list once per version, whether the save or its event arrives first.
+const afterConnectionWrite: InvalidateQueryFilters = {
+  queryKey: ["ui"],
+  predicate: query => query.queryKey[1] !== "connections",
 }
 
 function ConnectionEditor({ connection, onClose }: { connection: Connection | null; onClose: () => void }) {
@@ -251,7 +258,7 @@ function ConnectionEditor({ connection, onClose }: { connection: Connection | nu
       window.location.reload()
       return
     }
-    await client.invalidateQueries({ queryKey: ["ui"] })
+    await client.invalidateQueries(afterConnectionWrite)
     if (connection && (kind !== connection.kind || url !== connection.url))
       client.removeQueries({ queryKey: ["requests", "options", connection.id] })
     if (connection && changedDefaults) {
@@ -880,6 +887,15 @@ export function ConnectionsScreen() {
   const groups = useGroups()
   const client = useQueryClient()
   const query = useQuery(connectionOptions)
+  const version = useRef(groups.version)
+  useEffect(() => {
+    if (version.current === groups.version) return
+    version.current = groups.version
+    // Cancel even an initial read so its older result cannot win the race.
+    const registry = { queryKey: connectionOptions.queryKey, type: "active" } as const
+    void client.cancelQueries(registry)
+    void client.refetchQueries(registry)
+  }, [client, groups.version])
   const hasProfileServers = query.data?.some(item => signsIn(item.kind)) ?? false
   const providers = useQuery({ ...profileProviderOptions, enabled: hasProfileServers })
   const [signInId, setSignIn] = useState<string>()
@@ -895,7 +911,7 @@ export function ConnectionsScreen() {
     void navigate({ search: {}, replace: true })
   }
   const [remove, setRemove] = useState<Connection | null>(null)
-  const action = useAction()
+  const action = useAction(afterConnectionWrite)
   const showSources =
     query.data?.some(item => !isMedia(item.kind)) ||
     connectionKinds.some(kind => !isMedia(kind) && availableKind(kind, groups.settings))

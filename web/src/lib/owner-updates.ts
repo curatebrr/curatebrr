@@ -12,8 +12,8 @@ import {
 } from "@/lib/groups"
 import { resetLive, setLive } from "@/lib/watch"
 
-export function watchOwnerGroups(update: () => void) {
-  const stop = watchGroups(update)
+export function watchOwnerGroups(update: () => void, onSave = update) {
+  const stop = watchGroups(update, onSave)
   window.addEventListener("online", update)
   return () => {
     window.removeEventListener("online", update)
@@ -104,11 +104,12 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
         greeting = false
       }
     }
-    const resume = async () => {
+    const resume = async (saved = false) => {
       if (suspended) return
       const result = await sync()
       if (!result || suspended) return
-      if (result === "unchanged") void client.refetchQueries({ type: "active", stale: true })
+      // A save broadcast can follow the same version on the event stream.
+      if (!saved && result === "unchanged") void client.refetchQueries({ type: "active", stale: true })
       connect()
     }
     const hide = () => {
@@ -124,7 +125,10 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       suspended = false
       void resume()
     }
-    const stop = watchOwnerGroups(resume)
+    const stop = watchOwnerGroups(
+      () => void resume(),
+      () => void resume(true)
+    )
     window.addEventListener("pagehide", hide)
     window.addEventListener("pageshow", show)
     connect()

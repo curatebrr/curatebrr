@@ -164,9 +164,9 @@ export function liveQueries(data: GroupResponse, event: "message" | "streams") {
 
 export const groupKey = ["groups"] as const
 const channelName = `curatebrr-groups-${appBase}`
-export function watchGroups(update: () => void) {
+export function watchGroups(update: () => void, onSave = update) {
   const channel = window.BroadcastChannel && new BroadcastChannel(channelName)
-  if (channel) channel.onmessage = update
+  if (channel) channel.onmessage = onSave
   const visible = () => {
     if (!document.hidden) update()
   }
