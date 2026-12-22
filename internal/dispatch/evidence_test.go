@@ -8,6 +8,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/connections"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -141,4 +142,42 @@ func TestHistoricalZeroSizeMismatchCannotBeRetriedFromBookmark(t *testing.T) {
 	require.ErrorIs(t, f.service.RefreshNow(ctx, old.ServerID, store.UIRefreshTitleID(old)), store.ErrNotMismatch)
 	require.Equal(t, before, f.records(t))
 	require.Equal(t, 1, f.refreshCount())
+}
+
+func TestPlexInconclusiveFileDoesNotHideProvenSiblingDifference(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		missing   bool
+		zeroFirst bool
+	}{
+		{"zero then missing", true, true},
+		{"missing then zero", true, false},
+		{"zero then changed", false, true},
+		{"changed then zero", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newAcceptanceFixture(t, "plex", time.Hour)
+			title := f.title()
+			title.Files = append(title.Files, store.ArrFile{Path: title.Path + "/second.mkv", Size: 23})
+			if !tc.zeroFirst {
+				title.Files[0], title.Files[1] = title.Files[1], title.Files[0]
+			}
+			f.files = []store.ArrFile{{Path: fileRoot + "/movie.mkv"}}
+			if !tc.missing {
+				f.files = append(f.files, store.ArrFile{Path: fileRoot + "/second.mkv", Size: 24})
+			}
+			f.save(t, 1, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
+			f.dispatch(t)
+			for range 2 {
+				f.now = f.now.Add(time.Hour)
+				require.NoError(t, f.service.Pass(t.Context(), f.now))
+			}
+			row := f.records(t)[0]
+			require.Equal(t, store.ConfirmationMismatch, row.State)
+			server, err := f.db.Connection(t.Context(), row.ServerID)
+			require.NoError(t, err)
+			require.Equal(t, store.ConfirmationMismatch, connections.DisplayState(server, row))
+			require.Equal(t, 2, f.refreshCount())
+		})
+	}
 }

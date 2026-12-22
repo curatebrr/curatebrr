@@ -13,15 +13,16 @@ import (
 
 func TestHistoricalPlexReceipts(t *testing.T) {
 	for _, tc := range []struct {
-		name       string
-		state      store.ConfirmationState
-		size, seen int64
-		missing    bool
-		display    string
-		mismatches int
+		name             string
+		state            store.ConfirmationState
+		size, seen       int64
+		missing, partial bool
+		display          string
+		mismatches       int
 	}{
 		{name: "two zeros", state: store.ConfirmationConfirmed, display: "Unknown"},
 		{name: "one zero", state: store.ConfirmationMismatch, size: 12, display: "Unknown"},
+		{name: "legacy comparison omitted matching sibling", state: store.ConfirmationMismatch, size: 12, partial: true, display: "Unknown"},
 		{name: "path missing", state: store.ConfirmationMismatch, missing: true, display: "Mismatch", mismatches: 1},
 		{name: "positive difference", state: store.ConfirmationMismatch, size: 12, seen: 14, display: "Mismatch", mismatches: 1},
 		{name: "positive match", state: store.ConfirmationConfirmed, size: 12, seen: 12, display: "Confirmed"},
@@ -31,6 +32,9 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 			f := setup(t, "radarr")
 			const name = "/Media/Test/file.mkv"
 			title := store.ArrTitle{ID: 1, Key: "/Media/Test", Path: "/Media/Test", Name: "Test", ExternalID: "tmdb:42", Files: []store.ArrFile{{Path: name, Size: tc.size}}}
+			if tc.partial {
+				title.Files = append(title.Files, store.ArrFile{Path: "/Media/Test/second.mkv", Size: 20})
+			}
 			event := store.ArrEvent{Type: "downloadFolderImported", Date: f.at, TitleID: 1, TitleKey: title.Key, HistoryID: 1, Payload: []byte(`{"data":{"importedPath":"/Media/Test/file.mkv"}}`)}
 			require.NoError(t, f.db.SaveArrPoll(ctx, f.source, f.at, []store.ArrEvent{event}, []store.ArrTitle{title}, false))
 			pending, err := f.db.PendingRefreshFolder(ctx, title.Path)
@@ -40,6 +44,9 @@ func TestHistoricalPlexReceipts(t *testing.T) {
 			require.Len(t, targets, 1)
 			r := &targets[0]
 			r.State, r.FinishedAt = tc.state, f.at.Add(time.Hour)
+			if tc.partial {
+				r.Difference = "missing on server" // A stale reason retained by the old comparison.
+			}
 			if !tc.missing {
 				r.Seen = []store.ArrFile{{Path: name, Size: tc.seen}}
 			}

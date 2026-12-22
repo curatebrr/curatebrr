@@ -386,7 +386,8 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 			summary.Examples = append(summary.Examples, text)
 		}
 	}
-	for _, source := range sources {
+	for i := range sources {
+		source := &sources[i]
 		for _, title := range source.Titles {
 			if title.FilesUnavailable {
 				unavailableFolders = append(unavailableFolders, connections.MappedPath(server.Mapping, title.Path))
@@ -412,6 +413,10 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 				var difference string
 				switch evidence.Compare(wanted.Size, actual.Size, exists) {
 				case evidence.Unknown:
+					if source.Inconclusive == nil {
+						source.Inconclusive = make(map[int64][]string)
+					}
+					source.Inconclusive[title.ID] = append(source.Inconclusive[title.ID], wanted.Path)
 					continue
 				case evidence.Match:
 					summary.Agreeing++

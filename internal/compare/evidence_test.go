@@ -4,6 +4,7 @@ package compare
 
 import (
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -40,4 +41,46 @@ func TestComparisonRequiresTwoPositiveSizes(t *testing.T) {
 			require.Zero(t, summary.Unknown)
 		})
 	}
+}
+
+func TestInconclusiveCompareKeepsOpenDifference(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		f := newCompareFixture(t, []store.ArrTitle{compareMovie(3, "/arr/Movies/Differs", "movie.mkv", 300)}, nil,
+			map[string][]string{"movies": {"movie"}},
+			map[string]store.ArrFile{"movie": {Path: "/media/Movies/Differs/movie.mkv", Size: 299}})
+		s := f.service()
+		require.NoError(t, s.Tick(ctx))
+		original, err := f.db.RefreshConfirmations(ctx)
+		require.NoError(t, err)
+		require.Len(t, original, 1)
+		check := func(size int64) []store.RefreshConfirmation {
+			t.Helper()
+			file := f.files["movie"]
+			file.Size = size
+			f.files["movie"] = file
+			require.NoError(t, s.RequestNow())
+			require.NoError(t, s.Tick(ctx))
+			rows, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			pending, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, pending)
+			require.Zero(t, f.refreshes)
+			require.Len(t, f.summaries, 1)
+			return rows
+		}
+		require.Equal(t, original, check(0))
+		require.Equal(t, original, check(299))
+		require.Empty(t, check(300), "matching evidence resolves the backlog")
+		require.Empty(t, check(0), "inconclusive evidence creates no new work")
+		f.cards["movies"] = nil
+		require.NoError(t, s.RequestNow())
+		require.NoError(t, s.Tick(ctx))
+		pending, err := f.db.PendingRefreshes(ctx)
+		require.NoError(t, err)
+		require.Len(t, pending, 1, "a subsequent disappearance is actionable")
+		require.Equal(t, "/arr/Movies/Differs", pending[0].Folder)
+		require.Len(t, f.summaries, 1)
+	})
 }

@@ -28,6 +28,22 @@ const (
 	StillPresent
 )
 
+// Combine retains proven differences over incomplete evidence in either order.
+func (r Result) Combine(other Result) Result {
+	switch {
+	case r == StillPresent || other == StillPresent:
+		return StillPresent
+	case r == SizeDiffers || other == SizeDiffers:
+		return SizeDiffers
+	case r == Missing || other == Missing:
+		return Missing
+	case r == Unknown || other == Unknown:
+		return Unknown
+	default:
+		return Match
+	}
+}
+
 // Compare distinguishes an absent path from a present file without a usable size.
 func Compare(want, seen int64, present bool) Result {
 	switch {
@@ -58,6 +74,8 @@ type Observation struct {
 	Catalog   bool
 	At        time.Time
 	Files     []File
+	// Older comparisons sometimes replaced Seen with only the differing files.
+	Partial bool
 }
 
 // Eligible checks the saved server revision, selected library and source of proof.
@@ -114,13 +132,14 @@ func (o Observation) Check(expected []File, absent []string) Result {
 		return Unknown
 	}
 	result := Match
+	inconclusive := false
 	for _, file := range expected {
-		switch diff := o.File(file); diff {
-		case Missing, SizeDiffers:
-			return diff
-		case Unknown:
-			result = Unknown
-		}
+		diff := o.File(file)
+		inconclusive = inconclusive || diff == Unknown
+		result = result.Combine(diff)
+	}
+	if o.Partial && inconclusive && result == Missing {
+		result = Unknown
 	}
 	for _, old := range absent {
 		for _, seen := range o.Files {

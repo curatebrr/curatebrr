@@ -32,6 +32,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
+	// Inconclusive lists present paths by title that cannot resolve a prior difference.
+	Inconclusive map[int64][]string
 }
 
 // LibraryCompare identifies the completed snapshot and source revisions.
@@ -152,7 +154,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	generations := map[string]int64{}
 	var unavailableSources []CompareSource
 	for _, source := range sources {
-		unavailable := CompareSource{Connection: source.Connection}
+		unavailable := CompareSource{Connection: source.Connection, Inconclusive: source.Inconclusive}
 		for _, title := range source.Titles {
 			if title.FilesUnavailable {
 				unavailable.Titles = append(unavailable.Titles, title)
@@ -164,7 +166,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 				}
 			}
 		}
-		if len(unavailable.Titles) > 0 {
+		if len(unavailable.Titles) > 0 || len(unavailable.Inconclusive) > 0 {
 			unavailableSources = append(unavailableSources, unavailable)
 		}
 		c := source.Connection
@@ -290,7 +292,10 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	for _, r := range observations {
 		old, exists := previous[compareKey{r.ConnectionID, r.Folder, r.TitleID}]
 		if exists && old.State == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) {
-			old.Seen = r.Seen
+			old.Seen, old.Difference = r.Seen, r.Difference
+			if old.Origin == "compare" {
+				old.Expected = r.Expected
+			}
 			data, err := json.Marshal(old)
 			if err != nil {
 				return err
@@ -455,7 +460,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 			return nil, errors.Join(err, rows.Close())
 		}
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
-		if r.Origin == "compare" && ((!current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder)) || r.ServerRevision != server.Revision) {
+		if r.Origin == "compare" && (r.ServerRevision != server.Revision || !current[key] && !unresolvedComparison(sources, r)) {
 			obsolete = append(obsolete, key)
 		} else if r.ServerRevision == server.Revision {
 			previous[key] = r
@@ -470,6 +475,19 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 		}
 	}
 	return previous, nil
+}
+
+func unresolvedComparison(sources []CompareSource, r RefreshConfirmation) bool {
+	for _, source := range sources {
+		if source.Connection.ID == r.ConnectionID {
+			for _, file := range r.Expected {
+				if slices.Contains(source.Inconclusive[r.TitleID], file.Path) {
+					return true
+				}
+			}
+		}
+	}
+	return unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder)
 }
 
 // An unreadable title cannot disprove either its own differences or unknown

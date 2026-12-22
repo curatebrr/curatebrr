@@ -62,6 +62,12 @@ func (e videoEvidence) coverage(files []store.ArrFile, catalog *requestCatalog) 
 	}
 	observations := make(map[serverFile]*store.RefreshConfirmation)
 	for _, row := range e.observations {
+		server := catalog.connections[row.ServerID]
+		if len(row.Expected) > 1 && row.Observation(server).Partial && connections.CheckFiles(server, *row) == evidence.Unknown {
+			view := *row
+			view.State = "unknown"
+			row = &view
+		}
 		for _, file := range row.Expected {
 			key := serverFile{row.ServerID, file}
 			previous := observations[key]
@@ -144,12 +150,12 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 				return ""
 			}
 			return "Current file on " + server.Name + " is unknown"
-		case store.ConfirmationMismatch:
+		case "unknown", store.ConfirmationMismatch:
 			diff := observation.File(store.ArrFile{Path: key.path, Size: file.Size})
 			if server.Kind == "silo" && observation.Catalog && current && (diff == evidence.SizeDiffers || diff == evidence.Unknown) {
 				break
 			}
-			if diff == evidence.Unknown {
+			if row.State == "unknown" || diff == evidence.Unknown {
 				if newer {
 					break
 				}

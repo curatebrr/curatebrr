@@ -442,9 +442,11 @@ func (s *Service) catalogAgreement(ctx context.Context, source store.Connection,
 			if !eligible {
 				continue
 			}
-			if previous, visited := agreeing[key.library]; !visited || previous == evidence.Match {
-				agreeing[key.library] = entry.catalogResult(key, wanted)
+			previous, visited := agreeing[key.library]
+			if !visited {
+				previous = evidence.Match
 			}
+			agreeing[key.library] = previous.Combine(entry.catalogResult(key, wanted))
 		}
 		statuses := map[string]requestServerStatus{}
 		for library, agrees := range agreeing {

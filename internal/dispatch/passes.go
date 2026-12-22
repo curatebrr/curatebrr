@@ -205,6 +205,18 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 		case row.State == store.ConfirmationRetry:
 			next.State, next.FinishedAt = store.ConfirmationMismatch, now.UTC()
 		}
+		if c.Kind == "plex" && next.State == store.ConfirmationMismatch {
+			switch verdict {
+			case evidence.Missing:
+				next.Difference = store.MissingOnPass
+			case evidence.SizeDiffers:
+				next.Difference = "size differs"
+			case evidence.StillPresent:
+				if next.Difference == store.MissingOnPass {
+					next.Difference = ""
+				}
+			}
+		}
 		changed, err := s.db.AdvanceConfirmation(ctx, row, next)
 		if err != nil {
 			result = errors.Join(result, err)
