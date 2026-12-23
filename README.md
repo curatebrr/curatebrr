@@ -528,6 +528,8 @@ After the quiet period, Jellyfin and Emby receive [targeted updates for changed 
 
 Pending folders survive restart. Removing or replacing an arr source clears its pending activity while preserving its event log. Activity arriving during an outbound request remains pending for its own quiet period. Restart skips a destination whose receipt covers the current work, even if another server still owes a reply. A new import or a separately requested retry still gets its own refresh. Older Lidarr receipts keep their timestamps, but only receipts recorded with source revisions can identify the exact pending work. A crash after a media server accepts a refresh and before SQLite records its receipt can repeat that refresh on restart.
 
+**Upgrading from v0.1.0 or another database before migration 0056.** Let held refreshes finish before upgrading when possible. If video and music shared a held folder, older records cannot tell whether the album still needs a refresh. With no pause the folder can refresh again. After a pause and resume, a saved video delivery can leave the album skipped. Check that album on the selected media server. If it is missing, check the path mapping and resume Refreshes for both connections. A new Lidarr import or upgrade for that album queues the folder again. See [the upgrade notes](https://github.com/curatebrr/curatebrr/issues/34).
+
 ## Lidarr trigger
 
 Save a Lidarr connection with `webhookUsername` and `webhookPassword` through the
