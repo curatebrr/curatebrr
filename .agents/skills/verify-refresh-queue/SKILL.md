@@ -34,7 +34,7 @@ Exit 0 means nothing covered changed. Exit 1 means read each listed change again
 
 ### Coverage: code to model
 
-The separate `model/Destinations.tla` checks which servers a coalesced folder still owes. It takes the underlying worker and completion fences from `RefreshQueue.tla`. It represents one source revision per destination. A mixed folder needs coverage for every source owed to that destination. Go tests check this across sources, including held `music_sources` when rechecking removes every video target. The model checks one source at a time. It represents a deferred new-folder request by retaining the hold. The new folder’s own HTTP and health outcomes are checked in Go. `RecordRefreshSent` saves receipts for the captured pending and held revisions with the title evidence. Replacing or retiring a row deletes its receipt. Claiming a hold rotates the worker fence in place and preserves the receipt. A resumed worker finishes local bookkeeping without repeating the accepted send. The model folds a successful reply and its committed receipt into one step, and projects holds and completion onto the current pending vector after workers join.
+The separate `model/Destinations.tla` checks which servers a coalesced folder still owes. It takes the underlying worker and completion fences from `RefreshQueue.tla`. It represents one source revision per destination. A mixed folder needs coverage for every source owed to that destination. Go tests check this across sources, including held `music_sources` when rechecking removes every video target. The model checks one source at a time. No effect on its transitions from filtering album lookups to unpaid sources or preserving a media server hold after Lidarr replacement. `TestAlbumSourceRecovery` checks these choices across restarts. It represents a deferred new-folder request by retaining the hold. The new folder’s own HTTP and health outcomes are checked in Go. `RecordRefreshSent` saves receipts for the captured pending and held revisions with the title evidence. Replacing or retiring a row deletes its receipt. Claiming a hold rotates the worker fence in place and preserves the receipt. A resumed worker finishes local bookkeeping without repeating the accepted send. The model folds a successful reply and its committed receipt into one step, and projects holds and completion onto the current pending vector after workers join.
 
 | Code | Destinations action |
 | --- | --- |
@@ -193,7 +193,7 @@ The models include pauses before a send, during an outstanding call and across a
 
 Sync commit: `root`
 
-Sync fingerprint: f87cbf62b1c77ecee8860b2c70788b52467ca56dcb2b2c876dac49ba137f3955
+Sync fingerprint: 46f9a3a741b84e561c7bdf0265827be531814944590dd45eca6cbdcb17e129e2
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 

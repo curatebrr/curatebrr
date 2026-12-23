@@ -448,15 +448,12 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	if len(targets) == 0 {
-		var sources []string
-		if before != 0 {
-			sources, err = s.db.PendingMusicSources(ctx, connection, owed)
-			if err != nil {
-				return serverResult{storageErr: err}
-			}
-			if len(sources) == 0 {
-				return serverResult{}
-			}
+		sources, err := s.db.PendingMusicSources(ctx, connection, owed)
+		if err != nil {
+			return serverResult{storageErr: err}
+		}
+		if before != 0 && len(sources) == 0 {
+			return serverResult{}
 		}
 		due, err := s.musicDue(ctx, rt, connection, group.folder, sources)
 		if err != nil {

@@ -314,3 +314,112 @@ func TestAlbumWithRecordedVideo(t *testing.T) {
 		})
 	}
 }
+
+// The first Lidarr has a receipt but its row hasn't been retired yet.
+// Only the other source can justify a refresh after a pause.
+func TestAlbumSourceRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		held bool
+		want int
+	}{
+		{"missing", false, 0},
+		{"unavailable then missing", false, 0},
+		{"another eligible album", false, 1},
+		{"missing", true, 0},
+		{"unavailable then missing", true, 0},
+		{"another eligible album", true, 1},
+		{"deleted", true, 1},
+		{"moved", true, 1},
+	} {
+		route := "pending"
+		if tc.held {
+			route = "held"
+		}
+		t.Run(route+"/"+tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f := newPassFixture(t)
+			server := f.siloServer(t)
+			pause := f.pauseFirstServer(t, true)
+			pause(false)
+			source := func(name string) store.Connection {
+				c, err := f.db.CreateConnection(ctx, store.Connection{Kind: "lidarr", URL: "http://" + name + ".invalid", Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: name, PasswordHash: "fixture"}}, "key")
+				require.NoError(t, err)
+				return c
+			}
+			album := func(c store.Connection, id string) {
+				f.now = f.now.Add(time.Minute)
+				require.NoError(t, f.db.SaveLidarrWebhook(ctx, c, store.ArrEvent{Type: "Download", Date: f.now, Payload: json.RawMessage(`{"album":{"mbId":"` + id + `"}}`)}, []string{f.title().Path}))
+			}
+			album(source("paid"), "one")
+			rows, err := f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			require.NoError(t, f.db.RecordRefreshSent(ctx, server, nil, f.now, false, store.RefreshWork{Pending: rows}))
+			other := source("other")
+			album(other, "two")
+			if tc.name == "another eligible album" {
+				album(other, "three")
+			}
+			f.now = f.now.Add(time.Minute)
+			pause(true)
+			rows, err = f.db.PendingRefreshes(ctx)
+			require.NoError(t, err)
+			if tc.held {
+				require.NoError(t, f.db.HoldPendingRefresh(ctx, server, rows))
+				require.NoError(t, f.db.CompleteRefresh(ctx, rows, []store.Connection{server}))
+			}
+			switch tc.name {
+			case "deleted":
+				require.NoError(t, f.db.DeleteConnection(ctx, other.ID))
+			case "moved":
+				other.URL = "http://moved.invalid"
+				key := "changed"
+				_, err = f.db.UpdateConnection(ctx, other, &key)
+				require.NoError(t, err)
+			}
+			f.now = f.now.Add(time.Minute)
+			pause(false)
+			var calls, paidReads atomic.Int32
+			var unavailable atomic.Bool
+			unavailable.Store(tc.name == "unavailable then missing")
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method == http.MethodPost {
+					if r.URL.Host == "silo.invalid" {
+						calls.Add(1)
+					}
+					return recoveryResponse(http.StatusAccepted, ""), nil
+				}
+				if r.URL.Host == "paid.invalid" {
+					paidReads.Add(1)
+					return recoveryResponse(http.StatusOK, `[{"foreignAlbumId":"one"}]`), nil
+				}
+				if unavailable.Load() {
+					return recoveryResponse(http.StatusServiceUnavailable, ""), nil
+				}
+				return recoveryResponse(http.StatusOK, `[{"foreignAlbumId":"three"}]`), nil
+			})
+			run := func() error {
+				require.NoError(t, f.db.Close())
+				f.now = f.now.Add(time.Hour)
+				f.db, err = storetest.Open(ctx, f.dbPath, store.WithClock(func() time.Time { return f.now }))
+				require.NoError(t, err)
+				return newDispatcher(t, f.db, 0, zerolog.Nop(), transport).Dispatch(ctx, f.now)
+			}
+			if unavailable.Load() {
+				require.Error(t, run())
+				require.Zero(t, calls.Load())
+				held, err := f.db.HeldRefreshes(ctx)
+				require.NoError(t, err)
+				require.Len(t, held, 1)
+				unavailable.Store(false)
+			}
+			require.NoError(t, run())
+			require.NoError(t, run())
+			require.EqualValues(t, tc.want, calls.Load())
+			require.Zero(t, paidReads.Load())
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+		})
+	}
+}
