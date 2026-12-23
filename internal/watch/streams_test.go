@@ -344,12 +344,61 @@ func TestStreamsAnswerWithoutWaitingOnASlowSilo(t *testing.T) {
 	_, _ = plex.svc.Streams(gone)
 	assert.Less(t, time.Since(began), plex.svc.siloWait, "a caller that leaves is not held for Silo")
 
+	joined := make(chan struct{})
+	go func() { plex.svc.live.reads.Wait(); close(joined) }()
+	select {
+	case <-joined:
+		t.Error("shared Silo read still running")
+	case <-time.After(20 * time.Millisecond):
+	}
 	close(answer)
+	<-joined
 	list, err := plex.svc.Streams(t.Context())
 	require.NoError(t, err)
 	require.NotNil(t, list.Count, "the finished read serves the next list")
 	assert.Equal(t, 1, *list.Count)
 	assert.Equal(t, int32(1), reads.Load())
+}
+
+func TestShutdownCancelsSiloRead(t *testing.T) {
+	plex := newRepairPlex(t)
+	plex.svc.siloWait = 100 * time.Millisecond
+	started, stopped := make(chan struct{}), make(chan struct{})
+	slow := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/system/identity" {
+			close(started)
+			<-r.Context().Done()
+			close(stopped)
+		}
+	}))
+	defer slow.Close()
+	defer slow.CloseClientConnections()
+	_, err := plex.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: slow.URL}, "fake")
+	require.NoError(t, err)
+	caller, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	_, err = plex.svc.Streams(caller)
+	require.NoError(t, err)
+	cancel()
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Silo read did not start")
+	}
+	select {
+	case <-stopped:
+		t.Fatal("caller cancelled a shared read")
+	default:
+	}
+	joined := make(chan struct{})
+	go func() { plex.svc.StopStreams(); close(joined) }()
+	for _, done := range []chan struct{}{stopped, joined} {
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("Silo read survived shutdown")
+		}
+	}
 }
 
 func TestSiloStreamsReadTheEndpointStoredWithTheCredential(t *testing.T) {
@@ -373,7 +422,7 @@ func TestSiloStreamsReadTheEndpointStoredWithTheCredential(t *testing.T) {
 
 	rt, err := plex.db.Runtime(t.Context())
 	require.NoError(t, err)
-	reads := plex.svc.siloReads(t.Context(), listed, plex.at, rt)
+	reads := plex.svc.siloReads(listed, plex.at, rt)
 	<-reads[moved.ID].done
 
 	assert.Zero(t, former.Load(), "the rotated credential never goes to the former endpoint")

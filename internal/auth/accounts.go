@@ -334,7 +334,7 @@ func (s *service) pollAttempt(w http.ResponseWriter, r *http.Request, purpose st
 		return
 	case claimExpired:
 		s.sessions.Remove(r.Context(), attemptKey)
-		s.withdraw(r.Context(), current)
+		s.withdraw(current)
 		failure(w, http.StatusGone, "The sign-in code expired; start again")
 		return
 	case claimEarly:
@@ -403,7 +403,7 @@ func (s *service) identify(ctx context.Context, current attempt) (proof, silo.Po
 		}
 		account, revoke, err := oauth.Identify(ctx, current.PIN)
 		if revoke != nil {
-			s.cleanup(ctx, "plex", "revoke", "", revoke)
+			s.cleanup("plex", "revoke", "", revoke)
 		}
 		if err != nil {
 			return proof{}, silo.Poll{}, err
@@ -428,7 +428,7 @@ func (s *service) identify(ctx context.Context, current attempt) (proof, silo.Po
 	}
 	poll, err := client.PollPairing(ctx, current.DeviceCode)
 	if poll.Revoke != nil {
-		s.cleanup(ctx, "silo", "revoke", current.Connection, poll.Revoke)
+		s.cleanup("silo", "revoke", current.Connection, poll.Revoke)
 	}
 	if err != nil {
 		return proof{}, poll, err
@@ -438,19 +438,28 @@ func (s *service) identify(ctx context.Context, current attempt) (proof, silo.Po
 		serverName: connection.Name, profiles: paired.Profiles}, poll, nil
 }
 
-// cleanup revokes a token or withdraws a code at plex.tv or Silo. It tries once now, then a
-// few more times in the background, and logs a cleanup that never succeeded with the Silo
-// connection it was for, never a code or token.
-func (s *service) cleanup(ctx context.Context, kind, action, connection string, call func(context.Context) error) {
-	ctx = context.WithoutCancel(ctx)
-	if call(ctx) == nil {
+func (s *service) CancelCleanup() {
+	s.cancelCleanup()
+}
+
+func (s *service) WaitForCleanup() {
+	s.cleanups.Wait()
+}
+
+func (s *service) cleanup(kind, action, connection string, call func(context.Context) error) {
+	ctx := s.cleanupCtx
+	if ctx.Err() != nil || call(ctx) == nil {
 		return
 	}
-	go func() {
+	s.cleanups.Go(func() {
 		var err error
 		for _, wait := range s.cleanupBackoff {
-			time.Sleep(wait)
-			if err = call(ctx); err == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(wait):
+			}
+			if err = call(ctx); err == nil || ctx.Err() != nil {
 				return
 			}
 		}
@@ -459,7 +468,7 @@ func (s *service) cleanup(ctx context.Context, kind, action, connection string, 
 			event = event.Str("connection", connection)
 		}
 		event.Int("attempts", len(s.cleanupBackoff)+1).Err(err).Msg("account sign-in cleanup failed")
-	}()
+	})
 }
 
 func (s *service) chooseProfiles(w http.ResponseWriter, r *http.Request) {
@@ -541,15 +550,15 @@ func (s *service) endAttempt(r *http.Request) {
 func (s *service) detachAttempt(r *http.Request) {
 	id := s.sessions.GetString(r.Context(), attemptKey)
 	if live := s.attempts.remove(id); live != nil {
-		s.withdraw(r.Context(), live.attempt)
+		s.withdraw(live.attempt)
 	}
 }
 
-func (s *service) withdraw(ctx context.Context, ended attempt) {
+func (s *service) withdraw(ended attempt) {
 	if ended.Kind != "silo" || ended.Quick != nil {
 		return
 	}
-	s.cleanup(ctx, "silo", "withdraw", ended.Connection, func(ctx context.Context) error {
+	s.cleanup("silo", "withdraw", ended.Connection, func(ctx context.Context) error {
 		connection, err := s.db.Connection(ctx, ended.Connection)
 		if err != nil {
 			return err

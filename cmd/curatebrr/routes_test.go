@@ -27,13 +27,18 @@ import (
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
-func TestRouteTableRequiresOwner(t *testing.T) {
+func clearConfigEnv(t *testing.T) {
+	t.Helper()
 	for _, entry := range os.Environ() {
 		if name, _, _ := strings.Cut(entry, "="); strings.HasPrefix(name, "CURATEBRR__") {
 			t.Setenv(name, "")
 			require.NoError(t, os.Unsetenv(name))
 		}
 	}
+}
+
+func TestRouteTableRequiresOwner(t *testing.T) {
+	clearConfigEnv(t)
 	cfg, err := config.Load(t.TempDir())
 	require.NoError(t, err)
 	schedule, err := compare.ParseSchedule(cfg.CompareTime, cfg.TimeZone)

@@ -49,6 +49,7 @@ type Service struct {
 	client         http.Client
 	mu             sync.Mutex
 	reads          map[string]*read
+	lookups        sync.WaitGroup
 }
 
 // New uses dir for cached images. An empty dir disables disk caching.
@@ -59,6 +60,17 @@ func New(dir, fanartKey string, log zerolog.Logger) *Service {
 		client: http.Client{Timeout: 15 * time.Second, CheckRedirect: archiveRedirect},
 		reads:  make(map[string]*read),
 	}
+}
+
+// StopImages cancels and joins lookups after all callers have returned.
+// A stale cache hit can leave a refresh running with no waiting caller.
+func (s *Service) StopImages() {
+	s.mu.Lock()
+	for _, pending := range s.reads {
+		pending.cancel()
+	}
+	s.mu.Unlock()
+	s.lookups.Wait()
 }
 
 // Image returns read-only image bytes. key must identify the entity and
@@ -97,7 +109,7 @@ func (s *Service) Image(ctx context.Context, key string, resolve func(context.Co
 		}
 		pending = &read{done: make(chan struct{}), cancel: cancel}
 		s.reads[name] = pending
-		go func() {
+		s.lookups.Go(func() {
 			defer cancel()
 			defer close(pending.done)
 			if stale != nil {
@@ -105,7 +117,7 @@ func (s *Service) Image(ctx context.Context, key string, resolve func(context.Co
 				defer s.release(name, pending)
 			}
 			pending.data, pending.err = s.load(shared, name, resolve)
-		}()
+		})
 	}
 	pending.readers++
 	s.mu.Unlock()

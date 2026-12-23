@@ -29,6 +29,9 @@ type Store interface {
 	health.Store
 	RecordPlexGUIDs(context.Context, string, []store.PlexGUID, time.Time) error
 	LidarrActivities(context.Context, string) ([]store.LidarrActivity, error)
+	PendingMusicSources(context.Context, store.Connection, []store.PendingRefresh) ([]string, error)
+	PendingReceipt(context.Context, store.Connection, []store.PendingRefresh) (*store.RefreshReceipt, error)
+	RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool) error
 	PendingRefreshes(context.Context) ([]store.PendingRefresh, error)
 	PendingRefreshFolder(context.Context, string) ([]store.PendingRefresh, error)
 	CompleteRefresh(context.Context, []store.PendingRefresh, []store.Connection) error
@@ -41,7 +44,7 @@ type Store interface {
 	ClaimHeldRefresh(context.Context, store.HeldRefresh) (*store.HeldRefresh, error)
 	RefreshTargets(context.Context, store.Connection, string, []store.PendingRefresh) ([]store.RefreshConfirmation, error)
 	RecordFileDelivery(context.Context, store.Connection, []store.FileChange) error
-	RecordRefreshSent(context.Context, store.Connection, []store.RefreshConfirmation, time.Time, bool) error
+	RecordRefreshSent(context.Context, store.Connection, []store.RefreshConfirmation, time.Time, bool, ...store.RefreshWork) error
 	RecordRetrySent(context.Context, store.Connection, store.HeldRefresh, time.Time, bool, map[string]store.RetryDelivery) error
 	PendingConfirmations(context.Context) ([]store.RefreshConfirmation, error)
 	RetryConfirmations(context.Context, store.Connection, string) ([]store.RefreshConfirmation, error)
@@ -370,7 +373,15 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	if !slices.ContainsFunc(group.rows, func(p store.PendingRefresh) bool { return rt.Owed(id, p) }) {
+	// The whole vector fences completion. Only sources owed to this
+	// destination need receipts, including older work retained across a pause.
+	var owed []store.PendingRefresh
+	for _, row := range group.rows {
+		if rt.Owed(id, row) {
+			owed = append(owed, row)
+		}
+	}
+	if len(owed) == 0 {
 		return serverResult{}
 	}
 	connection = rt.RefreshServer(connection)
@@ -383,7 +394,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: err}
 	}
 	defer unlock()
-	targets, err := s.db.RefreshTargets(ctx, connection, group.folder, group.rows)
+	targets, delivered, err := s.pendingTargets(ctx, connection, group, owed)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
 	}
@@ -394,7 +405,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	for _, row := range group.rows {
 		compareOnly = compareOnly && row.CompareOnly
 	}
-	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
+	if delivered || (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
 	if !rt.Allows(groups.Refreshes, id) || !pendingAllowed(rt.Runtime, group.rows) {
@@ -414,14 +425,14 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	targets, err = s.db.RefreshTargets(ctx, connection, group.folder, group.rows)
+	targets, delivered, err = s.pendingTargets(ctx, connection, group, owed)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return serverResult{stale: true}
 	}
 	if err != nil {
 		return serverResult{storageErr: err}
 	}
-	if (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
+	if delivered || (compareOnly || connection.FileRefreshServer()) && len(targets) == 0 {
 		return serverResult{}
 	}
 	rt, err = s.db.RuntimeHistory(ctx)
@@ -436,17 +447,21 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if err != nil {
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
-	if before == 0 {
-		due, err := s.musicDue(ctx, rt, connection, group.folder)
+	if len(targets) == 0 {
+		sources, err := s.db.PendingMusicSources(ctx, connection, owed)
+		if err != nil {
+			return serverResult{storageErr: err}
+		}
+		if before != 0 && len(sources) == 0 {
+			return serverResult{}
+		}
+		due, err := s.musicDue(ctx, rt, connection, group.folder, sources)
 		if err != nil {
 			return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 		}
 		if !due {
 			return serverResult{}
 		}
-	}
-	if before != 0 && len(targets) == 0 {
-		return serverResult{}
 	}
 	d := s.delivery(rt.Runtime)
 	sentAt := s.now()
@@ -475,12 +490,9 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var confirmationErr error
 	if ctx.Err() == nil && (err == nil || ordinaryGone) {
-		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone)
+		confirmationErr = s.recordDelivery(ctx, rt.Runtime, connection, targets, sentAt, ordinaryGone, store.RefreshWork{Pending: owed, Held: held})
 		if confirmationErr == nil {
-			confirmationErr = s.recordUISent(ctx, connection, group.folder, sentAt, ordinaryGone)
-		}
-		if confirmationErr == nil {
-			confirmationErr = s.recordAlbumsSent(ctx, connection, group.folder, sentAt)
+			confirmationErr = s.finishDelivery(ctx, connection, group.folder, sentAt, ordinaryGone)
 		}
 	}
 	// This physical refresh also covers an older held retry in the folder.
@@ -489,7 +501,9 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 	if held != nil && ordinaryGone && rt.Option(groups.Refreshes, groups.Retries) {
 		fallbacks, err = d.retryFallback(ctx, connection, credential, *held, sentAt, err)
 		if errors.Is(err, errRetryUnavailable) {
-			return serverResult{storageErr: errors.Join(confirmationErr, s.db.HoldPendingRefresh(ctx, connection, group.rows))}
+			// The existing hold owns the deferred fallback. Replacing it
+			// would discard the old folder's committed receipt.
+			return serverResult{storageErr: confirmationErr}
 		}
 		if receiptErr, ok := errors.AsType[*retryStorageError](err); ok {
 			return serverResult{storageErr: errors.Join(confirmationErr, receiptErr)}
@@ -520,7 +534,9 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		Bool("ok", err == nil).Time("sentAt", sentAt).Msg("Targeted refresh")
 	if err != nil {
 		var holdErr error
-		if transientRefreshFailure(err) {
+		// A transient failure after an old-folder 400 belongs to the
+		// fallback on the existing hold, never to the original import.
+		if !ordinaryGone && transientRefreshFailure(err) {
 			holdErr = s.db.HoldPendingRefresh(ctx, connection, group.rows)
 		}
 		return serverResult{requestErr: errors.Join(fmt.Errorf("refresh %s: %w", connection.ID, err), healthErr), storageErr: errors.Join(holdErr, confirmationErr)}
@@ -531,13 +547,20 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 }
 
 // A delivery receipt belongs to the core refresh, even without a confirmation worker.
-func (s *Service) recordDelivery(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, sentAt time.Time, gone bool) error {
+func (s *Service) recordDelivery(ctx context.Context, rt store.Runtime, server store.Connection, targets []store.RefreshConfirmation, sentAt time.Time, gone bool, work store.RefreshWork) error {
 	if !rt.Option(groups.Refreshes, groups.Confirmation) {
 		for i := range targets {
 			targets[i].State = store.ConfirmationSent
 		}
 	}
-	return s.db.RecordRefreshSent(ctx, server, targets, sentAt, gone)
+	return s.db.RecordRefreshSent(ctx, server, targets, sentAt, gone, work)
+}
+
+func (s *Service) finishDelivery(ctx context.Context, server store.Connection, folder string, at time.Time, gone bool) error {
+	if err := s.db.RecordUIRefreshSent(ctx, server, folder, at, gone); err != nil {
+		return err
+	}
+	return s.recordAlbumsSent(ctx, server, folder, at)
 }
 
 func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time.Time) (error, error) {
@@ -577,6 +600,19 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		return nil, err
 	}
 	h = *claimed
+	if receipt := h.Receipt; receipt != nil {
+		if c.Kind == "plex" {
+			h.MappedFolder = mapped
+			h.RetryReceipt, err = s.db.RetryReceipt(ctx, c, mapped)
+			if err != nil {
+				return nil, err
+			}
+		}
+		if receipt.Gone {
+			err = silo.ErrPathNotFound
+		}
+		return s.finishHeld(ctx, rt.Runtime, c, credential, h, receipt.SentAt, now, err)
+	}
 	targets, err := s.db.RefreshTargets(ctx, c, h.Folder, nil)
 	if errors.Is(err, store.ErrRefreshChanged) {
 		return nil, nil
@@ -600,8 +636,11 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if err != nil {
 		return err, nil
 	}
-	if before == 0 {
-		due, err := s.musicDue(ctx, rt, c, h.Folder)
+	if len(targets) == 0 {
+		if before != 0 && len(h.MusicSources) == 0 {
+			return nil, s.retireUnsentHeld(ctx, c, h)
+		}
+		due, err := s.musicDue(ctx, rt, c, h.Folder, h.MusicSources)
 		if errors.Is(err, store.ErrPaused) {
 			return nil, nil
 		}
@@ -611,9 +650,6 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		if !due {
 			return nil, s.retireUnsentHeld(ctx, c, h)
 		}
-	}
-	if before > 0 && len(targets) == 0 {
-		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
 	if h.CompareOnly && !h.Retry && len(targets) == 0 {
 		return nil, s.retireUnsentHeld(ctx, c, h)
@@ -644,22 +680,28 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	// New compare targets and an older retry can share this hold.
 	// Save both receipts before retiring the claimed delivery.
+	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
+		if recordErr := s.recordDelivery(ctx, rt.Runtime, c, targets, sentAt, ordinaryGone, store.RefreshWork{Held: &h}); recordErr != nil {
+			return err, recordErr
+		}
+	}
+	return s.finishHeld(ctx, rt.Runtime, c, credential, h, sentAt, now, err)
+}
+
+func (s *Service) finishHeld(ctx context.Context, rt store.Runtime, c store.Connection, credential string, h store.HeldRefresh, sentAt, now time.Time, err error) (error, error) {
+	ordinaryGone := errors.Is(err, silo.ErrPathNotFound)
 	var completeErr error
 	if !h.Retry && ctx.Err() == nil && (err == nil || ordinaryGone) {
-		completeErr = s.recordDelivery(ctx, rt.Runtime, c, targets, sentAt, ordinaryGone)
-		if completeErr == nil {
-			completeErr = s.recordUISent(ctx, c, h.Folder, sentAt, ordinaryGone)
-		}
-		if completeErr == nil {
-			completeErr = s.recordAlbumsSent(ctx, c, h.Folder, sentAt)
-		}
-		if completeErr != nil {
+		if completeErr = s.finishDelivery(ctx, c, h.Folder, sentAt, ordinaryGone); completeErr != nil {
 			return err, completeErr
 		}
 	}
 	var fallbacks map[string]store.RetryDelivery
+	var fallbackAttempted bool
 	if ordinaryGone && rt.Option(groups.Refreshes, groups.Retries) {
-		fallbacks, err = d.retryFallback(ctx, c, credential, h, now, err)
+		fallback := s.delivery(rt)
+		fallbacks, err = fallback.retryFallback(ctx, c, credential, h, now, err)
+		fallbackAttempted = fallback.attempted.Load()
 	}
 
 	if ctx.Err() != nil {
@@ -687,6 +729,10 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		if completeErr == nil && !restored {
 			completeErr = s.db.CompleteHeldRefresh(ctx, c, h)
 		}
+	}
+	if h.Receipt != nil && !fallbackAttempted {
+		// Settling a saved answer is not a fresh health observation.
+		return err, completeErr
 	}
 	s.log.Info().Str("connectionId", c.ID).Str("folder", h.Folder).Bool("ok", err == nil).Msg("Held targeted refresh")
 	healthErr := s.gate.RecordRefresh(ctx, c, err)

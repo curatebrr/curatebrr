@@ -5,12 +5,42 @@ package dispatch
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync/atomic"
 
 	"github.com/curatebrr/curatebrr/internal/arr"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
+
+func (s *Service) pendingTargets(ctx context.Context, server store.Connection, group folderActivity, owed []store.PendingRefresh) ([]store.RefreshConfirmation, bool, error) {
+	targets, err := s.db.RefreshTargets(ctx, server, group.folder, group.rows)
+	if err != nil {
+		return nil, false, err
+	}
+	receipt, err := s.db.PendingReceipt(ctx, server, owed)
+	if err != nil {
+		return nil, false, err
+	}
+	if receipt != nil {
+		return nil, true, s.finishDelivery(ctx, server, group.folder, receipt.SentAt, receipt.Gone)
+	}
+	// An upgrade can leave older video confirmations without a queue
+	// receipt. Require an exact target for every source, including mixed folders.
+	for _, target := range targets {
+		if !target.Delivered || target.Redelivery {
+			return targets, false, nil
+		}
+	}
+	for _, row := range owed {
+		if row.CompareOnly || !slices.ContainsFunc(targets, func(target store.RefreshConfirmation) bool {
+			return target.ConnectionID == row.ConnectionID
+		}) {
+			return targets, false, nil
+		}
+	}
+	return targets, true, nil
+}
 
 func pendingAllowed(rt store.Runtime, rows []store.PendingRefresh) bool {
 	for _, row := range rows {
@@ -74,12 +104,23 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 	return valid, nil
 }
 
-func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string) (bool, error) {
+func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string, sources []string) (bool, error) {
 	events, err := s.db.LidarrActivities(ctx, folder)
 	if err != nil || len(events) == 0 {
 		return true, err
 	}
+	// A held refresh belongs to the media server. Removing or replacing
+	// Lidarr leaves no current album to recheck for that source, even
+	// when another installation still reports events in the same folder.
+	for _, id := range sources {
+		if !slices.ContainsFunc(events, func(e store.LidarrActivity) bool { return e.ConnectionID == id }) {
+			return true, nil
+		}
+	}
 	for _, event := range events {
+		if len(sources) > 0 && !slices.Contains(sources, event.ConnectionID) {
+			continue
+		}
 		if !rt.Allows(groups.Refreshes, event.ConnectionID) {
 			return false, store.ErrPaused
 		}
@@ -108,8 +149,9 @@ func (s *Service) refreshTransport(c store.Connection, option groups.Option) htt
 // unsent portion, even when a use was paused and resumed during a lookup.
 type delivery struct {
 	*Service
-	revision int64
-	blocked  atomic.Bool
+	revision  int64
+	blocked   atomic.Bool
+	attempted atomic.Bool
 }
 
 func (s *Service) delivery(rt store.Runtime) *delivery {
@@ -119,6 +161,7 @@ func (s *Service) delivery(rt store.Runtime) *delivery {
 func (d *delivery) transportFor(c store.Connection, option groups.Option) http.RoundTripper {
 	return store.Guard(d.db, d.transport, func(rt store.Runtime) bool {
 		if rt.Revisions[groups.Refreshes] == d.revision && rt.Allows(groups.Refreshes, c.ID) && (option == "" || rt.Option(groups.Refreshes, option)) {
+			d.attempted.Store(true)
 			return true
 		}
 		d.blocked.Store(true)

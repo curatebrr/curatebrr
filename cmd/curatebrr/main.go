@@ -15,6 +15,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"syscall"
 	"time"
 
@@ -149,113 +150,75 @@ func run(ctx context.Context, configDir string) (err error) {
 	if err != nil {
 		return err
 	}
-	arrs, compares, availability, refreshes := app.arrs, app.compares, app.availability, app.refreshes
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	listener, err := (&net.ListenConfig{}).Listen(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("listen HTTP: %w", err)
 	}
-	pollCtx, stopPoller := context.WithCancel(ctx)
-	profilesDone := make(chan struct{})
-	go func() { defer close(profilesDone); app.auth.RunProfileCleanup(pollCtx, time.Tick(2*time.Second)) }()
-	defer func() { stopPoller(); <-profilesDone }()
-	ticker := time.NewTicker(cfg.ArrPollInterval)
-	pollDone := make(chan struct{})
-	go func() { defer close(pollDone); arrs.Run(pollCtx, ticker.C) }()
-	defer func() { stopPoller(); ticker.Stop(); <-pollDone }()
-	watchDone := make(chan struct{})
-	go func() {
-		defer close(watchDone)
-		app.watch.Run(pollCtx, time.Tick(cfg.WatchPollInterval), time.Tick(cfg.WatchPlexPollInterval))
-	}()
-	defer func() { stopPoller(); <-watchDone }()
-	streamsDone := make(chan struct{})
-	go func() { defer close(streamsDone); app.watch.RunStreams(pollCtx, time.Tick(watch.StreamCheckInterval)) }()
-	defer func() { stopPoller(); <-streamsDone }()
-	musicTicker := time.NewTicker(5 * time.Second)
-	musicDone := make(chan struct{})
-	go func() { defer close(musicDone); app.requests.Run(pollCtx, musicTicker.C) }()
-	defer func() { stopPoller(); musicTicker.Stop(); <-musicDone }()
-	compareDone := make(chan struct{})
-	go func() {
-		defer close(compareDone)
-		if err := compares.Run(pollCtx); err != nil && pollCtx.Err() == nil {
-			logger.Error().Err(err).Msg("Library compare stopped")
-		}
-	}()
-	defer func() { stopPoller(); <-compareDone }()
-	healthDone := make(chan struct{})
-	go func() {
-		defer close(healthDone)
-		if err := availability.Run(pollCtx); err != nil && pollCtx.Err() == nil {
-			logger.Error().Err(err).Msg("Server health monitor stopped")
-		}
-	}()
-	defer func() { stopPoller(); <-healthDone }()
-	refreshDone := make(chan struct{})
-	go func() {
-		defer close(refreshDone)
-		if err := refreshes.Run(pollCtx); err != nil && pollCtx.Err() == nil {
-			logger.Error().Err(err).Msg("Refresh dispatcher stopped")
-		}
-	}()
-	defer func() { stopPoller(); <-refreshDone }()
-	passesDone := make(chan struct{})
-	go func() {
-		defer close(passesDone)
-		if err := refreshes.RunPasses(pollCtx); err != nil && pollCtx.Err() == nil {
-			logger.Error().Err(err).Msg("Confirmation passes stopped")
-		}
-	}()
-	defer func() { stopPoller(); <-passesDone }()
-	albumsDone := make(chan struct{})
-	go func() {
-		defer close(albumsDone)
-		if err := refreshes.RunAlbumChecks(pollCtx); err != nil && pollCtx.Err() == nil {
-			logger.Error().Err(err).Msg("Album confirmations stopped")
-		}
-	}()
-	defer func() { stopPoller(); <-albumsDone }()
+	return app.serve(ctx, listener, logger)
+}
+
+type worker struct {
+	name string
+	run  func(context.Context) error
+}
+
+func periodic(name string, interval time.Duration, run func(context.Context, <-chan time.Time)) worker {
+	return worker{name, func(ctx context.Context) error {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		run(ctx, ticker.C)
+		return nil
+	}}
+}
+
+type app struct {
+	router            chi.Router
+	workers           []worker
+	cancelCleanup     func()
+	waitForBackground func()
+}
+
+func (a *app) serve(parent context.Context, listener net.Listener, logger zerolog.Logger) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
+	var running sync.WaitGroup
+	for _, w := range a.workers {
+		running.Go(func() {
+			if err := w.run(ctx); err != nil && ctx.Err() == nil {
+				logger.Error().Err(err).Str("worker", w.name).Msg("Worker stopped")
+			}
+		})
+	}
 	server := &http.Server{
-		Handler: app.router, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout,
+		Handler: a.router, ReadHeaderTimeout: readHeaderTimeout, IdleTimeout: idleTimeout,
 		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
-	done := make(chan error, 1)
-	go func() { done <- server.Serve(listener) }()
+	stopped := make(chan error, 1)
+	go func() {
+		<-ctx.Done()
+		a.cancelCleanup()
+		logger.Info().Msg("HTTP server stopping")
+		stopped <- server.Shutdown(context.WithoutCancel(ctx))
+	}()
 	logger.Info().Str("address", listener.Addr().String()).Str("version", buildinfo.Version).
 		Str("commit", buildinfo.Commit).Str("buildDate", buildinfo.Date).Msg("HTTP server started")
-	select {
-	case err := <-done:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return fmt.Errorf("serve HTTP: %w", err)
-		}
-		return nil
-	case <-ctx.Done():
+	err := server.Serve(listener)
+	cancel()
+	stopErr := <-stopped
+	running.Wait()
+	a.waitForBackground()
+	if errors.Is(err, http.ErrServerClosed) {
+		err = nil
+	} else if err != nil {
+		err = fmt.Errorf("serve HTTP: %w", err)
 	}
-	logger.Info().Msg("HTTP server stopping")
-	if err := server.Shutdown(context.WithoutCancel(ctx)); err != nil {
-		return fmt.Errorf("stop HTTP: %w", err)
+	if stopErr != nil {
+		stopErr = fmt.Errorf("stop HTTP: %w", stopErr)
 	}
-	if err := <-done; !errors.Is(err, http.ErrServerClosed) {
-		return fmt.Errorf("serve HTTP: %w", err)
-	}
-	return nil
+	return errors.Join(err, stopErr)
 }
 
-// app holds the services run starts and the router that serves them.
-type app struct {
-	auth         auth.Service
-	watch        *watch.Service
-	arrs         *arr.Service
-	compares     *compare.Service
-	availability *health.Service
-	refreshes    *dispatch.Service
-	requests     *requests.Service
-	router       chi.Router
-}
-
-// newApp wires every service and mounts its routes. The route table test
-// builds its router here too, so it walks exactly what production serves.
 func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logger zerolog.Logger) (*app, error) {
 	music := requests.NewMusicLookup(db, logger, nil, time.Now)
 	requestService := requests.New(db, logger, nil, requests.WithBaseURL(cfg.BaseURL))
@@ -268,10 +231,11 @@ func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logge
 	registry := connections.New(db, nil, logger, connections.WithArrAdded(arrs.Wake), connections.WithHealth(availability), connections.WithServerSaved(func() { compares.Wake(); watchService.Wake("") }), connections.WithPublicURL(appURL))
 	ui := webui.New(db, refreshes, availability, cfg.AnchorPath, cfg.RefreshQuietPeriod, cfg.PassInterval).WithWatch(watchService)
 	signIn := auth.New(db, cfg.SecureCookie, auth.WithPublicURL(cfg.PublicURL), auth.WithCookiePath(cfg.BaseURL), auth.WithLogger(logger))
+	art := musicart.New(filepath.Join(cfg.Dir, "music-art"), cfg.FanartAPIKey, logger)
 	router, err := api.NewRouter(signIn, registry,
 		api.WithBaseURL(cfg.BaseURL),
 		api.WithGroups(db),
-		api.WithMusicArt(db, music, musicart.New(filepath.Join(cfg.Dir, "music-art"), cfg.FanartAPIKey, logger)),
+		api.WithMusicArt(db, music, art),
 		api.WithPlays(db, music),
 		api.WithWatchStats(db, music, logger),
 		api.WithTitleWatch(db, music.ArtistTracks, logger),
@@ -292,5 +256,29 @@ func newApp(db *store.Store, cfg config.Config, schedule compare.Schedule, logge
 	if err != nil {
 		return nil, fmt.Errorf("create HTTP router: %w", err)
 	}
-	return &app{auth: signIn, watch: watchService, arrs: arrs, compares: compares, availability: availability, refreshes: refreshes, requests: requestService, router: router}, nil
+	return &app{
+		router: router,
+		workers: []worker{
+			periodic("Profile cleanup", 2*time.Second, signIn.RunProfileCleanup),
+			periodic("Arr poll", cfg.ArrPollInterval, arrs.Run),
+			periodic("Playback", cfg.WatchPollInterval, func(ctx context.Context, ticks <-chan time.Time) {
+				plex := time.NewTicker(cfg.WatchPlexPollInterval)
+				defer plex.Stop()
+				watchService.Run(ctx, ticks, plex.C)
+			}),
+			periodic("Streams", watch.StreamCheckInterval, watchService.RunStreams),
+			periodic("Music requests", 5*time.Second, requestService.Run),
+			{"Library compare", compares.Run},
+			{"Server health monitor", availability.Run},
+			{"Refresh dispatcher", refreshes.Run},
+			{"Confirmation passes", refreshes.RunPasses},
+			{"Album confirmations", refreshes.RunAlbumChecks},
+		},
+		cancelCleanup: signIn.CancelCleanup,
+		waitForBackground: func() {
+			watchService.StopStreams()
+			art.StopImages()
+			signIn.WaitForCleanup()
+		},
+	}, nil
 }

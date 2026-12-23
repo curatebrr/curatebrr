@@ -155,15 +155,6 @@ func (s *Service) SendHeldNow(ctx context.Context, serverID string) error {
 	return result
 }
 
-func (s *Service) recordUISent(ctx context.Context, c store.Connection, folder string, at time.Time, gone bool) error {
-	if db, ok := s.db.(interface {
-		RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool) error
-	}); ok {
-		return db.RecordUIRefreshSent(ctx, c, folder, at, gone)
-	}
-	return nil
-}
-
 func (s *Service) restoreUIMismatch(ctx context.Context, c store.Connection, held store.HeldRefresh) (bool, error) {
 	if db, ok := s.db.(interface {
 		RestoreManualMismatch(context.Context, store.Connection, store.HeldRefresh) (bool, error)

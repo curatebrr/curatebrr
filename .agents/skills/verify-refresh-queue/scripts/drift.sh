@@ -32,6 +32,8 @@ covered=(
   internal/store/refresh.go
   internal/store/health.go
   internal/store/held.go
+  internal/store/delivery.go
+  internal/store/migrations/0056_refresh_delivery_receipts.sql
   internal/store/confirmation.go
 )
 
@@ -39,12 +41,11 @@ covered=(
 # SQL statement, and each call to a store function that writes them, so a new
 # caller of a write helper is drift too. Keep this list equal to the writer
 # table in SKILL.md.
-expected_writers='internal/dispatch/dispatch.go refreshFolder: calls CompleteRefresh
+expected_writers='internal/dispatch/dispatch.go finishHeld: calls CompleteHeldRefresh
+internal/dispatch/dispatch.go finishHeld: calls RecordRetrySent
+internal/dispatch/dispatch.go refreshFolder: calls CompleteRefresh
 internal/dispatch/dispatch.go refreshHeld: calls ClaimHeldRefresh
-internal/dispatch/dispatch.go refreshHeld: calls CompleteHeldRefresh
-internal/dispatch/dispatch.go refreshHeld: calls RecordRetrySent
 internal/dispatch/dispatch.go refreshServer: calls CompleteHeldRefresh
-internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh

@@ -51,6 +51,8 @@ type Service struct {
 // New uses the default HTTP transport when transport is nil.
 func New(db *store.Store, log zerolog.Logger, transport http.RoundTripper, options ...func(*Service)) *Service {
 	s := &Service{db: db, log: log, transport: transport, polling: make(map[string]chan struct{}), pending: make(map[string]struct{}), wake: make(chan struct{}, 1), countsCache: make(map[libraryCacheKey]LibraryCounts), plexTitles: make(map[string]plexTitleEntry), plexServers: make(map[string]plexServerState), plexEpochs: make(map[string]uint64), plexInterval: 10 * time.Second, tautulliInterval: tautulli.RequestInterval, siloInterval: silo.CompareReadInterval, siloWait: siloStreamWait, now: time.Now}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.live = streamWatch{ctx: ctx, cancel: cancel}
 	for _, option := range options {
 		option(s)
 	}

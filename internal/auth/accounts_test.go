@@ -147,12 +147,13 @@ func (c *clock) advance(d time.Duration) {
 }
 
 type accountsHarness struct {
-	db       *store.Store
-	router   http.Handler
-	upstream *upstream
-	clock    *clock
-	owner    *http.Cookie
-	log      *lockedLog
+	waitForCleanup func()
+	db             *store.Store
+	router         http.Handler
+	upstream       *upstream
+	clock          *clock
+	owner          *http.Cookie
+	log            *lockedLog
 }
 
 type lockedLog struct {
@@ -192,7 +193,7 @@ func accountsWithDB(tt *testing.T, db *store.Store) *accountsHarness {
 	})
 	_, err := db.CreateConnection(tt.Context(), store.Connection{Uses: &groups.Uses{Playback: true}, Kind: "silo", Name: "Silo", URL: "http://silo.test"}, "owner-key")
 	require.NoError(tt, err)
-	return &accountsHarness{db: db, router: r, upstream: fake, clock: now, owner: setup(tt, r), log: log}
+	return &accountsHarness{waitForCleanup: a.WaitForCleanup, db: db, router: r, upstream: fake, clock: now, owner: setup(tt, r), log: log}
 }
 
 func (h *accountsHarness) approve(approved bool) {
@@ -439,9 +440,10 @@ func TestSiloCleanupFailuresAreRetriedAndLogged(tt *testing.T) {
 	h.approve(true)
 	poll := request(tt, h.router, http.MethodPost, "/api/auth/accounts/silo/poll", "", h.owner, "")
 	assert.Equal(tt, http.StatusBadGateway, poll.Code)
-	require.Eventually(tt, func() bool { return h.upstream.count("POST silo.test/api/v2/auth/logout") == 4 }, time.Second, 10*time.Millisecond,
+	h.waitForCleanup()
+	require.Equal(tt, 4, h.upstream.count("POST silo.test/api/v2/auth/logout"),
 		"an approval without a user id is still logged out, and a failed logout is retried")
-	require.Eventually(tt, func() bool { return strings.Contains(h.log.String(), "account sign-in cleanup failed") }, time.Second, 10*time.Millisecond)
+	require.Contains(tt, h.log.String(), "account sign-in cleanup failed")
 	assert.Contains(tt, h.log.String(), `"account":"silo","action":"revoke","connection":"`)
 	assert.NotContains(tt, h.log.String(), "paired-token")
 	assert.NotContains(tt, h.log.String(), "secret-device")
@@ -556,7 +558,15 @@ func TestSignOutWhileSiloWithdrawalPending(t *testing.T) {
 		t.Fatal("no Silo withdrawal")
 	}
 	assert.Equal(t, http.StatusUnauthorized, request(t, h.router, http.MethodGet, "/api/auth/me", "", owner, "").Code)
+	joined := make(chan struct{})
+	go func() { h.waitForCleanup(); close(joined) }()
+	select {
+	case <-joined:
+		t.Error("cleanup returned while withdrawal was pending")
+	case <-time.After(20 * time.Millisecond):
+	}
 	close(release)
+	<-joined
 	<-finished
 	require.Equal(t, http.StatusNoContent, <-done)
 }

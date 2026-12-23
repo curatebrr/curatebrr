@@ -249,6 +249,22 @@ func TestCachedCoverDoesNotWaitOnProvider(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, int32(1), calls.Load())
 		require.ErrorIs(t, <-stopped, context.DeadlineExceeded)
+		s.lookups.Wait()
+
+		// A browser leaving must not stop a stale refresh. Shutdown must.
+		caller, cancel := context.WithCancel(t.Context())
+		got, err := s.Image(caller, "album", func(ctx context.Context) Sources {
+			<-ctx.Done()
+			stopped <- ctx.Err()
+			return Sources{}
+		})
+		require.NoError(t, err)
+		require.Equal(t, art, got)
+		cancel()
+		synctest.Wait()
+		require.Empty(t, stopped)
+		s.StopImages()
+		require.ErrorIs(t, <-stopped, context.Canceled)
 	})
 }
 
@@ -284,12 +300,13 @@ func TestConcurrentReadersShareOneLookup(t *testing.T) {
 func TestCancelOnlyAbandonedLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := New("", "", zerolog.Nop())
-		stopped := make(chan struct{})
+		stopped, release := make(chan struct{}), make(chan struct{})
 		done := make(chan error, 2)
 		load := func(ctx context.Context) {
 			_, err := s.Image(ctx, "artist", func(shared context.Context) Sources {
 				<-shared.Done()
 				close(stopped)
+				<-release
 				return Sources{}
 			})
 			done <- err
@@ -311,6 +328,16 @@ func TestCancelOnlyAbandonedLookup(t *testing.T) {
 		cancelLast()
 		require.ErrorIs(t, <-done, context.Canceled)
 		<-stopped
+		joined := make(chan struct{})
+		go func() { s.StopImages(); close(joined) }()
+		synctest.Wait()
+		select {
+		case <-joined:
+			t.Error("abandoned lookup still running")
+		default:
+		}
+		close(release)
+		<-joined
 	})
 }
 

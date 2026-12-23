@@ -13,15 +13,30 @@ CHECK = HERE / "scripts" / "check.sh"
 
 # name, config, property TLC must report, code break, model text, replacement
 MUTANTS = [
+    ("rehold-after-fallback", "Destinations", "KeepReceipt",
+     "a deferred rename fallback erases the accepted old folder receipt",
+     "delivered' = delivered", "delivered' = IF defer THEN [delivered EXCEPT ![\"A\"] = 0] ELSE delivered"),
+    ("lose-carried-answer", "Destinations", "CreditAnswer",
+     "a paused import replaces the queue row while its original answer is in flight",
+     "![v] = flight[v]", r"![v] = IF v \in retained THEN @ ELSE flight[v]"),
     ("overwrite-paused-destination", "Destinations", "NoLostRefresh",
      "a later import discards a paused destination's earlier work",
-     r"retained' = Pending \ eligible", "retained' = {}"),
+     r"retained' = {s \in Pending \ eligible : delivered[s] # current[s]}", "retained' = {}"),
+    ("retain-delivered-on-requeue", "Destinations", "RetainOnlyOwed",
+     "revive a recorded refresh when a paused import replaces pending work",
+     r"retained' = {s \in Pending \ eligible : delivered[s] # current[s]}", r"retained' = Pending \ eligible"),
+    ("overwrite-pause-snapshot", "Destinations", "OnlyOwed",
+     "replace an earlier frozen target on a second pause",
+     "IF @ # 0 THEN @ ELSE IF", "IF"),
     ("send-replaced-target", "Destinations", "OnlyOwed",
      "skip the current file check on resume",
      r"snapshot[v] = 0 \/ current[v] = snapshot[v]", "TRUE"),
     ("forget-paused-receipt", "Destinations", "OnlyOwed",
      "dispatch an earlier revision again after its receipt",
      "delivered[v] # current[v]", "TRUE"),
+    ("forget-receipt-on-restart", "Destinations", "OnlyOwed",
+     "lose the exact destination receipt when a sibling leaves the folder pending",
+     "delivered[v] # current[v]", r"(restarted \/ delivered[v] # current[v])"),
     ("receipt-cancels-retry", "Destinations", "RetryHeld",
      "treat the original receipt as covering a held retry after pause",
      r"delivered[v] # current[v] \/ RetryDue(v)", r"delivered[v] # current[v] \/ (RetryDue(v) /\ snapshot[v] = 0)"),
@@ -98,7 +113,7 @@ def main() -> int:
                              capture_output=True, text=True)
         text = run.stdout + run.stderr
         temporal = prop == "EventuallyDelivered" and "Temporal properties were violated" in text
-        action = prop in ("NoPausedSend", "CatalogOnly") and f"Action property {prop} is violated" in text
+        action = prop in ("NoPausedSend", "CatalogOnly", "RetainOnlyOwed", "KeepReceipt", "CreditAnswer") and f"Action property {prop} is violated" in text
         if run.returncode != 0 and (f"Invariant {prop} is violated" in text or temporal or action):
             print(f"MUTANT {name}: caught by {prop} ({code_break})")
             shutil.rmtree(work)

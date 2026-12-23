@@ -139,6 +139,54 @@ func TestAcceptanceMixedHoldFallbackWaitsForNewFolder(t *testing.T) {
 					require.Zero(t, row.RetryAt, "a deferred fallback must not be recorded as sent")
 				}
 			}
+			f.now = f.now.Add(3 * time.Minute)
+			require.NoError(t, f.service.Dispatch(t.Context(), f.now))
+			require.NoError(t, f.service.Dispatch(t.Context(), f.now))
+			require.Equal(t, 2, remote.count("/media/Movies/Old {tmdb-7}"), "waiting for the new folder must preserve the old receipt")
+		})
+	}
+}
+
+func TestHeldFallbackHealth(t *testing.T) {
+	for _, tc := range []struct {
+		entry, result string
+	}{
+		{"refreshHeld", "outage"},
+		{"refreshHeld", "recovery"},
+		{"refreshServer", "outage"},
+		{"refreshServer", "recovery"},
+	} {
+		t.Run(tc.entry+"/"+tc.result, func(t *testing.T) {
+			recovering := tc.result == "recovery"
+			f, remote, retry := mixedRenameHold(t, tc.entry, true)
+			remote.newFolderDown = true
+			for i := range 4 {
+				if i == 1 {
+					db, err := storetest.Open(t.Context(), f.database, store.WithClock(func() time.Time { return f.now }))
+					require.NoError(t, err)
+					t.Cleanup(func() { require.NoError(t, db.Close()) })
+					f.service = newRecoveryService(f, db, remote)
+				}
+				if recovering && i == 1 {
+					remote.newFolderDown = false
+				}
+				_ = f.service.Dispatch(t.Context(), f.now)
+				health, err := f.db.ServerHealth(t.Context(), retry.ServerID)
+				require.NoError(t, err)
+				want := min(i+1, 3)
+				if recovering && i > 0 {
+					want = 0
+				}
+				require.Equal(t, want, health.Failures)
+				require.Equal(t, want == 3, health.Unhealthy)
+				f.now = f.now.Add(31 * time.Second)
+			}
+			require.Equal(t, 2, remote.count("/media/Movies/Old {tmdb-7}"), "the recorded 400 must not be sent again")
+			expected := 4
+			if recovering {
+				expected = 3
+			}
+			require.Equal(t, expected, remote.count(renameNewMapped))
 		})
 	}
 }
@@ -325,6 +373,7 @@ type renameRetryTransport struct {
 	posts                 map[string]int
 	present               bool
 	clearOldAfterFallback bool
+	newFolderDown         bool
 }
 
 func (r *renameRetryTransport) RoundTrip(request *http.Request) (*http.Response, error) {
@@ -340,6 +389,9 @@ func (r *renameRetryTransport) RoundTrip(request *http.Request) (*http.Response,
 		r.mu.Unlock()
 		if input.Path == "/media/Movies/Old {tmdb-7}" {
 			return recoveryResponse(http.StatusBadRequest, `{"detail":"Path does not exist"}`), nil
+		}
+		if input.Path == renameNewMapped && r.newFolderDown {
+			return recoveryResponse(http.StatusServiceUnavailable, ""), nil
 		}
 		return recoveryResponse(http.StatusAccepted, ""), nil
 	}

@@ -18,31 +18,39 @@ Init ==
     /\ current = Empty /\ required = Empty /\ flight = Empty /\ restarted = FALSE /\ retry = [k \in Attempts |-> "unused"]
 
 Pending == latest \cup retained
-Active == IF phase = "paused" THEN {"B"} ELSE Servers
+Paused == phase \in {"paused", "pausedAgain"}
+Resumed == phase \in {"resumed", "resumedAgain"}
+Active == IF Paused THEN {"B"} ELSE Servers
 
 \* savePauses captures only work still pending or held. The snapshot also
 \* keeps the target revision to recognize receipts from outstanding calls.
+\* ON CONFLICT DO NOTHING preserves an earlier snapshot on a second pause.
 Pause ==
-    /\ phase = "running" /\ phase' = "paused"
+    /\ phase \in {"running", "resumed"}
+    /\ phase' = IF phase = "running" THEN "paused" ELSE "pausedAgain"
     /\ snapshot' = [snapshot EXCEPT !["A"] =
-        IF "A" \in Pending \cup held THEN current["A"] ELSE 0]
+        IF @ # 0 THEN @ ELSE IF "A" \in Pending \cup held THEN current["A"] ELSE 0]
     /\ UNCHANGED <<imports,latest,retained,held,delivered,current,required,flight,restarted,retry>>
 
 Resume ==
-    /\ phase = "paused" /\ phase' = "resumed"
+    /\ Paused
+    /\ phase' = IF phase = "paused" THEN "resumed" ELSE "resumedAgain"
     /\ UNCHANGED <<imports,latest,retained,held,snapshot,delivered,current,required,flight,restarted,retry>>
 
-\* queueFolder replaces the timer. retainedServers keeps the earlier
-\* obligation for a destination omitted by this import. After resume a
+\* Commit order distinguishes imports on either side of a pause or resume
+\* even with equal timestamps. The destination_revisions entries
+\* persist this decision for known destinations across a second pause.
+\* queueFolder replaces the timer. pendingDestinations keeps the earlier
+\* unpaid obligation for a destination omitted by this import. After resume a
 \* history event can still belong to the gap. An eligible import always
 \* replaces that destination's old target with its own fresh revision.
 Import(eligible, replaced) ==
     /\ imports < 3
-    /\ eligible = Active \/ (phase = "resumed" /\ eligible = {"B"})
+    /\ eligible = Active \/ (Resumed /\ eligible = {"B"})
     /\ replaced => "A" \notin eligible /\ flight["A"] = 0 /\ snapshot["A"] # 0
     /\ imports' = imports + 1
     /\ latest' = eligible
-    /\ retained' = Pending \ eligible
+    /\ retained' = {s \in Pending \ eligible : delivered[s] # current[s]}
     /\ snapshot' = [v \in Servers |-> IF v \in eligible THEN 0 ELSE snapshot[v]]
     /\ current' = [v \in Servers |-> IF v \in eligible \/ replaced THEN imports' ELSE current[v]]
     /\ required' = [v \in Servers |-> IF v \in eligible THEN imports'
@@ -94,26 +102,41 @@ Accept(v) ==
 \* After the workers return: HoldPendingRefresh for paused destinations
 \* and conditional completion of this vector. No extra imports interleave
 \* inside this projection. RefreshQueue checks those interleavings.
-Complete ==
+\* A deferred rename fallback leaves the new folder owed on the existing
+\* hold. The old-folder receipt survives both this step and restart.
+Complete(defer) ==
+    /\ defer => /\ "A" \in held \cap Active
+                  /\ delivered["A"] = current["A"] /\ current["A"] > 0
+    /\ delivered' = delivered
     /\ Pending \cup held # {} /\ flight = Empty
     /\ \A v \in Servers : ~Due(v)
-    /\ held' = (held \cup Pending) \ Active
+    /\ held' = ((held \cup Pending) \ Active) \cup (IF defer THEN {"A"} ELSE {})
     /\ latest' = {} /\ retained' = {}
-    /\ UNCHANGED <<phase,imports,snapshot,delivered,current,required,flight,restarted,retry>>
+    /\ UNCHANGED <<phase,imports,snapshot,current,required,flight,restarted,retry>>
 
 Restart ==
     /\ ~restarted /\ restarted' = TRUE /\ flight' = Empty
     /\ UNCHANGED <<phase,imports,latest,retained,held,snapshot,delivered,current,required,retry>>
 
 Next == (\E k \in Attempts : ReserveRetry(k) \/ CatalogResolved(k))
-        \/ Pause \/ Resume \/ Complete \/ Restart
+        \/ Pause \/ Resume \/ Complete(FALSE) \/ Complete(TRUE) \/ Restart
         \/ (\E e \in SUBSET Servers, r \in BOOLEAN : Import(e,r))
         \/ (\E v \in Servers : Start(v) \/ Accept(v))
-Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete)
+Spec == Init /\ [][Next]_vars /\ WF_vars(Resume) /\ WF_vars(Complete(FALSE))
         /\ (\A v \in Servers : WF_vars(Start(v)) /\ WF_vars(Accept(v)))
 
 NoLostRefresh == \A v \in Servers :
     required[v] > delivered[v] => v \in (Pending \cup held)
+\* Check before queueFolder replaces the row and removes its receipts.
+\* An answer accepted after replacement is a separate interleaving.
+RetainOnlyOwed == [][imports' > imports =>
+    \A s \in retained' : delivered[s] < current[s]]_vars
+\* Every committed answer earns its observed revision, even when a
+\* paused import changed the shared row while the response was in flight.
+CreditAnswer == [][\A v \in Servers :
+    flight[v] # 0 /\ flight'[v] = 0 /\ restarted' = restarted =>
+        delivered'[v] = flight[v]]_vars
+KeepReceipt == [][\A v \in Servers : delivered'[v] >= delivered[v]]_vars
 RetryHeld == RetryDue("A") => "A" \in held
 OnlyOwed == \A v \in Servers : Due(v) => required[v] > delivered[v] \/ RetryDue(v)
 \* Only a reservation whose sole evidence is the catalog can resolve
