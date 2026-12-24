@@ -2,7 +2,7 @@
 
 ## What this is
 
-curatebrr is a coordinator for Plex, Silo, Jellyfin, Emby and the arrs, written in the style of the autobrr projects. Read `README.md` for the overview and `docs/ideas/curatebrr.md` for the product brief. Current rules are in tests, checks and this file.
+curatebrr is a coordinator for Plex, Silo, Jellyfin, Emby and the arrs. Read `README.md` for the overview and `docs/ideas/curatebrr.md` for the product brief. Current rules are in tests, checks and this file.
 
 ## How to run it and its one check
 
@@ -38,7 +38,6 @@ Keep an arr import, a title present in a media server catalog, a current file ma
 - Keep unreported play fields null and show them as Unknown, never as zero.
 
 - **Refresh-queue model.** A change to code covered by `.agents/skills/verify-refresh-queue` must update its model or record "no effect". CI's drift check enforces this.
-- **Copy autobrr/qui.** Follow its code conventions, preferring qui when it differs from autobrr/autobrr. Current exceptions are SQLite without Postgres, Biome instead of ESLint, image `ghcr.io/curatebrr/curatebrr`, and port 7477. Explain other departures in the PR.
 - **Avoid full library scans.** Support remote storage. Never depend on walking media files or forcing a full library scan on a media server. Refresh a single title and confirm its result through the media server and arr APIs instead.
 - **Media servers.** Use built-in APIs without plugins. Treat collection paths as virtual. Verify the mapped file within a selected library before sending anything. Send exact Modified notices to restricted Jellyfin. Check Emby permissions by library GUID, refresh exact indexed leaves by ID without replacing metadata or images, and notify Modified only on a proven miss. Never treat denial as absence. Confirm current files separately by exact path and positive size. Preserve Silo priority and require a complete request on one server. Keep comparison on Plex and Silo. For Jellyfin and Emby, record only sessions observed for the restricted connection profile in permitted, selected libraries. Mark watched at a directly observed 90% of a known positive runtime. Keep unseen history unknown and grant no time across gaps. Maintainerr-style cleanup stays deferred. Talk to Silo through its native `/api/v2` API, not its Jellyfin-compatible layer, which lacks the calls curatebrr needs. The one exception is Quick Connect for sign-in, at the address Silo advertises.
 - **Branches.** `develop` is the default and integration branch. Open every PR against `develop`. PRs are squash-merged and the PR title becomes the commit message, so titles follow Conventional Commits. A release fast-forwards `main` to a tested `develop` commit. Never open a PR against `main`.

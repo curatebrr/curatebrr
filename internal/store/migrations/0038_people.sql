@@ -1,10 +1,5 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 
--- A person is viewers the owner joined across media servers. Only the owner joins them;
--- separating a person clears its viewers' person and deletes it. Plays are never touched.
--- AUTOINCREMENT never hands a separated person's id to a later one, so a stale person filter
--- or a repeated separation cannot reach someone new. Postgres writes it as an identity column,
--- as autobrr/qui maps it.
 CREATE TABLE watch_people (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
  name TEXT NOT NULL,

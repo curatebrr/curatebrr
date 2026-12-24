@@ -29,7 +29,7 @@ func TestCredentialsPersistOnlyAsHashes(t *testing.T) {
 		cookie := setup(t, r)
 		user, err := db.UserByUsername(t.Context(), "owner")
 		require.NoError(t, err)
-		require.True(t, strings.HasPrefix(user.PasswordHash, "$argon2id$v=19$m=65536,t=3,p=2$"), "argon2id at qui's cost")
+		require.True(t, strings.HasPrefix(user.PasswordHash, "$argon2id$v=19$m=65536,t=3,p=2$"))
 		hashes = append(hashes, user.PasswordHash)
 
 		response := request(t, r, http.MethodPost, "/api/auth/api-key", "", cookie, "")

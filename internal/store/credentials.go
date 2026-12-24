@@ -12,11 +12,8 @@ import (
 	"path/filepath"
 )
 
-// Keep the encryption key separate from database backups, as qui keeps its
-// credential key outside the database. Publish a complete key atomically so
-// simultaneous startup cannot read a partially written key or replace one.
 func credentialCipher(path string, hasCredentials bool) (cipher.AEAD, error) {
-	keyPath := path + ".key"
+	keyPath := filepath.Clean(path + ".key")
 	key, err := os.ReadFile(keyPath)
 	if errors.Is(err, os.ErrNotExist) && !hasCredentials {
 		file, createErr := os.CreateTemp(filepath.Dir(keyPath), ".credential-key-*")
@@ -49,6 +46,5 @@ func credentialCipher(path string, hasCredentials bool) (cipher.AEAD, error) {
 	if err != nil {
 		return nil, err
 	}
-	// AES-GCM with a fresh random nonce, following qui's credential cipher.
 	return cipher.NewGCMWithRandomNonce(block)
 }
