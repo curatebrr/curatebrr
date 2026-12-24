@@ -1289,12 +1289,17 @@ paths:
       responses:
         "200":
           description: Current media server libraries, without saving the draft
+          headers:
+            Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+            Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
           content:
             application/json:
               schema: {type: array, items: {$ref: "#/components/schemas/Library"}}
-        "400": {description: Re-enter credentials before changing the server origin}
+        "400": {$ref: "#/components/responses/InvalidLibraryRequest"}
         "401": {description: Valid session or API key required}
-        "404": {description: Connection no longer exists}
+        "404": {$ref: "#/components/responses/MissingConnection"}
+        "500": {$ref: "#/components/responses/ConnectionStorageFailed"}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
   /api/connections/profiles:
     post:
       operationId: listConnectionProfiles
@@ -2134,11 +2139,12 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Connection"}
         "202": {$ref: "#/components/responses/PlexPINPending"}
-        "400": {description: Invalid connection or selected library ID}
+        "400": {$ref: "#/components/responses/InvalidConnectionSave"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
-        "409": {description: Settings or connections changed since the last read}
+        "409": {$ref: "#/components/responses/ConnectionConflict"}
         "410": {description: Plex PIN expired; start a new PIN flow}
+        "500": {$ref: "#/components/responses/ConnectionStorageFailed"}
         "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
   /api/connections/libraries:
     post:
@@ -2158,7 +2164,7 @@ paths:
                 type: array
                 items: {$ref: "#/components/schemas/Library"}
         "202": {$ref: "#/components/responses/PlexPINPending"}
-        "400": {description: Invalid connection}
+        "400": {$ref: "#/components/responses/InvalidLibraryRequest"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
         "410": {description: Plex PIN expired; start a new PIN flow}
@@ -2193,12 +2199,13 @@ paths:
             application/json:
               schema: {$ref: "#/components/schemas/Connection"}
         "202": {$ref: "#/components/responses/PlexPINPending"}
-        "400": {description: Invalid connection or selected library ID}
+        "400": {$ref: "#/components/responses/InvalidConnectionSave"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
-        "404": {description: Connection not found}
-        "409": {description: Connection changed while preparing the edit; reload and try again}
+        "404": {$ref: "#/components/responses/MissingConnection"}
+        "409": {$ref: "#/components/responses/ConnectionConflict"}
         "410": {description: Plex PIN expired; start a new PIN flow}
+        "500": {$ref: "#/components/responses/ConnectionStorageFailed"}
         "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
     delete:
       operationId: deleteConnection
@@ -2222,7 +2229,7 @@ paths:
       requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
       responses:
         "200": {$ref: "#/components/responses/ConnectionLogin"}
-        "400": {description: Invalid connection or refused username or password}
+        "400": {$ref: "#/components/responses/InvalidConnectionLogin"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
         "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
@@ -2237,10 +2244,11 @@ paths:
       requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
       responses:
         "200": {$ref: "#/components/responses/ConnectionLogin"}
-        "400": {description: Invalid connection or refused username or password}
+        "400": {$ref: "#/components/responses/InvalidConnectionLogin"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
-        "404": {description: Connection not found}
+        "404": {$ref: "#/components/responses/MissingConnection"}
+        "500": {$ref: "#/components/responses/ConnectionStorageFailed"}
         "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
   /api/connections/plex/pins:
     post:
@@ -2474,6 +2482,36 @@ components:
       content:
         application/json:
           schema: {type: array, items: {$ref: '#/components/schemas/HouseholdRequest'}}
+    InvalidConnectionSave:
+      description: Invalid connection or selected library ID
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
+    InvalidLibraryRequest:
+      description: Invalid connection. Re-enter credentials before changing the server address.
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
+    InvalidConnectionLogin:
+      description: Invalid connection or refused username or password
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
+    MissingConnection:
+      description: Connection not found
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
+    ConnectionConflict:
+      description: Settings or connections changed since the last read. Reload and try again.
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
+    ConnectionStorageFailed:
+      description: Connection storage unavailable
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
     ConnectionLogin:
       description: The profile behind the login and the libraries it can use
       headers:
