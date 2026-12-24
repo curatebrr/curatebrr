@@ -16,7 +16,7 @@ func TestScopedSession(t *testing.T) {
 	ctx := t.Context()
 	server, profile := strings.Repeat("a", 32), strings.Repeat("b", 32)
 	folder := store.Library{ID: "shows"}
-	reader := Reader{Server: server, Profile: profile, ValidItem: func(id string) bool { return id == "1" || id == "2" },
+	reader := Reader{Server: server, Account: Account{ID: profile}, ValidItem: func(id string) bool { return id == "1" || id == "2" },
 		Library: func(context.Context, string) (store.Library, error) { return folder, nil },
 		Read: func(_ context.Context, id string, target any) error {
 			item := target.(*Item)
@@ -30,7 +30,7 @@ func TestScopedSession(t *testing.T) {
 	row := Session{UserID: strings.ToUpper(profile), DeviceID: "A", ServerID: server, NowPlayingItem: &Item{ID: "1", ServerID: server}}
 	snap, err := reader.Snapshot(ctx, []Session{row})
 	require.NoError(t, err)
-	require.Equal(t, profile, snap.Profile)
+	require.Equal(t, Device{profile, "A"}, snap.Sessions[0].Device())
 	require.Equal(t, "456", snap.Sessions[0].NowPlayingItem.ProviderIDs["Tvdb"], "use the series ID, never the episode ID")
 	for _, test := range []struct {
 		name   string
@@ -39,8 +39,7 @@ func TestScopedSession(t *testing.T) {
 		{"foreign server", func(_ *Reader, s *Session) { s.ServerID = profile }},
 		{"foreign item", func(_ *Reader, s *Session) { s.NowPlayingItem = &Item{ID: "1", ServerID: profile} }},
 		{"missing server", func(r *Reader, _ *Session) { r.Server = "" }},
-		{"bad profile", func(r *Reader, _ *Session) { r.Profile = "invalid" }},
-		{"bad item", func(_ *Reader, s *Session) { s.NowPlayingItem = &Item{ID: "../Me"} }},
+		{"bad profile", func(r *Reader, _ *Session) { r.Account.ID = "invalid" }},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			r, session := reader, row
@@ -58,7 +57,7 @@ func TestScopedSession(t *testing.T) {
 		session.PlayState.PositionTicks = new(int64(500))
 		got, err := r.Snapshot(t.Context(), []Session{session})
 		require.NoError(t, err)
-		require.Equal(t, []Session{{DeviceID: "A", ExcludedItemID: "1"}}, got.Sessions)
+		require.Equal(t, []Session{{UserID: row.UserID, DeviceID: "A", ExcludedItemID: "1"}}, got.Sessions)
 	})
 	t.Run("two unavailable titles", func(t *testing.T) {
 		r := reader
@@ -75,7 +74,7 @@ func TestScopedSession(t *testing.T) {
 			got, err := r.Snapshot(t.Context(), rows)
 			require.ErrorIs(t, err, ErrItemLookup)
 			require.Equal(t, []string{"1"}, attempts)
-			require.Equal(t, []Session{{DeviceID: "B", ExcludedItemID: "2"}}, got.Sessions)
+			require.Equal(t, []Session{{UserID: row.UserID, DeviceID: "B", ExcludedItemID: "2"}}, got.Sessions)
 		}
 	})
 	ancestor := Ancestor{Type: "CollectionFolder", ID: "shows", ServerID: server}

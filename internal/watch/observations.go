@@ -34,6 +34,10 @@ type observationDevice struct {
 	device string
 }
 
+func observedDevice(kind, server string, d mediasession.Device) observationDevice {
+	return observationDevice{store.ViewerKey{ServerKind: kind, ServerID: server, NativeID: d.User}, d.ID}
+}
+
 // Multiple connections can observe the same device. Native sessions have
 // no sample sequence. Once one report commits, suppress conflicting reports
 // whose session read started before that snapshot was received. A later,
@@ -90,7 +94,7 @@ func (state *observationState) sampled(read *observationRead, kind string, rows 
 		if row.DeviceID == "" || row.UserID == "" || row.ServerID == "" {
 			continue
 		}
-		key := observationDevice{store.ViewerKey{ServerKind: kind, ServerID: strings.ToLower(row.ServerID), NativeID: strings.ToLower(row.UserID)}, row.DeviceID}
+		key := observedDevice(kind, strings.ToLower(row.ServerID), row.Device())
 		var item string
 		if row.NowPlayingItem != nil {
 			item = row.NowPlayingItem.ID
@@ -167,28 +171,28 @@ func observedElapsed(elapsed, wall, interval time.Duration) time.Duration {
 	return min(elapsed, wall)
 }
 
-func (state *observationState) accepted(read *observationRead, viewer store.ViewerKey, snap mediasession.Snapshot, c store.Connection, poll observationPoll, interval time.Duration) ([]mediasession.Session, map[string]previousObservation) {
+func (state *observationState) accepted(read *observationRead, snap mediasession.Snapshot, c store.Connection, poll observationPoll, interval time.Duration) ([]mediasession.Session, map[string]previousObservation) {
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	prior := make(map[string]previousObservation)
 	rows := snap.Sessions[:0]
 	for _, row := range snap.Sessions {
-		newer, stale := read.superseded[observationDevice{viewer, row.DeviceID}]
+		newer, stale := read.superseded[observedDevice(c.Kind, snap.Server, row.Device())]
 		if stale && (row.NowPlayingItem == nil || row.NowPlayingItem.ID != newer.keep) {
 			// A confirmation-only return cannot erase a verified earlier
 			// stop or switch. Keep just the break, never stale metadata.
 			if !newer.preservesBreak(row.ExcludedItemID) {
 				continue
 			}
-			row = mediasession.Session{DeviceID: row.DeviceID}
+			row = mediasession.Session{UserID: row.UserID, DeviceID: row.DeviceID}
 		}
 		rows = append(rows, row)
 	}
 	if len(snap.Confirmation) > 0 {
-		rows = read.applyConfirmation(viewer, rows, snap.Confirmation)
+		rows = read.applyConfirmation(c.Kind, snap.Server, rows, snap.Confirmation)
 	}
 	for _, row := range rows {
-		stream, ok := state.live[observationDevice{viewer, row.DeviceID}]
+		stream, ok := state.live[observedDevice(c.Kind, snap.Server, row.Device())]
 		if !ok || row.Ended {
 			continue
 		}
@@ -214,10 +218,10 @@ func (state *observationState) accepted(read *observationRead, viewer store.View
 // A second connection may have committed between reads. Keep a later
 // stop or switch even when the original sighting is now stale. If the
 // confirmation was already in flight, the order is unknown.
-func (read *observationRead) applyConfirmation(viewer store.ViewerKey, rows []mediasession.Session, items map[string]string) []mediasession.Session {
+func (read *observationRead) applyConfirmation(kind, server string, rows []mediasession.Session, items map[mediasession.Device]string) []mediasession.Session {
 	read.confirmed = make(map[observationDevice]string, len(items))
 	for device, item := range items {
-		key := observationDevice{viewer, device}
+		key := observedDevice(kind, server, device)
 		if newer, stale := read.follow.superseded[key]; stale {
 			if !newer.preservesBreak(item) {
 				delete(items, device)
@@ -232,12 +236,12 @@ func (read *observationRead) applyConfirmation(viewer store.ViewerKey, rows []me
 	}
 	for i := range rows {
 		row := &rows[i]
-		id, ok := items[row.DeviceID]
+		id, ok := items[row.Device()]
 		if !ok {
 			row.PlayState.PositionTicks = nil
 			continue
 		}
-		delete(items, row.DeviceID)
+		delete(items, row.Device())
 		if row.NowPlayingItem != nil {
 			row.Ended = !strings.EqualFold(row.NowPlayingItem.ID, id)
 		} else if row.ExcludedItemID != id {
@@ -246,7 +250,7 @@ func (read *observationRead) applyConfirmation(viewer store.ViewerKey, rows []me
 		}
 	}
 	for device, item := range items {
-		rows = append(rows, mediasession.Session{DeviceID: device, ExcludedItemID: item})
+		rows = append(rows, mediasession.Session{UserID: device.User, DeviceID: device.ID, ExcludedItemID: item})
 	}
 	return rows
 }
@@ -295,18 +299,20 @@ func (s *Service) readObservations(ctx context.Context, c store.Connection, cred
 
 // A replay must not inherit a saved completion while an earlier idle
 // or different item is still resolving metadata. Only wait for reads
-// received before this one began, and never while holding the profile lock.
-func (s *Service) lockObservation(ctx context.Context, key string, read *observationRead, viewer store.ViewerKey, snap mediasession.Snapshot) error {
+// received before this one began, and never while holding the server lock.
+func (s *Service) lockObservation(ctx context.Context, key string, read *observationRead, kind string, snap mediasession.Snapshot) error {
 	// Even an excluded item or a device seen only on confirmation can
 	// preserve the old link. Order those signals just like a selected item.
-	items := make(map[string]string, len(snap.Sessions))
-	maps.Copy(items, snap.Confirmation)
+	items := make(map[observationDevice]string, len(snap.Sessions))
+	for device, item := range snap.Confirmation {
+		items[observedDevice(kind, snap.Server, device)] = item
+	}
 	for _, row := range snap.Sessions {
 		item := row.ExcludedItemID
 		if row.NowPlayingItem != nil {
 			item = row.NowPlayingItem.ID
 		}
-		items[row.DeviceID] = item
+		items[observedDevice(kind, snap.Server, row.Device())] = item
 	}
 	// Another poll can create the link while we wait for this lock.
 	// Check it under the same lock as the write, including after each wait.
@@ -314,7 +320,7 @@ func (s *Service) lockObservation(ctx context.Context, key string, read *observa
 		if err := s.lock(ctx, key); err != nil {
 			return err
 		}
-		done, err := s.pendingBoundary(ctx, read, viewer, items)
+		done, err := s.pendingBoundary(ctx, read, items)
 		if err == nil && done == nil {
 			return nil
 		}
@@ -330,17 +336,16 @@ func (s *Service) lockObservation(ctx context.Context, key string, read *observa
 	}
 }
 
-func (s *Service) pendingBoundary(ctx context.Context, read *observationRead, viewer store.ViewerKey, items map[string]string) (<-chan struct{}, error) {
-	for device, item := range items {
+func (s *Service) pendingBoundary(ctx context.Context, read *observationRead, items map[observationDevice]string) (<-chan struct{}, error) {
+	for key, item := range items {
 		if item == "" {
 			continue
 		}
-		key := observationDevice{viewer, device}
 		done := s.observations.earlierChange(read, key, item)
 		if done == nil {
 			continue
 		}
-		linked, err := s.db.ObservingItem(ctx, viewer, device, item)
+		linked, err := s.db.ObservingItem(ctx, key.viewer, key.device, item)
 		if err != nil {
 			return nil, err
 		}
@@ -369,10 +374,9 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 	read := s.observations.begin()
 	next := observationPoll{playback: rt.Revisions[groups.Playback], revision: c.CredentialRevision, at: s.now()}
 	snap, readErr := s.readObservations(ctx, c, credential, read, &next, rt)
-	viewer := store.ViewerKey{ServerKind: c.Kind, ServerID: snap.Server, NativeID: snap.Profile}
 	if len(snap.Sessions) > 0 {
-		key := "sessions:" + c.Kind + ":" + snap.Server + ":" + snap.Profile
-		err = s.lockObservation(ctx, key, read, viewer, snap)
+		key := "sessions:" + c.Kind + ":" + snap.Server
+		err = s.lockObservation(ctx, key, read, c.Kind, snap)
 		if err == nil {
 			defer s.unlock(key)
 		}
@@ -391,7 +395,12 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 		return readErr
 	}
 
-	rows, prior := s.observations.accepted(read, viewer, snap, c, next, s.plexInterval)
+	if account := snap.Account; account.ID != "" {
+		if err = s.db.RecordAccount(ctx, c, store.Account{Name: account.Name, Administrator: account.Administrator, EveryProfile: account.Everyone}); err != nil {
+			return err
+		}
+	}
+	rows, prior := s.observations.accepted(read, snap, c, next, s.plexInterval)
 	// A failed follow-up can preserve the first sighting, but never time or live state.
 	if readErr != nil {
 		prior = nil
@@ -405,7 +414,7 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 		continueObservation(p, old, last.stream, last.elapsed)
 	}
 	if rt.Option(groups.Playback, groups.Recording) {
-		if err = s.db.RecordObservations(ctx, c, snap.Server, snap.Profile, samples, advance); err != nil {
+		if err = s.db.RecordObservations(ctx, c, snap.Server, samples, advance); err != nil {
 			return err
 		}
 	}
@@ -419,7 +428,7 @@ func (s *Service) pollObservations(ctx context.Context, c store.Connection, cred
 				stream.StartedAt = nil
 			}
 		}
-		devices[observationDevice{viewer, sample.Device}] = stream
+		devices[observedDevice(c.Kind, snap.Server, rows[i].Device())] = stream
 	}
 	return readErr
 }
@@ -447,11 +456,11 @@ func continueObservation(p *store.Play, old store.Play, prior Stream, gap time.D
 
 func observation(kind string, snap mediasession.Snapshot, row mediasession.Session, at time.Time) store.Observation {
 	result := store.Observation{Device: row.DeviceID, ExcludedItemID: row.ExcludedItemID, Ended: row.Ended}
+	result.Viewer = store.Viewer{NativeID: row.Device().User, Name: cmp.Or(strings.TrimSpace(row.UserName), "Unknown")}
 	item := row.NowPlayingItem
 	if item == nil {
 		return result
 	}
-	result.Viewer = store.Viewer{NativeID: snap.Profile, Name: cmp.Or(strings.TrimSpace(row.UserName), "Unknown")}
 	now := at.UTC().Format(store.WatchTimeFormat)
 	p := store.Play{ServerKind: kind, ServerID: snap.Server, Source: kind, NativeID: uuid.New().String(), NativeItemID: &item.ID, StartedAt: now, EndedAt: now,
 		LibraryID: &row.Library.ID, LibraryName: &row.Library.Name, Title: optional(item.Name), Player: optional(row.DeviceName), Platform: optional(row.Client)}

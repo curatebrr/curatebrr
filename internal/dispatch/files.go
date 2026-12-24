@@ -67,7 +67,7 @@ func (s *delivery) refreshFiles(ctx context.Context, c store.Connection, credent
 	if err != nil {
 		return nil, err
 	}
-	// Restricted Jellyfin uses the file monitor for both hits and misses.
+	// Jellyfin uses the file monitor for both hits and misses.
 	// Emby supports leaf refresh. A denial never changes the chosen method.
 	embyClient, useItemRefresh := client.(*emby.Client)
 	covered := make(map[string]string)

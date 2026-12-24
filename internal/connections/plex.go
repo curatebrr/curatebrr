@@ -134,6 +134,9 @@ func (s *Service) startPlexPIN(w http.ResponseWriter, r *http.Request) {
 // claimed token stays in memory until a new sign-in or successful save.
 func (s *Service) readInput(w http.ResponseWriter, r *http.Request) (input, bool) {
 	in, ok := connectionInput(w, r)
+	if ok {
+		in, ok = s.readLogin(w, r, in)
+	}
 	if !ok || in.Kind != "plex" || in.PlexPIN == nil {
 		return in, ok
 	}

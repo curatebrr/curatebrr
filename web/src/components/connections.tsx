@@ -10,7 +10,7 @@ import { AppLogo } from "@/components/app-logo"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { type InvalidateQueryFilters, useQuery, useQueryClient } from "@tanstack/react-query"
 import { KeyRound, Link as LinkIcon, Plus } from "lucide-react"
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { z } from "zod"
 import { Badge, Heading, Modal, QueryStatus } from "@/components/ui-common"
 import {
@@ -25,6 +25,8 @@ import {
   librarySchema,
   plexPINSchema,
   profileSchema,
+  loginCheckSchema,
+  type Account,
   type Connection,
   type ConnectionInput,
   type Library,
@@ -33,22 +35,61 @@ import {
 } from "@/lib/connections"
 import { APIRequestError, apiRequest, jsonRequest } from "@/lib/ui-api"
 
-const restrictedCredentials = {
-  jellyfin: {
-    label: "Jellyfin access token",
-    hint: "Use a restricted user’s token. See Jellyfin setup in the README.",
-    address: "Include the base path.",
-  },
-  emby: {
-    label: "Emby connection credential",
-    hint: "Paste the profile ID and token together from Emby setup in the README.",
-    address: "Include /emby after any base path.",
-  },
-}
-
 function isFileServer(kind: Connection["kind"]) {
   return kind === "jellyfin" || kind === "emby"
 }
+
+type Server = Pick<Connection, "kind" | "url">
+
+function activeLogin(headers: Headers | undefined, { kind, url }: Server) {
+  if (!headers?.get("Curatebrr-Sign-Out")) return null
+  const name = kindLabels[kind]
+  const device = headers.get("Curatebrr-Sign-Out-Device")
+  return device
+    ? `${name} did not confirm that curatebrr signed out, so a login may still work. In the ${name} dashboard at ${url}, open Devices and remove “${device}”. Only a server administrator can do this.`
+    : `The previous ${name} login or key still works. Remove it in ${name} if you no longer need it.`
+}
+
+function ActiveLogins({ warnings, dismiss }: { warnings: string[]; dismiss: () => void }) {
+  return (
+    <div className="notice" role="alert">
+      <div className="wrap-anywhere" style={{ display: "grid", gap: 8 }}>
+        {warnings.map(warning => (
+          <p key={warning}>{warning}</p>
+        ))}
+      </div>
+      <button type="button" className="btn" onClick={dismiss}>
+        Dismiss
+      </button>
+    </div>
+  )
+}
+
+function wholeServerLogin(kind: Connection["kind"]) {
+  return kind === "emby"
+    ? "a server administrator or a profile allowed to remote control other users"
+    : "a server administrator"
+}
+
+function LoginAccess({ account }: { account: Account }) {
+  return (
+    <span className="wrap-anywhere">
+      Signed in as {account.name}
+      {account.administrator && ", a server administrator. This login can manage the whole server"}.
+    </span>
+  )
+}
+
+function PlaybackScope({ kind, account, step }: { kind: Connection["kind"]; account?: Account; step: string }) {
+  if (account?.everyProfile) return <span>Playback covers every profile, only in selected libraries.</span>
+  return (
+    <span className="wrap-anywhere">
+      Playback covers only {account?.name ?? "the connected profile"}. To cover every profile, {step} and sign in as{" "}
+      {wholeServerLogin(kind)}.
+    </span>
+  )
+}
+
 function signsIn(kind: Connection["kind"]) {
   return kind === "silo" || isFileServer(kind)
 }
@@ -114,8 +155,14 @@ function ConnectionEditor({
   onClose,
   afterWrite,
   rowVersion,
+  profileSignIn,
+  warnings,
+  warn,
 }: {
   connection: Connection | null
+  profileSignIn: boolean
+  warnings: ReactNode
+  warn: (message: string | null) => void
   onClose: () => void
   afterWrite: () => Promise<void>
   rowVersion?: string
@@ -137,6 +184,9 @@ function ConnectionEditor({
   const [profileId, setProfileId] = useState(connection?.profileId ?? "")
   const [mapping, setMapping] = useState(connection?.pathMapping ?? { from: "", to: "" })
   const [credential, setCredential] = useState("")
+  const [username, setUsername] = useState("")
+  const [password, setPassword] = useState("")
+  const [account, setAccount] = useState(connection?.account)
   const [webhookUsername, setWebhookUsername] = useState("")
   const [webhookPassword, setWebhookPassword] = useState("")
   const [clearWebhook, setClearWebhook] = useState(false)
@@ -150,14 +200,16 @@ function ConnectionEditor({
   const busy = useRef(false)
   useSessionGuard(error)
   const media = isMedia(kind)
-  const restricted = isFileServer(kind) ? restrictedCredentials[kind] : null
-  const credentialLabel = restricted?.label ?? (kind === "silo" ? "Silo API key" : "API key")
+  const fileServer = isFileServer(kind)
+  const newLogin = username !== "" || password !== ""
+  const credentialLabel = kind === "silo" ? "Silo API key" : "API key"
   const canKeepCredential =
-    connection?.kind === kind && (restricted ? connection.url === url : sameOrigin(connection.url, url))
+    connection?.kind === kind && (fileServer ? connection.url === url : sameOrigin(connection.url, url))
   const arr = kind === "radarr" || kind === "sonarr" || kind === "lidarr"
   const settings = snapshot.settings
   const requests = settings.groups.requests.enabled && !!uses?.requests && !uses.paused
   const refreshes = settings.groups.refreshes.enabled && !!uses?.refreshes && !uses.paused
+  const playback = settings.groups.playback.enabled && !!uses?.playback && !uses.paused
   const mappingEnabled = groupKeys.some(
     key => uses?.[key] && settings.groups[key].enabled && settings.groups[key].options.mapping
   )
@@ -209,6 +261,7 @@ function ConnectionEditor({
       pathMapping: media ? mapping : { from: "", to: "" },
       selectedLibraries: media ? selected : [],
       ...(credential ? { credential } : {}),
+      ...(fileServer && newLogin ? { login: { username, password } } : {}),
       ...webhook,
       ...(kind === "plex" && pin ? { plexPin: pin } : {}),
     }
@@ -238,6 +291,14 @@ function ConnectionEditor({
     setProfiles(available)
     setProfileId(current => (available.some(profile => profile.id === current) || savedProfile ? current : ""))
   }
+  async function send(path: string, init: RequestInit) {
+    try {
+      return await apiRequest(path, init)
+    } catch (cause) {
+      if (cause instanceof APIRequestError) warn(activeLogin(cause.headers, { kind, url }))
+      throw cause
+    }
+  }
   async function save() {
     const changedDefaults =
       defaultsEditable &&
@@ -250,7 +311,7 @@ function ConnectionEditor({
       setDefaultsError("choose a quality profile and root folder")
       return
     }
-    const response = await apiRequest(
+    const response = await send(
       connection ? `/api/connections/${encodeURIComponent(connection.id)}` : "/api/connections",
       jsonRequest(connection ? "PUT" : "POST", {
         ...input(),
@@ -262,10 +323,16 @@ function ConnectionEditor({
       setNotice("Waiting for Plex authorization. Authorize on Plex, then try again.")
       return
     }
+    const replaced = connection && activeLogin(response.headers, connection)
+    warn(replaced)
     try {
       await afterWrite()
     } catch {
-      window.location.reload()
+      if (!replaced && !warnings) window.location.reload()
+      else {
+        warn("Connection saved. Reload this page to see the change.")
+        onClose()
+      }
       return
     }
     await client.invalidateQueries(afterConnectionWrite)
@@ -292,15 +359,27 @@ function ConnectionEditor({
         setNotice("Connect with Plex before selecting libraries.")
         return
       }
+      const signIn = fileServer && newLogin
+      const step = signIn ? "sign-in" : "libraries"
       const discovery = connection
-        ? `/api/connections/${encodeURIComponent(connection.id)}/libraries`
-        : "/api/connections/libraries"
-      const response = await apiRequest(discovery, jsonRequest("POST", { ...input(), selectedLibraries: [] }))
+        ? `/api/connections/${encodeURIComponent(connection.id)}/${step}`
+        : `/api/connections/${step}`
+      const response = await send(discovery, jsonRequest("POST", { ...input(), selectedLibraries: [] }))
+      warn(activeLogin(response.headers, { kind, url }))
       if (response.status === 202) {
         setNotice("Waiting for Plex authorization. Authorize on Plex, then try again.")
         return
       }
-      const available = z.array(librarySchema).parse(await response.json())
+      const body: unknown = await response.json()
+      let available: Library[]
+      if (signIn) {
+        const checked = loginCheckSchema.parse(body)
+        setAccount(checked.account)
+        available = checked.libraries
+      } else {
+        setAccount(connection?.account)
+        available = z.array(librarySchema).parse(body)
+      }
       setSelected(selected.filter(id => available.some(library => library.id === id)))
       setLibraries(available)
     })
@@ -312,6 +391,8 @@ function ConnectionEditor({
     setUses(initialUses(parsed.data))
     invalidateProfiles()
     setCredential("")
+    setUsername("")
+    setPassword("")
     setWebhookUsername("")
     setWebhookPassword("")
     setClearWebhook(false)
@@ -357,6 +438,7 @@ function ConnectionEditor({
         </>
       }
     >
+      {warnings}
       {error ? (
         <p className="notice status-error" role="alert">
           {error instanceof APIRequestError && error.status === 409 ? (
@@ -385,6 +467,15 @@ function ConnectionEditor({
             <br />
             Choose which libraries curatebrr can use. You can change these selections later.
           </p>
+          {fileServer && (
+            <div className="notice neutral" role="status" style={{ marginTop: 12 }}>
+              <KeyRound className="icon" />
+              <span>
+                {account && <LoginAccess account={account} />}{" "}
+                {playback && <PlaybackScope kind={kind} account={account} step="go back" />}
+              </span>
+            </div>
+          )}
           {libraries.map(library => (
             <label className="library" key={library.id}>
               <input
@@ -410,7 +501,7 @@ function ConnectionEditor({
           {libraries.length === 0 && <p className="empty">This server returned no libraries.</p>}
           {refreshes && (
             <div className="notice neutral" style={{ marginTop: 18 }}>
-              {restricted
+              {fileServer
                 ? "Only verified paths receive updates. The server may also check nearby files."
                 : "Only selected libraries receive targeted refreshes."}
             </div>
@@ -459,15 +550,15 @@ function ConnectionEditor({
                   type="url"
                   value={url}
                   onChange={event => {
-                    if (restricted) setCredential("")
+                    if (fileServer) setPassword("")
                     setURL(event.target.value)
                     invalidateProfiles()
                   }}
                   required
                 />
                 <span className="hint">
-                  {restricted
-                    ? `${restricted.address} Omit credentials, queries and fragments. HTTP sends the token in cleartext. Use HTTPS or a protected network.`
+                  {fileServer
+                    ? "Use the address curatebrr can reach, with any base path. HTTP sends your password and login unencrypted. Use HTTPS or a protected network."
                     : "Saved URLs hide credentials, query strings and fragments. Resupply the complete URL to retain those parts."}
                 </span>
               </label>
@@ -513,6 +604,49 @@ function ConnectionEditor({
                   </p>
                 )}
               </>
+            ) : fileServer ? (
+              <>
+                <div className="notice neutral">
+                  <KeyRound className="icon" />
+                  <span>
+                    To record every profile, sign in as {wholeServerLogin(kind)}. Any other profile records only its own
+                    playback. An administrator login can manage the whole server. curatebrr uses only the libraries you
+                    select next.
+                  </span>
+                </div>
+                <div className="formgrid">
+                  <label className="field">
+                    {kindLabels[kind]} username
+                    <input
+                      value={username}
+                      onChange={event => setUsername(event.target.value)}
+                      autoComplete="off"
+                      autoCapitalize="none"
+                      spellCheck={false}
+                      required={!canKeepCredential || password !== ""}
+                    />
+                  </label>
+                  <label className="field">
+                    {kindLabels[kind]} password
+                    <input
+                      type="password"
+                      value={password}
+                      onChange={event => setPassword(event.target.value)}
+                      autoComplete="off"
+                    />
+                  </label>
+                </div>
+                <p className="small muted">
+                  {canKeepCredential && "Leave both blank to keep the saved login. "}
+                  curatebrr never saves the password. It keeps its own encrypted login.
+                </p>
+                {profileSignIn && (newLogin || !canKeepCredential) && (
+                  <p className="notice neutral" role="status">
+                    Saving a new login turns off profile sign-in for this connection. Turn it back on in Sign-in
+                    settings.
+                  </p>
+                )}
+              </>
             ) : (
               kind !== "discord" && (
                 <label className="field">
@@ -528,13 +662,7 @@ function ConnectionEditor({
                     autoComplete="off"
                     required={!canKeepCredential}
                   />
-                  <span className="hint">
-                    {restricted
-                      ? canKeepCredential
-                        ? "Leave blank to keep the saved credential."
-                        : restricted.hint
-                      : hint}
-                  </span>
+                  <span className="hint">{hint}</span>
                 </label>
               )
             )}
@@ -795,6 +923,10 @@ function ConnectionRow({
             <Badge>No libraries selected</Badge>
           )}
         </div>
+        {isFileServer(connection.kind) && connection.account && <LoginAccess account={connection.account} />}
+        {isFileServer(connection.kind) && features.allows("playback", connection.id) && (
+          <PlaybackScope kind={connection.kind} account={connection.account} step="choose Edit" />
+        )}
         {refreshes && isFileServer(connection.kind) && (
           <span>Test checks access. Refresh depends on library coverage and permissions.</span>
         )}
@@ -944,6 +1076,11 @@ export function ConnectionsScreen() {
     void navigate({ search: {}, replace: true })
   }
   const [remove, setRemove] = useState<Connection | null>(null)
+  const [warnings, setWarnings] = useState<string[]>([])
+  function warn(message: string | null) {
+    if (message) setWarnings(current => [...current.filter(item => item !== message), message])
+  }
+  const activeLogins = warnings.length > 0 && <ActiveLogins warnings={warnings} dismiss={() => setWarnings([])} />
   const action = useAction(afterConnectionWrite)
   const showSources =
     rows?.some(item => !isMedia(item.kind)) ||
@@ -969,6 +1106,7 @@ export function ConnectionsScreen() {
         <QueryStatus pending={false} error={providers.error} retry={providers.refetch} />
       )}
       {action.feedback}
+      {!activeEditor && activeLogins}
       {current &&
         rows &&
         (showSources ? [true, false] : [true]).map(media => (
@@ -1018,6 +1156,9 @@ export function ConnectionsScreen() {
           connection={activeEditor.connection}
           rowVersion={activeEditor.connection ? query.data?.version : undefined}
           afterWrite={afterWrite}
+          profileSignIn={providers.data?.some(item => item.connectionId === activeEditor.connection?.id) ?? false}
+          warnings={activeLogins}
+          warn={warn}
           onClose={closeEditor}
         />
       )}
@@ -1046,7 +1187,11 @@ export function ConnectionsScreen() {
                 onClick={() =>
                   void action.run(
                     async () => {
-                      await apiRequest(`/api/connections/${encodeURIComponent(remove.id)}`, jsonRequest("DELETE"))
+                      const response = await apiRequest(
+                        `/api/connections/${encodeURIComponent(remove.id)}`,
+                        jsonRequest("DELETE")
+                      )
+                      warn(activeLogin(response.headers, remove))
                       await afterWrite()
                     },
                     "Connection removed.",
@@ -1061,7 +1206,7 @@ export function ConnectionsScreen() {
         >
           <p className="small muted">
             {isFileServer(remove.kind)
-              ? `The device session stays active in ${kindLabels[remove.kind]}. Revoke it separately using ${kindLabels[remove.kind]} setup in the README.`
+              ? `curatebrr signs out of the ${kindLabels[remove.kind]} login it created. A login or key supplied another way stays active. Recorded plays are kept and return to History if you reconnect this server.`
               : isMedia(remove.kind)
                 ? "This server will no longer be available to curatebrr."
                 : remove.kind === "discord"

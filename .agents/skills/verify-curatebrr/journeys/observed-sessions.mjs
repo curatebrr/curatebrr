@@ -54,7 +54,7 @@ export default async function ({ page, origin, appURL, api, upstream, assert, un
   await navigate("Playing")
   await page.locator("article.stream-card").filter({ hasText: "Midnight" }).waitFor()
   await page.locator("article.stream-card").filter({ hasText: "Sunrise" }).waitFor()
-  await page.getByText(/connected profile/).waitFor()
+  await page.getByText(/plays come from selected libraries and the profiles each connection covers/).waitFor()
   await page.getByText(/Emby reports reliable positions only while paused/).waitFor()
   const emby = (await observed()).find(row => row.serverKind === "emby")
   assert.equal(emby.positionSeconds, null)

@@ -204,3 +204,136 @@ test("a Silo connection enables sign-in with the same editor and shows the HTTPS
     [`${path}/silo`, "PUT", { label: "Living room", allowHTTP: true }],
   ])
 })
+
+test.each([
+  ["jellyfin", "Private one", "a server administrator"],
+  ["emby", "Private three", "a server administrator or a profile allowed to remote control other users"],
+])(
+  "a new %s login shows its access and playback coverage and keeps the password out of the saved row",
+  async (kind, name, whole) => {
+    setup()
+    const id = servers.find(item => item.name === name)?.id ?? ""
+    const saved = `/api/connections/${encodeURIComponent(id)}`
+    const calls: [string, string, Record<string, unknown>][] = []
+    let account = { name: "Mara", administrator: false, everyProfile: false }
+    let signOut = ""
+    const inner = fetch
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.startsWith(saved)) return inner(url, init)
+      calls.push([url, init.method ?? "GET", JSON.parse(String(init.body ?? "{}"))])
+      if (url.endsWith("/sign-in"))
+        return Response.json({ account, libraries: [{ id: "films", name: "Films", type: "movies", paths: [] }] })
+      return Response.json({}, { headers: signOut ? { "Curatebrr-Sign-Out": signOut } : {} })
+    })
+    fireEvent.click(await screen.findByRole("button", { name: `Edit ${name}` }))
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.queryByLabelText(/token|credential/i)).toBeNull()
+    expect(dialog.getByText(new RegExp(`sign in as ${whole}\\. Any other profile records only its own`))).toBeTruthy()
+    const label = kind === "emby" ? "Emby" : "Jellyfin"
+    const username = dialog.getByLabelText<HTMLInputElement>(`${label} username`)
+    const password = dialog.getByLabelText<HTMLInputElement>(`${label} password`)
+    expect(username.required).toBe(false)
+    fireEvent.change(password, { target: { value: "fixture-only" } })
+    expect(username.required).toBe(true)
+    fireEvent.change(username, { target: { value: "Mara" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+    await dialog.findByText(
+      new RegExp(`Playback covers only Mara\\. To cover every profile, go back and sign in as ${whole}`)
+    )
+    fireEvent.click(dialog.getByRole("button", { name: "Back" }))
+    account = { name: "keeper", administrator: true, everyProfile: true }
+    fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+    await dialog.findByText("Playback covers every profile, only in selected libraries.")
+    expect(
+      dialog.getByText(/Signed in as keeper, a server administrator\. This login can manage the whole server\./)
+    ).toBeTruthy()
+    signOut = "incomplete"
+    fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+    await screen.findByText(
+      `The previous ${label} login or key still works. Remove it in ${label} if you no longer need it.`
+    )
+    const login = { username: "Mara", password: "fixture-only" }
+    expect(calls.map(([url, method, body]) => [url, method, body.login, body.credential])).toEqual([
+      [`${saved}/sign-in`, "POST", login, undefined],
+      [`${saved}/sign-in`, "POST", login, undefined],
+      [saved, "PUT", login, undefined],
+    ])
+    expect(document.body.innerHTML).not.toContain("fixture-only")
+  }
+)
+
+test.each([
+  ["jellyfin", "Jellyfin"],
+  ["emby", "Emby"],
+])("a %s login that will not sign out stays named until the owner dismisses it", async (kind, label) => {
+  const { state } = setup()
+  const address = "https://media.example/base"
+  const replies: { status: number; body: unknown; device?: string }[] = [
+    { status: 502, body: { error: "Media server libraries unavailable" }, device: "curatebrr FAIL22" },
+    {
+      status: 200,
+      body: { account: { name: "keeper", administrator: true, everyProfile: true }, libraries: [] },
+      device: "curatebrr NEXT33",
+    },
+    { status: 409, body: { error: "Connection changed" }, device: "curatebrr SAVE44" },
+  ]
+  const inner = fetch
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (init.method !== "POST") return inner(url, init)
+    const reply = replies.shift()
+    if (!reply) throw new Error("Unexpected request")
+    return Response.json(reply.body, {
+      status: reply.status,
+      headers: { "Curatebrr-Sign-Out": "incomplete", "Curatebrr-Sign-Out-Device": reply.device ?? "" },
+    })
+  })
+  const warning = (device: string) =>
+    `${label} did not confirm that curatebrr signed out, so a login may still work. In the ${label} dashboard at ${address}, open Devices and remove “${device}”. Only a server administrator can do this.`
+  fireEvent.click(await screen.findByRole("button", { name: "Add connection" }))
+  const dialog = within(screen.getByRole("dialog"))
+  fireEvent.change(dialog.getByLabelText("Kind"), { target: { value: kind } })
+  fireEvent.change(dialog.getByLabelText("Name"), { target: { value: "Lab" } })
+  fireEvent.change(dialog.getByLabelText("URL"), { target: { value: address } })
+  fireEvent.change(dialog.getByLabelText(`${label} username`), { target: { value: "keeper" } })
+  fireEvent.change(dialog.getByLabelText(`${label} password`), { target: { value: "fixture-only" } })
+  fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+  await dialog.findByText(warning("curatebrr FAIL22"))
+  fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+  await dialog.findByText("Playback covers every profile, only in selected libraries.")
+  expect(dialog.getByText(warning("curatebrr NEXT33"))).toBeTruthy()
+  fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+  await dialog.findByText(warning("curatebrr SAVE44"))
+  fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
+  for (const device of ["FAIL22", "NEXT33", "SAVE44"])
+    expect(screen.getByText(warning(`curatebrr ${device}`))).toBeTruthy()
+  fireEvent.click(screen.getByRole("button", { name: "Dismiss" }))
+  expect(screen.queryByText(/a login may still work/)).toBeNull()
+  expect(state.writes).toEqual([])
+})
+
+test("an active login stays named when the saved connection cannot be read back", async () => {
+  setup()
+  const reload = vi.fn()
+  vi.stubGlobal("location", { ...window.location, reload })
+  const inner = fetch
+  vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+    if (url === "/api/groups") return Response.json({ error: "offline" }, { status: 500 })
+    if (url.endsWith("/sign-in"))
+      return Response.json(
+        { account: { name: "keeper", administrator: true, everyProfile: true }, libraries: [] },
+        { headers: { "Curatebrr-Sign-Out": "incomplete", "Curatebrr-Sign-Out-Device": "curatebrr NEXT33" } }
+      )
+    if (init.method === "PUT") return Response.json({})
+    return inner(url, init)
+  })
+  fireEvent.click(await screen.findByRole("button", { name: "Edit Private one" }))
+  const dialog = within(screen.getByRole("dialog"))
+  fireEvent.change(dialog.getByLabelText("Jellyfin username"), { target: { value: "keeper" } })
+  fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+  await dialog.findByText(/remove “curatebrr NEXT33”/)
+  fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+  await screen.findByText("Connection saved. Reload this page to see the change.")
+  expect(screen.queryByRole("dialog")).toBeNull()
+  expect(screen.getByText(/remove “curatebrr NEXT33”/)).toBeTruthy()
+  expect(reload).not.toHaveBeenCalled()
+})

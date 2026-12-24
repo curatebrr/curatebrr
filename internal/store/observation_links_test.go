@@ -51,7 +51,7 @@ func TestObservationLinksAreScopedToProviderAndInstallation(t *testing.T) {
 			NativeItemID: new("item"), LibraryID: new("library"), StartedAt: now, EndedAt: now,
 			Completed: new(true), TMDBID: new(int64(42)),
 		}
-		require.NoError(t, db.RecordObservations(ctx, connections[p.ConnectionID], p.ServerID, profile, []Observation{obs}, nil))
+		require.NoError(t, db.RecordObservations(ctx, connections[p.ConnectionID], p.ServerID, []Observation{obs}, nil))
 	}
 	jellyfin := ViewerKey{ServerKind: "jellyfin", ServerID: server, NativeID: profile}
 	emby := ViewerKey{ServerKind: "emby", ServerID: server, NativeID: profile}

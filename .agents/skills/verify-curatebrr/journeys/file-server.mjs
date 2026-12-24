@@ -3,8 +3,8 @@
 import { execFileSync } from "node:child_process"
 import { fileURLToPath } from "node:url"
 
-export async function restrictedServer({ page, capture, navigate, api, upstream, assert, appURL },
-  { kind, name, version, fieldName, credential, views, identity }) {
+export async function fileServer({ page, capture, navigate, api, upstream, assert, appURL },
+  { kind, name, version, views, identity }) {
   const requests = async () => (await api("GET", "/api/requests")).json
   const before = await requests()
   assert.equal(before.length, 2)
@@ -12,7 +12,9 @@ export async function restrictedServer({ page, capture, navigate, api, upstream,
   const field = name => page.getByLabel(name, { exact: true })
   const dialog = page.getByRole("dialog")
   const next = button("Next: select libraries")
-  const token = field(fieldName)
+  const username = field(`${name} username`)
+  const password = field(`${name} password`)
+  const signIn = `POST /${kind}/Users/AuthenticateByName`
   const row = page.locator(".connectionrow").filter({ has: button(`Test ${name} lab`) })
   const both = async (label, expectation, target) => {
     for (const width of [390, 1440]) {
@@ -28,13 +30,14 @@ export async function restrictedServer({ page, capture, navigate, api, upstream,
   await field("URL").fill(upstream.origin + "/" + kind)
   await field("Path mapping from").fill("/downloads")
   await field("Path mapping to").fill("/media")
-  await both("editor", "Restricted access token and optional path mapping", dialog)
-  await token.fill(credential + "expired")
+  await both("editor", "Sign-in fields, access notice and optional path mapping", dialog)
+  await username.fill("Mara")
+  await password.fill("fixture-only")
+  upstream.route(signIn, 401)
   await next.click()
-  await dialog.getByRole("alert").filter({ hasText: `${name} denied access` }).waitFor()
-  await token.clear()
-  await both("denied", "Denied token offers replacement", dialog)
-  await token.fill(credential + "fixture")
+  await dialog.getByRole("alert").filter({ hasText: `${name} refused that username or password.` }).waitFor()
+  await both("denied", "A refused password keeps the form open", dialog)
+  upstream.clearRoutes()
   upstream.route(`GET ${views}`, 200, { Items: [] })
   await next.click()
   await dialog.getByText("This server returned no libraries.").waitFor()
@@ -51,7 +54,8 @@ export async function restrictedServer({ page, capture, navigate, api, upstream,
   await row.getByText(`Last check passed · ${version}`).waitFor()
   await page.reload()
   await button(`Edit ${name} lab`).click()
-  assert.equal(await token.inputValue(), "")
+  assert.equal(await username.inputValue(), "")
+  assert.equal(await password.inputValue(), "")
   assert.equal(await field("Path mapping from").inputValue(), "/downloads")
   assert.equal(await field("Path mapping to").inputValue(), "/media")
   await next.click()
@@ -73,8 +77,8 @@ export async function restrictedServer({ page, capture, navigate, api, upstream,
   await both("outage", "Failed check without upstream text", row)
   upstream.clearRoutes()
   await button(`Remove ${name} lab`).click()
-  await dialog.getByText(`The device session stays active in ${name}`).waitFor()
-  await both("remove", "Removal keeps the device session active", dialog)
+  await dialog.getByText(`curatebrr signs out of the ${name} login it created.`, { exact: false }).waitFor()
+  await both("remove", "Removal says which login ends", dialog)
   await button("Cancel").click()
   assert.deepEqual(await requests(), before)
   await button(`Test ${name} lab`).click()
@@ -93,6 +97,10 @@ export async function restrictedServer({ page, capture, navigate, api, upstream,
   }
   const calls = upstream.requests().filter(r => r.path.startsWith("/" + kind))
   assert.ok(calls.some(r => r.path === views))
-  assert.ok(calls.every(r => r.method === "GET" && r.hasCredential && !r.query &&
-    [...identity, views].includes(r.path)))
+  const reads = calls.filter(r => r.method === "GET")
+  assert.ok(reads.every(r => r.hasCredential && !r.query && [...identity, views].includes(r.path)))
+  const writes = calls.filter(r => r.method !== "GET").map(r => `${r.method} ${r.path}`)
+  assert.deepEqual([...new Set(writes)].sort(), [`POST /${kind}/Sessions/Logout`, signIn])
+  const signIns = calls.filter(r => `${r.method} ${r.path}` === signIn && r.status === 200).length
+  assert.equal(writes.filter(row => row.endsWith("/Sessions/Logout")).length, signIns - 1, "only the saved login stays active")
 }

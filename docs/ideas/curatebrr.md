@@ -53,7 +53,7 @@ Keep curated sets of titles up to date as the library changes. For example, a vi
 
 ### Watch history
 
-- Keep watch history and stats in one place. Record observed Jellyfin and Emby playback for the connected restricted profile in selected libraries. Mark watched at 90% of a known runtime only from verified player progress. Jellyfin exposes a playback check-in. Emby supports this proof only while paused, so Emby watch time stays unknown. Never fill gaps with guessed plays or watch time.
+- Keep watch history and stats in one place. Record observed Jellyfin and Emby playback for every profile the connection's login can see, in selected libraries. Mark watched at 90% of a known runtime only from verified player progress. Jellyfin exposes a playback check-in. Emby supports this proof only while paused, so Emby watch time stays unknown. Never fill gaps with guessed plays or watch time.
 - Show progress through a playlist or collection, such as the last MCU title watched and what comes next.
 
 ### One record per title

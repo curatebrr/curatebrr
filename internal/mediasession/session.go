@@ -38,22 +38,24 @@ type Session struct {
 	Ended           bool          `json:"-"` // The device went idle or changed items during confirmation.
 }
 
-// Snapshot includes only the authenticated profile on one installation.
+// Snapshot includes the profiles one account can observe on one installation.
 type Snapshot struct {
-	Server, Profile string
-	Sessions        []Session
+	Server   string
+	Account  Account
+	Sessions []Session
 	// Confirmation carries only device and item IDs. An empty item
 	// means idle. These can end a play, but never establish one.
-	Confirmation map[string]string
+	Confirmation map[Device]string
 }
 
 // Reader resolves library membership and item metadata using one native client.
 type Reader struct {
-	Server, Profile string
-	Read            func(context.Context, string, any) error
-	ValidItem       func(string) bool
-	Library         func(context.Context, string) (store.Library, error)
-	ItemPath        string
+	Server    string
+	Account   Account
+	Read      func(context.Context, string, any) error
+	ValidItem func(string) bool
+	Library   func(context.Context, string) (store.Library, error)
+	ItemPath  string
 }
 
 var guid = regexp.MustCompile("^[a-fA-F0-9]{32}$")
@@ -66,20 +68,27 @@ var ErrItemUnavailable = errors.New("session item unavailable")
 // were verified. Authentication and installation errors never qualify.
 var ErrItemLookup = errors.New("session item lookup failed")
 
-// Devices selects unambiguous devices belonging to the restricted profile.
+func (r Reader) observes(userID string) bool {
+	if r.Account.Everyone {
+		return guid.MatchString(userID) && strings.Trim(userID, "0") != ""
+	}
+	return strings.EqualFold(userID, r.Account.ID)
+}
+
+// Devices selects unambiguous devices of the profiles this account observes.
 func (r Reader) Devices(rows []Session) ([]Session, error) {
 	var devices []Session
-	index := map[string]int{}
+	index := map[Device]int{}
 	for _, row := range rows {
-		if !strings.EqualFold(row.UserID, r.Profile) || strings.TrimSpace(row.DeviceID) == "" {
+		if !r.observes(row.UserID) || strings.TrimSpace(row.DeviceID) == "" {
 			continue
 		}
 		if !strings.EqualFold(row.ServerID, r.Server) {
 			return nil, errIdentity
 		}
-		i, seen := index[row.DeviceID]
+		i, seen := index[row.Device()]
 		if !seen {
-			index[row.DeviceID] = len(devices)
+			index[row.Device()] = len(devices)
 			devices = append(devices, row)
 			continue
 		}
@@ -106,10 +115,10 @@ func (r Reader) lookup(ctx context.Context, id string) (Session, error) {
 
 // Snapshot verifies the session scope and reads each distinct title once.
 func (r Reader) Snapshot(ctx context.Context, rows []Session) (Snapshot, error) {
-	if !guid.MatchString(r.Server) || !guid.MatchString(r.Profile) || rows == nil {
+	if !guid.MatchString(r.Server) || !guid.MatchString(r.Account.ID) || rows == nil {
 		return Snapshot{}, errIdentity
 	}
-	result := Snapshot{Server: strings.ToLower(r.Server), Profile: strings.ToLower(r.Profile)}
+	result := Snapshot{Server: strings.ToLower(r.Server), Account: r.Account}
 	devices, err := r.Devices(rows)
 	if err != nil {
 		return Snapshot{}, err
@@ -126,8 +135,11 @@ func (r Reader) Snapshot(ctx context.Context, rows []Session) (Snapshot, error) 
 			continue
 		}
 		if item := row.NowPlayingItem; item != nil {
-			if !r.ValidItem(item.ID) || item.ServerID != "" && !strings.EqualFold(item.ServerID, r.Server) {
+			if item.ServerID != "" && !strings.EqualFold(item.ServerID, r.Server) {
 				return Snapshot{}, errIdentity
+			}
+			if !r.ValidItem(item.ID) {
+				continue
 			}
 			items[item.ID] = Session{}
 		}
@@ -150,7 +162,7 @@ func (r Reader) Snapshot(ctx context.Context, rows []Session) (Snapshot, error) 
 		if item := row.NowPlayingItem; item != nil {
 			known := items[item.ID]
 			if known.NowPlayingItem == nil {
-				result.Sessions = append(result.Sessions, Session{DeviceID: row.DeviceID, ExcludedItemID: item.ID})
+				result.Sessions = append(result.Sessions, Session{UserID: row.UserID, DeviceID: row.DeviceID, ExcludedItemID: item.ID})
 				continue
 			}
 			row.Library = known.Library
@@ -175,7 +187,7 @@ func (r Reader) Snapshot(ctx context.Context, rows []Session) (Snapshot, error) 
 func independentStops(devices []Session, failedItem string) []Session {
 	var stops []Session
 	for _, row := range devices {
-		stop := Session{DeviceID: row.DeviceID}
+		stop := Session{UserID: row.UserID, DeviceID: row.DeviceID}
 		if item := row.NowPlayingItem; item != nil {
 			if item.ID == failedItem {
 				continue

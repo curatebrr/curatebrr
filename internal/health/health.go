@@ -20,6 +20,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/emby"
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/jellyfin"
+	"github.com/curatebrr/curatebrr/internal/mediasession"
 	"github.com/curatebrr/curatebrr/internal/plex"
 	"github.com/curatebrr/curatebrr/internal/silo"
 	"github.com/curatebrr/curatebrr/internal/store"
@@ -40,6 +41,7 @@ type Store interface {
 	ConnectionWithCredential(context.Context, string) (store.Connection, string, error)
 	ServerHealth(context.Context, string) (store.ServerHealth, error)
 	SaveServerHealth(context.Context, store.Connection, store.ServerHealth) error
+	RecordAccount(context.Context, store.Connection, store.Account) error
 	OutageDeliveries(context.Context, store.Connection, string) ([]store.OutageDelivery, error)
 	SaveOutageDelivery(context.Context, store.Connection, store.OutageDelivery) error
 	HeldRefreshes(context.Context) ([]store.HeldRefresh, error)
@@ -260,7 +262,7 @@ func (s *Service) RecordRefresh(ctx context.Context, c store.Connection, callErr
 	})
 }
 
-func (s *Service) recordIdentity(ctx context.Context, c store.Connection, product, version string, callErr error) error {
+func (s *Service) recordIdentity(ctx context.Context, c store.Connection, product, version string, account mediasession.Account, callErr error) error {
 	observeErr := s.record(ctx, c, callErr, func(h *store.ServerHealth) {
 		switch {
 		case callErr == nil:
@@ -274,6 +276,9 @@ func (s *Service) recordIdentity(ctx context.Context, c store.Connection, produc
 			h.LastError = product + " check failed"
 		}
 	})
+	if callErr == nil && account.ID != "" {
+		observeErr = errors.Join(observeErr, s.db.RecordAccount(ctx, c, store.Account{Name: account.Name, Administrator: account.Administrator, EveryProfile: account.Everyone}))
+	}
 	return errors.Join(callErr, observeErr)
 }
 
@@ -288,16 +293,16 @@ func (s *Service) probe(ctx context.Context, c store.Connection, credential stri
 		if err != nil {
 			return err
 		}
-		server, callErr := client.Identity(ctx)
-		return s.recordIdentity(ctx, c, "Emby", server.Version, callErr)
+		server, account, callErr := client.Account(ctx)
+		return s.recordIdentity(ctx, c, "Emby", server.Version, account, callErr)
 	}
 	if c.Kind == "jellyfin" {
 		client, err := jellyfin.New(c, credential, requestTimeout, transport)
 		if err != nil {
 			return err
 		}
-		server, callErr := client.Identity(ctx)
-		return s.recordIdentity(ctx, c, "Jellyfin", server.Version, callErr)
+		server, account, callErr := client.Account(ctx)
+		return s.recordIdentity(ctx, c, "Jellyfin", server.Version, account, callErr)
 	}
 	if c.Kind == "plex" {
 		client, err := plex.New(c, credential, requestTimeout, s.log, transport)

@@ -22,6 +22,7 @@ import (
 
 	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/mediasession"
+	"github.com/curatebrr/curatebrr/internal/profile"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
@@ -67,6 +68,8 @@ type sessionFixture struct {
 	kind, server, folder, item string
 	rows                       []mediasession.Session
 	fail, admin                bool
+	everyone, remote           bool
+	excluded                   string
 	reads                      int
 	deniedPath                 string
 	status                     int
@@ -110,7 +113,11 @@ func (f *sessionFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	case "/System/Info":
 		result = map[string]any{"Id": f.server, "Version": "1.0", "ProductName": "Jellyfin Server"}
 	case me:
-		result = map[string]any{"Id": strings.ToUpper(nativeProfile), "ServerId": f.server, "Policy": map[string]any{"IsAdministrator": f.admin, "EnableAllFolders": false, "EnabledFolders": []string{f.folder}}}
+		result = map[string]any{"Id": strings.ToUpper(nativeProfile), "ServerId": f.server, "Policy": map[string]any{"IsAdministrator": f.admin, "EnableAllFolders": f.everyone, "EnableRemoteControlOfOtherUsers": f.remote, "EnabledFolders": []string{f.folder}}}
+	case "/Library/MediaFolders":
+		result = map[string]any{"Items": []any{view}}
+	case "/Items/" + f.excluded + "/Ancestors":
+		result = []any{map[string]any{"Type": "CollectionFolder", "Guid": nativeProfile, "Id": "9", "ServerId": f.server, "Name": "Private"}}
 	case views:
 		result = map[string]any{"Items": []any{view}}
 	case "/Items/" + f.item + "/Ancestors":
@@ -134,6 +141,83 @@ func newSessionFixture(t *testing.T, kind string) (*sessionFixture, string, stri
 		credential = nativeProfile + ":test"
 	}
 	return f, lib, credential
+}
+
+func TestObservedProfiles(t *testing.T) {
+	other := strings.Repeat("e", 32)
+	for _, tc := range []struct {
+		name, kind             string
+		created, admin, remote bool
+		want                   []string
+		denied                 bool
+	}{
+		{"administrator login", "jellyfin", true, true, false, []string{"Pat", "Soren"}, false},
+		{"administrator login", "emby", true, true, false, []string{"Pat", "Soren"}, false},
+		{"remote control login", "emby", true, false, true, []string{"Pat", "Soren"}, false},
+		{"remote control login", "jellyfin", true, false, true, []string{"Pat"}, false},
+		{"ordinary login", "jellyfin", true, false, false, []string{"Pat"}, false},
+		{"ordinary login", "emby", true, false, false, []string{"Pat"}, false},
+		{"supplied credential", "jellyfin", false, false, false, []string{"Pat"}, false},
+		{"supplied credential", "emby", false, false, true, []string{"Pat"}, false},
+		{"supplied administrator", "jellyfin", false, true, false, nil, true},
+		{"supplied administrator", "emby", false, true, false, nil, true},
+	} {
+		t.Run(tc.kind+" "+tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			f, lib, credential := newSessionFixture(t, tc.kind)
+			f.admin, f.everyone, f.remote, f.excluded = tc.admin, tc.admin, tc.remote, strings.Repeat("5", 32)
+			if tc.created {
+				credential = profile.Login{DeviceID: "curatebrr", UserID: nativeProfile, Token: "test"}.Credential()
+			}
+			db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "store.db"))
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, db.Close()) })
+			c, err := db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Playback: true}, Kind: tc.kind, Name: "Lab", URL: "https://lab.invalid", Libraries: []store.Library{{ID: lib, Name: "Films"}}, SelectedLibraries: []string{lib}}, credential)
+			require.NoError(t, err)
+			s := New(db, zerolog.Nop(), f)
+
+			soren := f.session("tv", 19e8)
+			soren.UserID, soren.UserName, soren.ID = other, "Soren", "session-soren"
+			private := f.session("bedroom", 19e8)
+			private.UserID, private.UserName, private.NowPlayingItem.ID = other, "Soren", f.excluded
+			broken := f.session("radio", 1e8)
+			broken.NowPlayingItem.ID = "not an item"
+			f.rows = []mediasession.Session{f.session("tv", 1e8), soren, private, broken}
+			err = s.Poll(ctx, c.ID)
+			require.Equal(t, tc.denied, err != nil, err)
+
+			list, err := s.Streams(ctx)
+			require.NoError(t, err)
+			plays, err := db.FilteredPlays(ctx, store.PlayFilter{ServerKind: tc.kind, ShowShort: true}, 10, nil)
+			require.NoError(t, err)
+			var live, saved []string
+			for _, stream := range list.Items {
+				live = append(live, stream.ViewerName)
+			}
+			for _, play := range plays {
+				saved = append(saved, play.ViewerName)
+				require.Equal(t, new(play.ViewerName == "Soren"), play.Completed)
+				require.Equal(t, &f.item, play.NativeItemID)
+			}
+			require.ElementsMatch(t, tc.want, live)
+			require.ElementsMatch(t, tc.want, saved)
+			if tc.denied || tc.kind == "jellyfin" && !tc.created {
+				return
+			}
+			current, err := db.Connection(ctx, c.ID)
+			require.NoError(t, err)
+			require.NotNil(t, current.Account)
+			require.Equal(t, len(tc.want) > 1, current.Account.EveryProfile)
+
+			f.rows = []mediasession.Session{f.session("tv", 1e8), private}
+			require.NoError(t, s.Poll(ctx, c.ID))
+			f.rows = []mediasession.Session{f.session("tv", 1e8), soren}
+			require.NoError(t, s.Poll(ctx, c.ID))
+			plays, err = db.FilteredPlays(ctx, store.PlayFilter{ServerKind: tc.kind, ShowShort: true}, 10, nil)
+			require.NoError(t, err)
+			require.Len(t, plays, len(tc.want), "viewers sharing a device ID keep separate plays across a gap")
+		})
+	}
 }
 
 func TestObservedSessions(t *testing.T) {
@@ -505,7 +589,7 @@ func TestObservedCancelWaitingForProfile(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
-				key := "sessions:" + kind + ":" + nativeServer + ":" + nativeProfile
+				key := "sessions:" + kind + ":" + nativeServer
 				require.NoError(t, s.lock(ctx, key))
 				defer s.unlock(key)
 				done := make(chan error, 1)

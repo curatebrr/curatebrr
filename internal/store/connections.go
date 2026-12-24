@@ -43,6 +43,7 @@ type Connection struct {
 	WebhookCredentialsSet bool                `json:"webhookCredentialsSet"`
 	WebhookURL            string              `json:"webhookURL"`
 	Webhook               *WebhookCredentials `json:"-"`
+	Account               *Account            `json:"account,omitempty"`
 }
 
 // WebhookCredentials are internal only. Both fields are encrypted together;
@@ -192,6 +193,9 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 		c.CredentialRevision = rand.Text()
 		_, err = tx.ExecContext(ctx, `INSERT INTO connections (id, kind, name, url, profile_id, mapping_from, mapping_to, credential, webhook_auth, revision, credential_revision, use_requests, use_playback, use_refreshes, use_recently_added, paused) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			c.ID, c.Kind, c.Name, address, c.ProfileID, c.Mapping.From, c.Mapping.To, encrypted, webhook, c.Revision, c.CredentialRevision, uses.Requests, uses.Playback, uses.Refreshes, uses.RecentlyAdded, uses.Paused)
+		if err == nil && c.Account != nil {
+			err = recordAccount(ctx, tx, c, *c.Account)
+		}
 	} else {
 		var previousKind, previousProfile, previousRevision, previousCredentialRevision string
 		var previousAddress, previousWebhook []byte
@@ -247,6 +251,12 @@ func (s *Store) saveConnection(ctx context.Context, c Connection, credential *st
 			c.Kind, c.Name, address, c.ProfileID, c.Mapping.From, c.Mapping.To, encrypted, webhook, c.Revision, c.CredentialRevision, uses.Requests, uses.Playback, uses.Refreshes, uses.RecentlyAdded, uses.Paused, c.ID)
 		if err == nil {
 			err = requireConnection(result)
+		}
+		if err == nil && (credential != nil || previousKind != c.Kind) {
+			_, err = tx.ExecContext(ctx, "DELETE FROM connection_accounts WHERE connection_id=?", c.ID)
+			if err == nil && c.Account != nil {
+				err = recordAccount(ctx, tx, c, *c.Account)
+			}
 		}
 		if err == nil && c.CredentialRevision != previousCredentialRevision {
 			_, err = tx.ExecContext(ctx, "DELETE FROM profile_providers WHERE connection_id=?", c.ID)
@@ -458,7 +468,7 @@ func (s *Store) readConnectionTx(ctx context.Context, tx *sql.Tx, id string, wit
 	if err := readLibraries(ctx, tx, &c); err != nil {
 		return c, "", err
 	}
-	if err := readConnectionHealth(ctx, tx, &c); err != nil {
+	if err := errors.Join(readConnectionHealth(ctx, tx, &c), readConnectionAccount(ctx, tx, &c)); err != nil {
 		return c, "", err
 	}
 	return c, credential, nil
@@ -508,7 +518,7 @@ func (s *Store) connections(ctx context.Context, tx *sql.Tx) ([]Connection, erro
 		if err := readLibraries(ctx, tx, &all[i]); err != nil {
 			return nil, err
 		}
-		if err := readConnectionHealth(ctx, tx, &all[i]); err != nil {
+		if err := errors.Join(readConnectionHealth(ctx, tx, &all[i]), readConnectionAccount(ctx, tx, &all[i])); err != nil {
 			return nil, err
 		}
 	}

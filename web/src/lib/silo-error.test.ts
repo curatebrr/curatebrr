@@ -35,8 +35,8 @@ test.each([
 })
 
 test.each([
-  ["jellyfin_access_denied", "Jellyfin denied access. Check the user’s permissions or replace the access token."],
-  ["emby_access_denied", "Emby denied access. Check library permissions or replace the connection credential."],
+  ["jellyfin_access_denied", "Jellyfin denied access. Check the profile’s permissions or sign in again."],
+  ["emby_access_denied", "Emby denied access. Check the profile’s permissions or sign in again."],
 ])("%s shows fixed recovery advice without upstream text", async (code, advice) => {
   const response = Response.json({ code, error: "private-upstream-value" }, { status: 502 })
   vi.stubGlobal(

@@ -22,7 +22,7 @@ Open **Connections → Manage groups** to change [groups and optional features](
 
 ## Status
 
-[v0.2.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.0) adds independent groups and controls for outside sources. It supports [Jellyfin](#jellyfin-setup) and [Emby](#emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
+[v0.2.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.0) adds independent groups and controls for outside sources. It supports [Jellyfin and Emby](#jellyfin-and-emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
 
 Plex and Silo support watch history, current playback and play stats. Link accounts to group viewers across servers and count each person once.
 
@@ -60,7 +60,7 @@ The account screen generates or rotates an integration API key. Copy it from the
 
 The connections registry lives in the database and is set through the authenticated `/api/connections` API. The web UI includes a Connections screen. config.toml holds server settings only.
 
-Create a connection with `POST /api/connections`, list with `GET /api/connections`, and read, replace or delete one at `/api/connections/{id}` with GET, PUT or DELETE. Kinds are `plex`, `silo`, `jellyfin`, `emby`, `radarr`, `sonarr`, `lidarr`, `discord` and `tautulli`. Credentials are write-only. PUT replaces metadata; omitting `credential` retains the saved secret (for Jellyfin and Emby the kind and complete URL must stay identical), while supplying it replaces the secret. URL user information, query strings and fragments are also write-only, so resupply the complete URL on PUT to retain those components. Discord's credential is its complete webhook URL; no webhook message is sent by a connection test.
+Create a connection with `POST /api/connections`, list with `GET /api/connections`, and read, replace or delete one at `/api/connections/{id}` with GET, PUT or DELETE. Kinds are `plex`, `silo`, `jellyfin`, `emby`, `radarr`, `sonarr`, `lidarr`, `discord` and `tautulli`. Credentials are write-only. PUT replaces metadata; omitting `credential` retains the saved secret (for Jellyfin and Emby the kind and complete URL must stay identical), while supplying it replaces the secret. For Jellyfin and Emby, send `login` with `username` and `password` instead to let curatebrr create its own device login. A `credential` you supply must belong to a restricted user, covers only that user's playback and is never signed out by curatebrr. URL user information, query strings and fragments are also write-only, so resupply the complete URL on PUT to retain those components. Discord's credential is its complete webhook URL; no webhook message is sent by a connection test.
 
 For media servers, `POST /api/connections/libraries` lists libraries using the supplied connection details before saving. Creating or updating a media server also reads its libraries from the API. Supply `selectedLibraries` as library IDs from that list. Selecting none is valid and makes the media server ineligible for all refreshes. Library root paths come from the media server, never from a caller. Path matching uses whole directory names after applying the connection's path mapping. New Plex and Silo connections use paths as reported. If the arr and media server see different paths, set **Path mapping from** to the arr prefix and **Path mapping to** to the server prefix. For example, map `/downloads/movies` to `/library/movies`. To remove a saved mapping, clear both fields and save. On PUT, omitting `pathMapping` keeps the current mapping if the kind and full URL match exactly. When changing either, include the mapping to keep it. Send `"pathMapping": {}` to clear it.
 
@@ -172,114 +172,23 @@ Stop the process before copying the whole private directory, including keys and 
 3. Key rotation leaves sessions and links intact. Sign out restored sessions you control. Keep the instance isolated until any other unwanted sessions have expired or been invalidated.
 4. Verify intended access works and retired keys, sessions and links no longer grant access before reconnecting the instance. If you cannot verify this, keep the restore offline.
 
-### Jellyfin setup
+### Jellyfin and Emby setup
 
-After upgrading, reload open curatebrr tabs before adding Jellyfin. Older clients cannot read a connection list that includes Jellyfin, even for other providers. If you roll back, [restore the matching backup](#restore-a-backup) from before the upgrade along with the older binary.
+1. In **Connections**, choose **Add connection**, then **Jellyfin** or **Emby**. Enter a name and the address curatebrr can reach, including any base path.
+2. Sign in with your server username and password. To record every profile, sign in as a server administrator. On Emby, a profile allowed to remote control other users also works. Any other profile records only its own playback.
+3. Choose **Next: select libraries**, pick the libraries curatebrr can use and choose **Save connection**.
 
-Verified on Jellyfin 12.4.0. In **Connections**, save the libraries visible to a restricted user. Saving and **Test** check the server's version and reachability. The badge shows the last result. Playback polling is separate from health checks. After three consecutive reachability failures the monitor checks for recovery. Configured Discord destinations receive the usual outage and recovery notices. The optional storage anchor gates refreshes independently of the connection test. Jellyfin collection paths point into its configuration and stay hidden.
+curatebrr sends the password to that server and never saves it. It keeps its own device login, encrypted with the other connection credentials. An administrator login can manage the whole server, but curatebrr reads playback and sends refreshes only for the libraries you select. The connection shows which profile it uses and whose playback it covers.
 
-curatebrr accepts up to 2 MiB (2,097,152 bytes) after decompression for each Jellyfin server info, library list or single item response. Larger responses fail the read. If the library list exceeds the limit, give the restricted user access to fewer libraries.
+**Use HTTPS or a protected network path.** Plain HTTP exposes the password and login to anyone who can observe that traffic.
 
-Use a dedicated non-admin Jellyfin user with access only to the libraries you want. The following Python 3 example creates a separate device session without reading your browser session. Run it on a trusted computer with a private clipboard. Disable clipboard history, sync and remote clipboard sharing first. On macOS use `pbcopy` as shown. On Wayland replace `pbcopy` with `wl-copy`. Save the example as `jellyfin-token.py` and run `python3 jellyfin-token.py`. Keep the same unique device name for this connection.
+To change the login, choose **Edit** and sign in again. curatebrr signs out of the login it replaces. Removing the connection signs out too. Its recorded plays are kept and return to History if you reconnect the server. If the server does not confirm a sign-out, including the one after **Next: select libraries**, curatebrr names the device to remove. In the server's dashboard, an administrator can open **Devices** and remove the device with that name.
 
-```python
-import getpass, http.client, json, subprocess, sys, urllib.parse, warnings
+Connections saved before in-app sign-in keep working and still cover one profile. Choose **Edit** and sign in to cover every profile. curatebrr never signs out a token or key it did not create, so remove the old one in Jellyfin or Emby yourself.
 
-warnings.simplefilter("error", getpass.GetPassWarning)
+Verified on Jellyfin 12.4.0 and Emby 4.10.3.0. Reload open curatebrr tabs after upgrading. To roll back, [restore the matching backup](#restore-a-backup) with the older binary.
 
-if not sys.stdin.isatty():
-    sys.exit("Use an interactive terminal.")
-url = urllib.parse.urlsplit(input("Jellyfin URL: ").strip())
-if not url.hostname or url.username is not None or url.query or url.fragment:
-    sys.exit("Use the server URL including its base path, without credentials or parameters.")
-if url.scheme == "https":
-    client = http.client.HTTPSConnection(url.hostname, url.port)
-elif url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"):
-    client = http.client.HTTPConnection(url.hostname, url.port)
-else:
-    sys.exit("Use HTTPS or a private loopback tunnel.")
-device = input("Unique device name for this connection (letters and digits): ")
-if not device.isascii() or not device.isalnum():
-    sys.exit("Use letters and digits only.")
-auth = f'MediaBrowser Client="curatebrr", Device="curatebrr", DeviceId="curatebrr-{device}", Version="1"'
-revoke = input("Revoke only? [y/N] ").lower() == "y"
-data = {"Username": input("Restricted Jellyfin user: "), "Pw": getpass.getpass()}
-client.request("POST", url.path.rstrip("/") + "/Users/AuthenticateByName",
-               json.dumps(data), {"Content-Type": "application/json", "Authorization": auth})
-response = client.getresponse()
-if response.status != 200:
-    sys.exit(f"Jellyfin refused the request (HTTP {response.status}).")
-session = json.load(response)
-if revoke or session["User"]["Policy"]["IsAdministrator"]:
-    client.request("POST", url.path.rstrip("/") + "/Sessions/Logout", b"",
-                   {"Authorization": auth + ', Token="' + session["AccessToken"] + '"'})
-    if client.getresponse().status != 204:
-        sys.exit("Check the device in Jellyfin. Logout failed.")
-    if revoke:
-        sys.exit(0)
-    sys.exit("Use a restricted account.")
-subprocess.run(["pbcopy"], input=session["AccessToken"].encode(), check=True)
-```
-
-Answer `N` at **Revoke only** to create a token. Choose **Add connection → Jellyfin**. Enter the URL reachable from curatebrr, including any base path. **Use HTTPS or a protected network path.** curatebrr sends the token to this URL on every Jellyfin request. Plain HTTP exposes it to anyone who can observe that traffic. Paste once into **Jellyfin access token**. Clear the clipboard immediately with `pbcopy </dev/null` or `wl-copy --clear`. Choose **Next: select libraries**, select libraries, save and choose **Test**. The token is encrypted with the other connection credentials. The password never goes to curatebrr.
-
-To replace the token, rerun the example with the same Jellyfin user and device name. On 12.4.0 this immediately revokes the previous device session. **Test** now reports denied access until you paste the new token in **Edit**, clear the clipboard, save and test again. If you used a different device name, removing or editing a connection cannot revoke that old session. Run the example against the original server with the original user and device name and answer `y` at **Revoke only**. This replaces that session and immediately logs out its replacement. Use the same procedure when retiring a connection.
-
-### Emby setup
-
-Verified on Emby 4.10.3.0. Reload open curatebrr tabs after upgrading. Older clients cannot read a connection list containing Emby. For rollback, [restore the matching backup](#restore-a-backup) with the older binary.
-
-In Emby, create a dedicated local user without administrator rights. Turn off access to all libraries and grant only the individual libraries you want. Keep the password out of curatebrr. A server API key or a personal session is unsuitable.
-
-Save this as `emby-token.py` on a trusted computer. Disable clipboard history, sync and remote sharing first. The example uses macOS `pbcopy`. On Wayland substitute `wl-copy`. Run `python3 emby-token.py` in a private terminal. Use HTTPS or a private loopback tunnel to the intended Emby server. Include any proxy prefix and the API path, for example `https://media.example.org/emby`. Choose a unique device name and keep it with the user name for revocation.
-
-```python
-import getpass, http.client, json, subprocess, sys, urllib.parse, warnings
-
-warnings.simplefilter("error", getpass.GetPassWarning)
-if not sys.stdin.isatty():
-    sys.exit("Use an interactive terminal.")
-url = urllib.parse.urlsplit(input("Emby API URL including /emby: ").strip())
-if not url.hostname or url.username is not None or url.query or url.fragment:
-    sys.exit("Omit credentials, queries and fragments.")
-if url.scheme == "https":
-    client = http.client.HTTPSConnection(url.hostname, url.port)
-elif url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"):
-    client = http.client.HTTPConnection(url.hostname, url.port)
-else:
-    sys.exit("Use HTTPS or a private loopback tunnel.")
-device = input("Device name (letters and digits): ")
-if not device.isascii() or not device.isalnum():
-    sys.exit("Use letters and digits only.")
-auth = f'MediaBrowser Client="curatebrr", Device="curatebrr", DeviceId="curatebrr-{device}", Version="1"'
-revoke = input("Revoke only? [y/N] ").lower() == "y"
-data = {"Username": input("Restricted Emby user: "), "Pw": getpass.getpass()}
-base = url.path.rstrip("/")
-headers = {"Content-Type": "application/json", "X-Emby-Authorization": auth}
-client.request("POST", base + "/Users/AuthenticateByName", json.dumps(data), headers)
-response = client.getresponse()
-if response.status != 200:
-    sys.exit(f"Emby refused the request (HTTP {response.status}).")
-session = json.load(response)
-user, token = session["User"], session["AccessToken"]
-policy = user["Policy"]
-if revoke or policy.get("IsAdministrator") is not False or policy.get("EnableAllFolders") is not False:
-    headers["X-Emby-Token"] = token
-    client.request("POST", base + "/Sessions/Logout", b"", headers)
-    if client.getresponse().status != 204:
-        sys.exit("Logout failed. Check the device in Emby.")
-    if revoke:
-        sys.exit(0)
-    sys.exit("Use a non-admin account with limited library access.")
-subprocess.run(["pbcopy"], input=(user["Id"] + ":" + token).encode(), check=True)
-```
-
-1. Answer `N` at **Revoke only**. In **Connections**, choose **Add connection**, then **Emby**. Enter a name and the Emby API URL reachable from curatebrr, including `/emby`. Use HTTPS or a protected network. Plain HTTP exposes the token on every request.
-2. Paste once into **Emby connection credential**. This combines the profile ID and access token. Clear the clipboard immediately with `pbcopy </dev/null` or `wl-copy --clear`. Choose **Next: select libraries**, select the libraries, then **Save connection** and **Test**. curatebrr encrypts the credential with the other connection secrets.
-3. To replace the credential, use a **new device name**. Emby can reuse the token for the same device. Paste the new value in **Edit**, clear the clipboard, save and test. Then revoke the old device.
-4. To revoke, rerun the script with the original server, user and device name and answer `y` at **Revoke only**. This signs out that device. Editing or removing a connection leaves its Emby session active. When retiring a connection, revoke first, check that **Test** reports denied access, then choose **Remove**.
-
-The badge shows the last health check. Saving and **Test** check the server version and restricted profile. Playback polling is separate from health checks. The monitor checks for recovery after three consecutive reachability failures. The optional storage anchor gates refreshes independently of the connection test.
+The badge shows the last health check. Playback polling is separate. After three consecutive reachability failures the monitor checks for recovery, and configured Discord destinations receive the usual notices. The optional storage anchor gates refreshes independently of the connection test. curatebrr accepts up to 2 MiB (2,097,152 bytes) after decompression for each Jellyfin server info, library list or single item response.
 
 ### Jellyfin and Emby file refreshes
 
@@ -287,19 +196,19 @@ Selecting libraries enables targeted Radarr and Sonarr updates, including on exi
 
 After the quiet period, curatebrr checks each changed file in the selected libraries. It pages through direct library children, then follows matching folders through the server API. Large libraries with many top-level entries can require many requests per dispatch and confirmation pass. For a new title, curatebrr reads the physical folder identified by a listed child and checks that it contains the children reporting that parent. A Movies view can list files inside individual title folders while the parent points to the library root. This also allows a file directly under a verified root. Empty collections and unseen mounts can lack this evidence. An incomplete or denied lookup cannot establish a miss.
 
-- Restricted Jellyfin receives the exact mapped path as `Modified` for known and new files. Refresh by item ID required elevated access on 12.4.0.
+- Jellyfin receives the exact mapped path as `Modified` for known and new files.
 - Emby receives a nonrecursive `FullRefresh` for an exact indexed item with metadata and image replacement and trickplay regeneration off. Only a verified miss gets a `Modified` notice.
 - Neither adapter requests a folder or library scan. The server can process siblings after a file notification. Check **Connections** for refresh failures. Permission errors never trigger another method.
 
-The restricted labs used home videos with local NFO metadata and PNG posters. Both servers retained existing fields and poster bytes and filled a missing field. Movie layouts were tested with simulated API responses. Jellyfin did not pick up every new field. Other library types and metadata providers can behave differently. Emby still reported a removed file after an accepted item refresh. Confirmation therefore checks the current arr import against fresh server data in a separate pass. A stale deletion stays unconfirmed while the item is still visible.
+The refresh labs used home videos with local NFO metadata and PNG posters. Both servers retained existing fields and poster bytes and filled a missing field. Movie layouts were tested with simulated API responses. Jellyfin did not pick up every new field. Other library types and metadata providers can behave differently. Emby still reported a removed file after an accepted item refresh. Confirmation therefore checks the current arr import against fresh server data in a separate pass. A stale deletion stays unconfirmed while the item is still visible.
 
 These adapters use built-in APIs only. Library comparison and history import remain unavailable.
 
 ### Jellyfin and Emby playback
 
-**Coverage is limited to the restricted profile used for each connection.** If you connect a dedicated service user that never watches anything, its history can stay empty. Selecting libraries does not reveal other profiles. No plugin, administrator access or additional token is needed. Each background poll sends the saved restricted token to the configured server. Use HTTPS to protect it. Anyone who can read traffic on an HTTP connection can see that token.
+**Coverage follows the login each connection uses.** A server administrator covers every profile. On Emby, so does a profile allowed to remote control other users. Any other profile covers only its own playback. No plugin is needed. curatebrr records plays only from the libraries you select, even when the login can see more.
 
-Playing, History and Play stats are owner-only. With libraries selected, curatebrr reads native sessions on the Plex recorder cadence (every 10 seconds by default). It verifies the installation, profile and permitted collection folder before saving a play. Two devices playing the same title count separately. A different item or a device seen idle between plays starts a new observation. If a device switches to a different item outside the selection or one the server denies or cannot find, the previous observation ends. The excluded item is never saved.
+Playing, History and Play stats are owner-only. With libraries selected, curatebrr reads native sessions on the Plex recorder cadence (every 10 seconds by default). It verifies the installation, viewer and selected library before saving a play. Two devices playing the same title count separately. A different item or a device seen idle between plays starts a new observation. If a device switches to a different item outside the selection or one the server denies or cannot find, the previous observation ends. The excluded item is never saved.
 
 Both servers can advance a position after the player stops sending updates. Jellyfin progress counts only when the activity and playback check-in timestamps indicate a client update. When any selected device has usable progress, curatebrr reads the session list once more for all devices. Only an unchanged check-in with the same session, title, runtime, pause state and position qualifies. Slow responses can miss a check-in, including one past 90%. Jellyfin play duration can be partial or unknown. If both session reports agree but their runtime conflicts with the item details, the position can still be shown. Duration, percentage and completion stay unknown. A confirmed switch or idle device ends the play even if only the second read saw it. If that read fails temporarily, the verified first sighting stays in History without new progress or live status. Emby does not identify automatic updates, so only a position reported while paused can mark an Emby play complete. Running Emby sessions still appear, with unknown position and play duration.
 
@@ -316,7 +225,7 @@ A session entirely between polls can be missed. Returning to the same item on th
 
 Use HTTPS between the browser and curatebrr and between curatebrr and the media server. Behind a reverse proxy, set `publicURL` to the external origin and restrict the backend listener to the proxy. curatebrr trusts this setting for the browser connection because it cannot see TLS terminated at the proxy. **Allow unencrypted HTTP** is an explicit exception for that connection on either leg. Anyone able to intercept that traffic could read passwords or take over sessions. Users see a warning before entering credentials. Credentials go only to the chosen connection, with no redirect or fallback.
 
-A temporary login checks the live profile and its device session. curatebrr requests logout before accepting proof and saves no sign-in password or user token. Keep the separate restricted connection credential in place. If a network failure or extended outage prevents logout, check the server's device list and revoke any remaining temporary curatebrr login.
+A temporary login checks the live profile and its device session. curatebrr requests logout before accepting proof and saves no sign-in password or user token. It is separate from the login the connection uses. If a network failure or extended outage prevents logout, check the server's device list and revoke any remaining temporary curatebrr login.
 
 Silo needs no plugin either. It serves Quick Connect only on its Jellyfin-compatible API, so curatebrr uses that API for sign-in and nothing else. Owner setup for Silo:
 

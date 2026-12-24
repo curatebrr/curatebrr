@@ -5,7 +5,7 @@ Playing shows current streams on Plex, Silo, Jellyfin and Emby and updates witho
 ## Sub-features
 
 - `w-music-art` shows a square album cover for the live track and History. Unmatched tracks keep their placeholder.
-- `w-observations` checks only the restricted Jellyfin and Emby profile, selected libraries, distinct devices, directly observed 90% completion and owner-only visibility. Run `journeys/observed-sessions.mjs` with the one-second Plex poll.
+- `w-observations` checks the Jellyfin and Emby profiles each connection covers, selected libraries, distinct devices, directly observed 90% completion and owner-only visibility. Run `journeys/observed-sessions.mjs` with the one-second Plex poll.
 - `w-names` uses the linked curatebrr username on live streams and recorded plays, including Home and play details. An unlinked viewer keeps the media server username. Run `account-linking` after `start --plex-tv`, `fixture watching` and `fixture people` to check that unlinking restores the original names.
 - `w-streams` shows one `article.stream-card` per stream, oldest start first, with viewer, title, progress, playing or paused, play method, player, platform and local or remote. Unreported fields read Unknown, never 0. At 768px compare two simultaneous streams side by side and check both titles, server names and playback details.
 - `w-live` follows streams as they start, pause and stop, without a reload, through the `streams` event on `/api/events`.

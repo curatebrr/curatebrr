@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Package jellyfin accesses a Jellyfin server with a restricted user's access token.
+// Package jellyfin accesses a Jellyfin server with a connection's own login.
 package jellyfin
 
 import (
@@ -15,6 +15,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/mediasession"
+	"github.com/curatebrr/curatebrr/internal/profile"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -43,16 +45,23 @@ func AccessDenied(err error) bool {
 type Client struct {
 	base      *url.URL
 	token     string
+	created   bool // curatebrr signed in itself, so the login may cover every profile.
 	timeout   time.Duration
 	transport http.RoundTripper
 }
 
 // New accepts an HTTP(S) server address with an optional path prefix.
-func New(c store.Connection, token string, timeout time.Duration, transport http.RoundTripper) (*Client, error) {
+// The credential is a login curatebrr created or a restricted user's access token.
+func New(c store.Connection, credential string, timeout time.Duration, transport http.RoundTripper) (*Client, error) {
 	base, err := url.Parse(c.URL)
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
 		base.User != nil || base.RawQuery != "" || base.Fragment != "" {
 		return nil, errors.New("invalid Jellyfin address")
+	}
+	token := credential
+	login, created := profile.ParseLogin(credential)
+	if created {
+		token = login.Token
 	}
 	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n\"\\,") {
 		return nil, errors.New("invalid Jellyfin access token")
@@ -63,7 +72,7 @@ func New(c store.Connection, token string, timeout time.Duration, transport http
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &Client{base: base, token: token, timeout: timeout, transport: transport}, nil
+	return &Client{base: base, token: token, created: created, timeout: timeout, transport: transport}, nil
 }
 
 func (c *Client) read(ctx context.Context, endpoint string, target any) error {
@@ -133,17 +142,68 @@ func (c *Client) Identity(ctx context.Context) (Identity, error) {
 	return result.Identity, nil
 }
 
-// Libraries lists collection folders visible to this user. Jellyfin's view Path
-// points to a virtual folder in its configuration, not a media root.
-func (c *Client) Libraries(ctx context.Context) ([]store.Library, error) {
-	server, err := c.Identity(ctx)
-	if err != nil {
-		return nil, err
+func (c *Client) user(ctx context.Context, server Identity) (mediasession.User, error) {
+	var user mediasession.User
+	if err := c.read(ctx, "Users/Me", &user); err != nil {
+		return user, err
 	}
-	return c.libraries(ctx, server)
+	if !strings.EqualFold(user.ServerID, server.ID) || !itemID.MatchString(user.ID) || !user.Complete() || !c.created && !user.Restricted() {
+		return user, ErrResponse
+	}
+	return user, nil
 }
 
-func (c *Client) libraries(ctx context.Context, server Identity) ([]store.Library, error) {
+// Jellyfin shows other profiles' sessions only to administrators. Permission
+// to control other profiles does not change its session list.
+func (c *Client) account(user mediasession.User) mediasession.Account {
+	return mediasession.Account{ID: strings.ToLower(user.ID), Name: user.Name, Administrator: user.Administrator(), Everyone: c.created && user.Administrator()}
+}
+
+// Account checks the server and identifies the login curatebrr created. A
+// supplied token's profile is left empty because only its sessions need it.
+func (c *Client) Account(ctx context.Context) (Identity, mediasession.Account, error) {
+	server, err := c.Identity(ctx)
+	if err != nil || !c.created {
+		return server, mediasession.Account{}, err
+	}
+	user, err := c.user(ctx, server)
+	if err != nil {
+		return Identity{}, mediasession.Account{}, err
+	}
+	return server, c.account(user), nil
+}
+
+// Libraries lists the collection folders this account can use. Jellyfin's view Path
+// points to a virtual folder in its configuration, not a media root.
+func (c *Client) Libraries(ctx context.Context) ([]store.Library, error) {
+	_, libraries, err := c.visible(ctx)
+	return libraries, err
+}
+
+func (c *Client) visible(ctx context.Context) (Identity, []store.Library, error) {
+	server, err := c.Identity(ctx)
+	if err != nil {
+		return server, nil, err
+	}
+	var user *mediasession.User
+	if c.created {
+		current, err := c.user(ctx, server)
+		if err != nil {
+			return server, nil, err
+		}
+		user = &current
+	}
+	libraries, err := c.libraries(ctx, server, user)
+	return server, libraries, err
+}
+
+// UserViews leaves out libraries a person hides or groups on their own home
+// screen, so administrators read the server's folder list instead.
+func (c *Client) libraries(ctx context.Context, server Identity, user *mediasession.User) ([]store.Library, error) {
+	endpoint := "UserViews"
+	if user != nil && user.Administrator() {
+		endpoint = "Library/MediaFolders"
+	}
 	var result struct {
 		Items []struct {
 			ID                         string `json:"Id"`
@@ -151,7 +211,7 @@ func (c *Client) libraries(ctx context.Context, server Identity) ([]store.Librar
 			Name, Type, CollectionType string
 		}
 	}
-	if err := c.read(ctx, "UserViews", &result); err != nil {
+	if err := c.read(ctx, endpoint, &result); err != nil {
 		return nil, err
 	}
 	if result.Items == nil {
@@ -167,6 +227,9 @@ func (c *Client) libraries(ctx context.Context, server Identity) ([]store.Librar
 		}
 		if view.ServerID != server.ID || strings.TrimSpace(view.ID) == "" || strings.TrimSpace(view.Name) == "" {
 			return nil, ErrResponse
+		}
+		if user != nil && !user.Permits(view.ID) {
+			continue
 		}
 		libraries = append(libraries, store.Library{ID: view.ID, Name: view.Name, Type: view.CollectionType, Paths: []string{}})
 	}

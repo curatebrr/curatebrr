@@ -145,6 +145,10 @@ _Avoid_: user, profile, household member
 An identity a signed-in user proves they control. Plex covers one account across its accessible servers. A Silo account link covers the chosen profiles as viewers and signs nobody in. A Silo profile link covers one profile, approved with Quick Connect, and only signs in. Jellyfin and Emby each cover one profile per installation. Their identity is the provider, server ID and profile ID together. A linked sign-in opens the existing local account with its current access. curatebrr keeps no user login token.
 _Avoid_: connection, Plex login, Silo login
 
+**Connection login**:
+The device login curatebrr creates when the owner signs in to a Jellyfin or Emby connection. It decides whose playback the connection covers. curatebrr signs it out when it is replaced or removed. Each one has its own device name on the server. A linked account is separate and grants the connection nothing.
+_Avoid_: session token, linked account
+
 **Stream**:
 A title playing on a media server right now, for one viewer on one player.
 _Avoid_: session, activity, now playing item

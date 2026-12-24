@@ -15,11 +15,11 @@ import (
 
 // Lookup rechecks visible libraries before matching mapped files.
 func (c *Client) Lookup(ctx context.Context, selected, paths []string) ([]mediafile.Match, error) {
-	server, folders, err := c.verify(ctx)
+	server, user, err := c.verify(ctx)
 	if err != nil {
 		return nil, err
 	}
-	libraries, err := c.libraries(ctx, server, folders)
+	libraries, err := c.libraries(ctx, server, user)
 	if err != nil {
 		return nil, err
 	}

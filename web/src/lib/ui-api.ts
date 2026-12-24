@@ -118,9 +118,11 @@ export type Mismatch = z.infer<typeof mismatchesSchema>["items"][number]
 export class APIRequestError extends Error {
   /** The HTTP status curatebrr answered with; unset when it did not answer. */
   readonly status?: number
-  constructor(message: string, options?: ErrorOptions & { status?: number }) {
+  readonly headers?: Headers
+  constructor(message: string, options?: ErrorOptions & { status?: number; headers?: Headers }) {
     super(message, options)
     this.status = options?.status
+    this.headers = options?.headers
   }
 }
 
@@ -145,9 +147,9 @@ export async function apiRequest(path: string, init?: RequestInit) {
       if (problem.success) {
         message =
           problem.data.code === "jellyfin_access_denied"
-            ? "Jellyfin denied access. Check the user’s permissions or replace the access token."
+            ? "Jellyfin denied access. Check the profile’s permissions or sign in again."
             : problem.data.code === "emby_access_denied"
-              ? "Emby denied access. Check library permissions or replace the connection credential."
+              ? "Emby denied access. Check the profile’s permissions or sign in again."
               : problem.data.error.trim() || message
       }
     }
@@ -167,7 +169,7 @@ export async function apiRequest(path: string, init?: RequestInit) {
         message = body.trim() || message
       }
     }
-    throw new APIRequestError(message, { status: response.status })
+    throw new APIRequestError(message, { status: response.status, headers: response.headers })
   }
   return response
 }

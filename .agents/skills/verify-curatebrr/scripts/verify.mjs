@@ -162,6 +162,11 @@ function upstreamResponse(scratch, request, address) {
   const endpoint = address.pathname
   const ok = value => ({ status: 200, body: value })
   if (endpoint === "/__verify/ping") return ok({ ok: true })
+  if (/^\/(emby|jellyfin)\/Users\/AuthenticateByName$/.test(endpoint)) {
+    const ServerId = "a".repeat(32)
+    return ok({ AccessToken: "fixture", ServerId, User: { Id: "b".repeat(32), ServerId } })
+  }
+  if (/^\/(emby|jellyfin)\/Sessions\/Logout$/.test(endpoint)) return { status: 204 }
   if (endpoint.startsWith("/emby/")) {
     if (request.headers["x-emby-token"] !== "fixture") return { status: 401 }
     const ServerId = "a".repeat(32)
@@ -169,15 +174,19 @@ function upstreamResponse(scratch, request, address) {
     const Guid = "c".repeat(32)
     if (endpoint === "/emby/System/Info") return ok({ Id: ServerId, Version: "4.10.3.0" })
     if (endpoint === `/emby/Users/${Id}`)
-      return ok({ Id, ServerId, Policy: { IsAdministrator: false, EnableAllFolders: false, EnabledFolders: [Guid] } })
+      return ok({ Id, ServerId, Name: "Mara", Policy: { IsAdministrator: false, EnableAllFolders: false, EnabledFolders: [Guid] } })
     if (endpoint === `/emby/Users/${Id}/Views`)
       return ok({ Items: [{ Id: "3", Guid, ServerId, Name: "CuratebrrLab", Type: "CollectionFolder", CollectionType: "homevideos" }] })
   }
-  if (endpoint === "/jellyfin/System/Info" || endpoint === "/jellyfin/UserViews") {
+  if (["/jellyfin/System/Info", "/jellyfin/UserViews", "/jellyfin/Users/Me"].includes(endpoint)) {
+    const ServerId = "a".repeat(32)
+    const Id = "c".repeat(32)
     if (request.headers.authorization !== 'MediaBrowser Token="fixture"') return { status: 401 }
     if (endpoint === "/jellyfin/System/Info")
-      return ok({ ProductName: "Jellyfin Server", Version: "12.4.0", Id: "server" })
-    return ok({ Items: [{ Id: "lab", ServerId: "server", Name: "CuratebrrLab", Type: "CollectionFolder",
+      return ok({ ProductName: "Jellyfin Server", Version: "12.4.0", Id: ServerId })
+    if (endpoint === "/jellyfin/Users/Me")
+      return ok({ Id: "b".repeat(32), ServerId, Name: "Mara", Policy: { IsAdministrator: false, EnableAllFolders: false, EnabledFolders: [Id] } })
+    return ok({ Items: [{ Id, ServerId, Name: "CuratebrrLab", Type: "CollectionFolder",
       CollectionType: "homevideos", Path: "/config/root/default/CuratebrrLab" }] })
   }
   if (endpoint === "/tautulli/api/v2") {
@@ -456,7 +465,7 @@ async function runUpstream(scratch) {
         method: request.method,
         path: address.pathname,
         query: address.search.replace(/(apikey|api_key)=[^&]*/g, "$1=REDACTED"),
-        body,
+        body: address.pathname.endsWith("/AuthenticateByName") ? "REDACTED" : body,
         status: answer.status,
         unexpected: Boolean(answer.unexpected),
         hasCredential: Boolean(
