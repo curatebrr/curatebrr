@@ -15,7 +15,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
-// Sessions reads the restricted profile’s devices in permitted, selected folders.
+// Sessions reads the devices this account observes in permitted, selected folders.
 // Before each session request, beginRead returns a callback for its receipt.
 // Item errors can preserve independent stops. A failed progress confirmation
 // can preserve sightings. Neither can establish time or live status.
@@ -33,40 +33,30 @@ func (c *Client) Sessions(ctx context.Context, selected []string, beginRead func
 	if err != nil {
 		return mediasession.Snapshot{}, err
 	}
-	var profile struct {
-		ID, ServerID string
-		Policy       struct {
-			IsAdministrator, EnableAllFolders *bool
-			EnabledFolders                    []string
-		}
-	}
-	if err := c.read(ctx, "Users/Me", &profile); err != nil {
+	user, err := c.user(ctx, server)
+	if err != nil {
 		return mediasession.Snapshot{}, err
 	}
-	p := profile.Policy
-	if !strings.EqualFold(profile.ServerID, server.ID) || p.IsAdministrator == nil || *p.IsAdministrator || p.EnableAllFolders == nil || *p.EnableAllFolders {
-		return mediasession.Snapshot{}, ErrResponse
-	}
 	var allowed map[string]store.Library
-	reader := mediasession.Reader{Server: server.ID, Profile: profile.ID, ValidItem: itemID.MatchString, ItemPath: "Items/"}
+	reader := mediasession.Reader{Server: server.ID, Account: c.account(user), ValidItem: itemID.MatchString, ItemPath: "Items/"}
 	reader.Read = func(ctx context.Context, path string, target any) error {
 		return sessionItemError(c.read(ctx, path, target))
 	}
 	reader.Library = func(ctx context.Context, id string) (store.Library, error) {
 		if allowed == nil {
-			libs, err := c.libraries(ctx, server)
+			libs, err := c.libraries(ctx, server, &user)
 			if err != nil {
 				return store.Library{}, err
 			}
 			allowed = map[string]store.Library{}
 			for _, lib := range libs {
-				if slices.Contains(selected, lib.ID) && slices.Contains(p.EnabledFolders, lib.ID) {
+				if slices.Contains(selected, lib.ID) {
 					allowed[lib.ID] = lib
 				}
 			}
 		}
 		var ancestors []mediasession.Ancestor
-		if err := c.request(ctx, http.MethodGet, "Items/"+id+"/Ancestors", url.Values{"UserId": {profile.ID}}, nil, &ancestors); err != nil {
+		if err := c.request(ctx, http.MethodGet, "Items/"+id+"/Ancestors", url.Values{"UserId": {user.ID}}, nil, &ancestors); err != nil {
 			return store.Library{}, sessionItemError(err)
 		}
 		return mediasession.Selected(ancestors, server.ID, allowed, func(a mediasession.Ancestor) string { return a.ID })
@@ -97,11 +87,11 @@ func clientPosition(row mediasession.Session) bool {
 // to the mutable player state. A timer tick during serialization can pair
 // the old clocks with a new position. Confirm all devices with one read.
 func (c *Client) confirmPositions(ctx context.Context, reader mediasession.Reader, snap mediasession.Snapshot, beginRead func() func([]mediasession.Session)) (mediasession.Snapshot, error) {
-	candidates := make(map[string]*mediasession.Session)
+	candidates := make(map[mediasession.Device]*mediasession.Session)
 	for i := range snap.Sessions {
 		row := &snap.Sessions[i]
 		if clientPosition(*row) {
-			candidates[row.DeviceID] = row
+			candidates[row.Device()] = row
 		} else {
 			row.PlayState.PositionTicks = nil
 		}
@@ -131,7 +121,7 @@ func (c *Client) confirmPositions(ctx context.Context, reader mediasession.Reade
 	}
 	// Only the first read has verified metadata. A second report can
 	// confirm progress or end a play, never create one on its own.
-	snap.Confirmation = make(map[string]string, len(devices))
+	snap.Confirmation = make(map[mediasession.Device]string, len(devices))
 	for _, device := range devices {
 		if device.DeviceID == "" {
 			continue
@@ -146,9 +136,9 @@ func (c *Client) confirmPositions(ctx context.Context, reader mediasession.Reade
 		} else if device.PlayState.PositionTicks != nil {
 			continue // Incomplete report, not an idle device.
 		}
-		snap.Confirmation[device.DeviceID] = id
-		if first := candidates[device.DeviceID]; first != nil && item != nil && sameCheckIn(*first, device) {
-			delete(candidates, device.DeviceID)
+		snap.Confirmation[device.Device()] = id
+		if first := candidates[device.Device()]; first != nil && item != nil && sameCheckIn(*first, device) {
+			delete(candidates, device.Device())
 		}
 	}
 	for _, row := range candidates {

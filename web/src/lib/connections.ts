@@ -34,7 +34,10 @@ export const librarySchema = z.object({
     .nullable()
     .transform(value => value ?? []),
 })
+const accountSchema = z.object({ name: z.string(), administrator: z.boolean(), everyProfile: z.boolean() })
+export const loginCheckSchema = z.object({ account: accountSchema, libraries: z.array(librarySchema) })
 const connectionSchema = z.object({
+  account: accountSchema.optional(),
   arrGeneration: z.int().nonnegative().optional(),
   id: z.string(),
   kind: z.enum(connectionKinds),
@@ -58,6 +61,7 @@ const connectionSchema = z.object({
 })
 export const plexPINSchema = z.object({ id: z.number(), code: z.string(), clientId: z.string(), authUrl: z.url() })
 export type Connection = z.infer<typeof connectionSchema>
+export type Account = z.infer<typeof accountSchema>
 export type Profile = z.infer<typeof profileSchema>
 export type Library = z.infer<typeof librarySchema>
 export type PlexPIN = Pick<z.infer<typeof plexPINSchema>, "id" | "code" | "clientId">
@@ -69,6 +73,7 @@ export type ConnectionInput = {
   pathMapping: { from: string; to: string }
   selectedLibraries: string[]
   credential?: string
+  login?: { username: string; password: string }
   webhookUsername?: string
   webhookPassword?: string
   plexPin?: PlexPIN

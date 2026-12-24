@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-// Package emby accesses an Emby server with a restricted user's access token.
+// Package emby accesses an Emby server with a connection's own login.
 package emby
 
 import (
@@ -13,9 +13,12 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/mediasession"
+	"github.com/curatebrr/curatebrr/internal/profile"
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
@@ -25,8 +28,9 @@ var ErrUnreachable = errors.New("cannot reach Emby")
 // ErrResponse identifies invalid or inconsistent Emby data.
 var ErrResponse = errors.New("invalid Emby response")
 
-// ErrPolicy identifies profiles without an explicit restricted folder policy.
-var ErrPolicy = errors.New("expected a restricted Emby profile")
+// ErrPolicy identifies an incomplete access policy, or a supplied credential
+// that is not limited to named libraries.
+var ErrPolicy = errors.New("expected an explicit Emby access policy")
 
 // ErrCredential indicates an invalid profile ID and token pair.
 var ErrCredential = errors.New("invalid Emby profile ID or access token")
@@ -52,6 +56,7 @@ type Client struct {
 	base      *url.URL
 	profileID string
 	token     string
+	created   bool // curatebrr signed in itself, so the login may cover every profile.
 	timeout   time.Duration
 	transport http.RoundTripper
 }
@@ -62,7 +67,8 @@ var (
 	accessToken = regexp.MustCompile(`^[[:graph:]]+$`)
 )
 
-// New takes the configured API base (including /emby) and a profileID:token credential.
+// New takes the configured API base and a login curatebrr created or a
+// restricted profileID:token credential.
 func New(c store.Connection, credential string, timeout time.Duration, transport http.RoundTripper) (*Client, error) {
 	base, err := url.Parse(c.URL)
 	if err != nil || (base.Scheme != "http" && base.Scheme != "https") || base.Hostname() == "" ||
@@ -70,6 +76,10 @@ func New(c store.Connection, credential string, timeout time.Duration, transport
 		return nil, errors.New("invalid Emby address")
 	}
 	profileID, token, ok := strings.Cut(credential, ":")
+	login, created := profile.ParseLogin(credential)
+	if created {
+		profileID, token, ok = login.UserID, login.Token, true
+	}
 	if !ok || !guid.MatchString(profileID) || strings.Contains(token, ":") || !accessToken.MatchString(token) {
 		return nil, ErrCredential
 	}
@@ -79,7 +89,7 @@ func New(c store.Connection, credential string, timeout time.Duration, transport
 	if transport == nil {
 		transport = http.DefaultTransport
 	}
-	return &Client{base: base, profileID: profileID, token: token, timeout: timeout, transport: transport}, nil
+	return &Client{base: base, profileID: profileID, token: token, created: created, timeout: timeout, transport: transport}, nil
 }
 
 func (c *Client) read(ctx context.Context, endpoint string, target any) error {
@@ -136,52 +146,59 @@ func (c *Client) Identity(ctx context.Context) (Identity, error) {
 	return server, err
 }
 
-func (c *Client) verify(ctx context.Context) (Identity, map[string]bool, error) {
+func (c *Client) verify(ctx context.Context) (Identity, mediasession.User, error) {
 	var server Identity
 	if err := c.read(ctx, "System/Info", &server); err != nil {
-		return Identity{}, nil, err
+		return Identity{}, mediasession.User{}, err
 	}
 	if !guid.MatchString(server.ID) || strings.TrimSpace(server.Version) == "" {
-		return Identity{}, nil, ErrResponse
+		return Identity{}, mediasession.User{}, ErrResponse
 	}
-	var profile struct {
-		ID       string `json:"Id"`
-		ServerID string `json:"ServerId"`
-		Policy   struct {
-			IsAdministrator, EnableAllFolders *bool
-			EnabledFolders                    []string
-		}
+	var user mediasession.User
+	if err := c.read(ctx, "Users/"+c.profileID, &user); err != nil {
+		return Identity{}, mediasession.User{}, err
 	}
-	if err := c.read(ctx, "Users/"+c.profileID, &profile); err != nil {
-		return Identity{}, nil, err
+	if !strings.EqualFold(user.ID, c.profileID) || !strings.EqualFold(user.ServerID, server.ID) {
+		return Identity{}, mediasession.User{}, ErrResponse
 	}
-	if !strings.EqualFold(profile.ID, c.profileID) || !strings.EqualFold(profile.ServerID, server.ID) {
-		return Identity{}, nil, ErrResponse
+	if !user.Complete() || !c.created && !user.Restricted() || slices.ContainsFunc(user.Policy.EnabledFolders, func(id string) bool { return !guid.MatchString(id) }) {
+		return Identity{}, mediasession.User{}, ErrPolicy
 	}
-	policy := profile.Policy
-	if policy.IsAdministrator == nil || *policy.IsAdministrator || policy.EnableAllFolders == nil || *policy.EnableAllFolders || policy.EnabledFolders == nil {
-		return Identity{}, nil, ErrPolicy
+	return server, user, nil
+}
+
+// Emby shows every session to administrators and to profiles allowed to
+// control other profiles.
+func (c *Client) account(user mediasession.User) mediasession.Account {
+	everyone := user.Administrator() || user.Policy.EnableRemoteControlOfOtherUsers
+	return mediasession.Account{ID: strings.ToLower(user.ID), Name: user.Name, Administrator: user.Administrator(), Everyone: c.created && everyone}
+}
+
+// Account checks the server and identifies the profile this client signs in as.
+func (c *Client) Account(ctx context.Context) (Identity, mediasession.Account, error) {
+	server, user, err := c.verify(ctx)
+	if err != nil {
+		return Identity{}, mediasession.Account{}, err
 	}
-	folders := make(map[string]bool, len(policy.EnabledFolders))
-	for _, id := range policy.EnabledFolders {
-		if !guid.MatchString(id) {
-			return Identity{}, nil, ErrPolicy
-		}
-		folders[strings.ToLower(id)] = true
-	}
-	return server, folders, nil
+	return server, c.account(user), nil
 }
 
 // Libraries scopes each numeric item ID to its Emby installation and folder GUID.
 func (c *Client) Libraries(ctx context.Context) ([]store.Library, error) {
-	server, folders, err := c.verify(ctx)
+	server, user, err := c.verify(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return c.libraries(ctx, server, folders)
+	return c.libraries(ctx, server, user)
 }
 
-func (c *Client) libraries(ctx context.Context, server Identity, folders map[string]bool) ([]store.Library, error) {
+// Views leaves out libraries a person hides on their own home screen, so
+// administrators read the server's folder list instead.
+func (c *Client) libraries(ctx context.Context, server Identity, user mediasession.User) ([]store.Library, error) {
+	endpoint := "Users/" + c.profileID + "/Views"
+	if user.Administrator() {
+		endpoint = "Library/MediaFolders"
+	}
 	var result struct {
 		Items []struct {
 			ID                         string `json:"Id"`
@@ -190,7 +207,7 @@ func (c *Client) libraries(ctx context.Context, server Identity, folders map[str
 			Name, Type, CollectionType string
 		}
 	}
-	if err := c.read(ctx, "Users/"+c.profileID+"/Views", &result); err != nil {
+	if err := c.read(ctx, endpoint, &result); err != nil {
 		return nil, err
 	}
 	if result.Items == nil {
@@ -207,7 +224,7 @@ func (c *Client) libraries(ctx context.Context, server Identity, folders map[str
 		if !strings.EqualFold(view.ServerID, server.ID) || !guid.MatchString(view.GUID) {
 			return nil, ErrResponse
 		}
-		if !folders[strings.ToLower(view.GUID)] {
+		if !user.Permits(view.GUID) {
 			continue
 		}
 		if !itemID.MatchString(view.ID) || strings.TrimSpace(view.Name) == "" {

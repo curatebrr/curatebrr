@@ -13,7 +13,7 @@ import (
 	"github.com/curatebrr/curatebrr/internal/store"
 )
 
-// Sessions reads the restricted profile’s devices in permitted, selected folders.
+// Sessions reads the devices this account observes in permitted, selected folders.
 func (c *Client) Sessions(ctx context.Context, selected []string, sampled func([]mediasession.Session)) (mediasession.Snapshot, error) {
 	var rows []mediasession.Session
 	if err := c.read(ctx, "Sessions", &rows); err != nil {
@@ -23,18 +23,18 @@ func (c *Client) Sessions(ctx context.Context, selected []string, sampled func([
 	if len(rows) == 0 && rows != nil {
 		return mediasession.Snapshot{}, nil
 	}
-	server, folders, err := c.verify(ctx)
+	server, user, err := c.verify(ctx)
 	if err != nil {
 		return mediasession.Snapshot{}, err
 	}
 	var allowed map[string]store.Library
-	reader := mediasession.Reader{Server: server.ID, Profile: c.profileID, ValidItem: itemID.MatchString, ItemPath: "Users/" + c.profileID + "/Items/"}
+	reader := mediasession.Reader{Server: server.ID, Account: c.account(user), ValidItem: itemID.MatchString, ItemPath: "Users/" + c.profileID + "/Items/"}
 	reader.Read = func(ctx context.Context, path string, target any) error {
 		return sessionItemError(c.read(ctx, path, target))
 	}
 	reader.Library = func(ctx context.Context, id string) (store.Library, error) {
 		if allowed == nil {
-			libs, err := c.libraries(ctx, server, folders)
+			libs, err := c.libraries(ctx, server, user)
 			if err != nil {
 				return store.Library{}, err
 			}

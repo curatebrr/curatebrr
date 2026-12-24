@@ -27,9 +27,9 @@ func (s *Store) ObservingItem(ctx context.Context, viewer ViewerKey, device, ite
 	return linked, err
 }
 
-// RecordObservations reconciles a profile's devices against their last saved plays.
+// RecordObservations reconciles each profile's devices against their last saved plays.
 // Missing devices preserve continuity but are never returned as live samples.
-func (s *Store) RecordObservations(ctx context.Context, c Connection, server, profile string, samples []Observation, advance func(*Play, Play)) (err error) {
+func (s *Store) RecordObservations(ctx context.Context, c Connection, server string, samples []Observation, advance func(*Play, Play)) (err error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -54,7 +54,7 @@ func (s *Store) RecordObservations(ctx context.Context, c Connection, server, pr
 		var old Play
 		err = tx.QueryRowContext(ctx, `SELECT p.viewer_id,p.native_id,p.native_item_id,p.library_id,p.started_at,p.ended_at,p.start_position_seconds,p.end_position_seconds,p.watched_seconds,p.paused_seconds,p.completed
  FROM watch_viewers v JOIN watch_devices d ON v.id=d.viewer_id JOIN watch_plays p ON p.id=d.play_id
- WHERE v.server_kind=? AND v.server_id=? AND v.native_id=? AND d.device_id=?`, c.Kind, server, profile, sample.Device).
+ WHERE v.server_kind=? AND v.server_id=? AND v.native_id=? AND d.device_id=?`, c.Kind, server, sample.Viewer.NativeID, sample.Device).
 			Scan(&old.ViewerID, &old.NativeID, &old.NativeItemID, &old.LibraryID, &old.StartedAt, &old.EndedAt, &old.StartPositionSeconds, &old.EndPositionSeconds, &old.WatchedSeconds, &old.PausedSeconds, &old.Completed)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
@@ -69,7 +69,7 @@ func (s *Store) RecordObservations(ctx context.Context, c Connection, server, pr
 		if sample.Play.NativeItemID == nil {
 			continue
 		}
-		if sample.Viewer.NativeID != profile || !recordedPlay(rt, c.ID, sample.Play) {
+		if sample.Viewer.NativeID == "" || !recordedPlay(rt, c.ID, sample.Play) {
 			return ErrConnectionChanged
 		}
 		if old.NativeItemID != nil && *old.NativeItemID == *sample.Play.NativeItemID && old.LibraryID != nil && *old.LibraryID == *sample.Play.LibraryID {

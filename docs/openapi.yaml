@@ -719,8 +719,8 @@ paths:
       operationId: listStreams
       summary: Read current streams on connected media servers
       description: >-
-        Jellyfin and Emby return only current observations for the connection profile in selected,
-        permitted libraries. The owner sees the last reported position without extrapolation.
+        Jellyfin and Emby return current observations for the profiles the connection can see, in
+        selected libraries. The owner sees the last reported position without extrapolation.
         Plex streams come from the recorder's last poll. Silo streams come from its admin sessions,
         read at most once per 5 seconds per connection and shared between callers. A media server
         that does not answer contributes no streams and its count is null; the total count is null
@@ -2183,6 +2183,8 @@ paths:
       responses:
         "200":
           description: Updated metadata without credentials
+          headers:
+            Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Connection"}
@@ -2199,10 +2201,42 @@ paths:
       summary: Delete a connection and its owned library state
       security: [{session: []}, {apiKey: []}]
       responses:
-        "204": {description: Deleted}
+        "204":
+          description: Deleted
+          headers:
+            Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
         "404": {description: Connection not found}
+  /api/connections/sign-in:
+    post:
+      operationId: checkConnectionLogin
+      summary: Check a Jellyfin or Emby login and list its libraries
+      description: Signs in with login, reads the profile and libraries, then signs out. Saves nothing.
+      security: [{session: []}, {apiKey: []}]
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200": {$ref: "#/components/responses/ConnectionLogin"}
+        "400": {description: Invalid connection or refused username or password}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
+  /api/connections/{id}/sign-in:
+    parameters:
+      - {$ref: "#/components/parameters/ConnectionID"}
+    post:
+      operationId: checkSavedConnectionLogin
+      summary: Check a new login for a saved Jellyfin or Emby connection
+      description: Signs in with login, reads the profile and libraries, then signs out. The saved login stays unchanged.
+      security: [{session: []}, {apiKey: []}]
+      requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
+      responses:
+        "200": {$ref: "#/components/responses/ConnectionLogin"}
+        "400": {description: Invalid connection or refused username or password}
+        "401": {description: Sign in required}
+        "403": {description: Cross-origin browser mutation refused}
+        "404": {description: Connection not found}
+        "502": {$ref: "#/components/responses/ConnectionRequestFailed"}
   /api/connections/plex/pins:
     post:
       operationId: createPlexPIN
@@ -2229,7 +2263,7 @@ paths:
     post:
       operationId: testConnection
       summary: Test a saved connection; optionally resolve a known Silo title at a mapped path
-      description: Jellyfin and Emby check authenticated server identity and version. Emby also checks the restricted profile. Both return resolved false.
+      description: Jellyfin and Emby check authenticated server identity and version. Both also check the connected profile and return resolved false.
       security: [{session: []}, {apiKey: []}]
       requestBody:
         required: true
@@ -2435,8 +2469,20 @@ components:
       content:
         application/json:
           schema: {type: array, items: {$ref: '#/components/schemas/HouseholdRequest'}}
+    ConnectionLogin:
+      description: The profile behind the login and the libraries it can use
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [account, libraries]
+            properties:
+              account: {$ref: "#/components/schemas/ConnectionAccount"}
+              libraries:
+                type: array
+                items: {$ref: "#/components/schemas/Library"}
     ConnectionRequestFailed:
-      description: Connection request failed. Silo non-2xx HTTP responses include the method, endpoint path, HTTP status and sanitized problem detail, with no credentials or query strings. Silo transport failures and malformed 2xx bodies may omit the method, endpoint or status. Jellyfin and Emby return a fixed denial for HTTP 401 or 403. Emby also returns this denial when the profile lacks an explicit restricted library policy. Other upstream errors remain generic. A failed library listing never saves or changes a connection.
+      description: Connection request failed. Silo non-2xx HTTP responses include the method, endpoint path, HTTP status and sanitized problem detail, with no credentials or query strings. Silo transport failures and malformed 2xx bodies may omit the method, endpoint or status. Jellyfin and Emby return a fixed denial for HTTP 401 or 403. Both also return this denial when a supplied credential does not belong to a restricted profile. Other upstream errors remain generic. A failed library listing never saves or changes a connection.
       content:
         application/json:
           schema:
@@ -3734,7 +3780,7 @@ components:
       properties:
         kind: {type: string, enum: [plex, silo, jellyfin, emby, radarr, sonarr, lidarr, discord, tautulli]}
         name: {type: string}
-        url: {type: string, description: "Base URL. URL user information, query strings and fragments are write-only; Discord URLs are entirely write-only. Discord can use credential for its complete webhook URL. Emby uses its API base including /emby. Jellyfin and Emby require HTTP(S) with an optional base path and no user information, query or fragment. Every Jellyfin or Emby request sends the token to this server. Plain HTTP transmits it in cleartext. Use HTTPS or a protected network path."}
+        url: {type: string, description: "Base URL. URL user information, query strings and fragments are write-only; Discord URLs are entirely write-only. Discord can use credential for its complete webhook URL. Jellyfin and Emby require HTTP(S) with an optional base path and no user information, query or fragment. Signing in sends the password to this server, and every later request sends the login. Plain HTTP transmits both in cleartext. Use HTTPS or a protected network path."}
         profileId: {type: string, description: "Silo profile chosen from profile discovery; sent as X-Profile-Id for catalog reads, scans and connection tests. Library and profile discovery omit this header."}
         pathMapping:
           type: object
@@ -3765,11 +3811,22 @@ components:
               type: string
               readOnly: true
               description: Full arr webhook URL built from publicURL, baseUrl and this connection ID. When a proxy also requires Basic authentication, use the same path on the same-host instance loopback port with the arr webhook credentials. Empty for non-arr connections or when publicURL is unset; set publicURL in config.toml to enable it.
+            account:
+              $ref: "#/components/schemas/ConnectionAccount"
             health:
               $ref: "#/components/schemas/ServerHealth"
             libraries:
               type: array
               items: {$ref: "#/components/schemas/Library"}
+    ConnectionAccount:
+      type: object
+      readOnly: true
+      description: The Jellyfin or Emby profile a connection uses. Absent until the first successful check.
+      required: [name, administrator, everyProfile]
+      properties:
+        name: {type: string}
+        administrator: {type: boolean, description: The login can manage the whole server}
+        everyProfile: {type: boolean, description: Playback covers every profile in selected libraries. False covers only this profile.}
     ServerHealth:
       type: object
       readOnly: true
@@ -3795,7 +3852,7 @@ components:
         name: {type: string}
     Library:
       type: object
-      description: Jellyfin lists visible collection folders from UserViews. Emby lists collection folders from the restricted profile’s Views, matching policy by GUID. Pass the returned opaque ID unchanged when saving. It binds the folder item ID to the installation and library GUID. Rediscover libraries if either changes. Both leave paths empty. Physical coverage is checked live during dispatch.
+      description: Jellyfin and Emby list the collection folders the connected profile can use. Pass the returned opaque ID unchanged when saving. It binds the folder item ID to the installation and library GUID. Rediscover libraries if either changes. Both leave paths empty. Physical coverage is checked live during dispatch.
       properties:
         type: {type: string, description: Library type when reported by the server}
         id: {type: string}
@@ -3809,6 +3866,10 @@ components:
       properties:
         username: {type: string}
         apiKeySet: {type: boolean, description: Whether an integration API key exists; returned by /api/auth/me only}
+  headers:
+    SignOut:
+      description: Jellyfin and Emby only. Set to incomplete when the replaced or removed login still works because curatebrr did not create it or could not sign it out.
+      schema: {type: string, enum: [incomplete]}
   requestBodies:
     JellyfinStart:
       required: true
@@ -3873,7 +3934,16 @@ components:
                   credential:
                     type: string
                     writeOnly: true
-                    description: Token, API key, or full Discord webhook URL. Omit on PUT to retain the saved value. Jellyfin takes a restricted user access token. Emby takes a dedicated restricted device credential in the form profileID:accessToken with a 32-digit hexadecimal profile ID. Both require a credential on creation or any change to the complete URL or kind, including a proxy base path change.
+                    description: Token, API key, or full Discord webhook URL. Omit on PUT to retain the saved value. Jellyfin takes a restricted user access token. Emby takes a restricted device credential in the form profileID:accessToken with a 32-digit hexadecimal profile ID. Either covers only that user's playback, and curatebrr never signs it out. Both kinds require a credential or login on creation or any change to the complete URL or kind, including a proxy base path change.
+                  login:
+                    type: object
+                    writeOnly: true
+                    additionalProperties: false
+                    required: [username, password]
+                    description: Jellyfin and Emby only. curatebrr signs in once, saves its own encrypted device login and never saves the password. Supplying both login and credential returns 400. A refused username or password returns 400 with code sign_in_refused.
+                    properties:
+                      username: {type: string, pattern: '\S'}
+                      password: {type: string, format: password}
                   webhookUsername:
                     type: string
                     writeOnly: true

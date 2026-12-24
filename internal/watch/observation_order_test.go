@@ -437,7 +437,7 @@ func TestObservedReturnWaitsForConfirmedStop(t *testing.T) {
 	r.confirmation = []mediasession.Session{idle}
 	r.second.rows = []mediasession.Session{r.second.session("tv", 0)}
 	synctest.Test(t, func(t *testing.T) {
-		key := "sessions:jellyfin:" + nativeServer + ":" + nativeProfile
+		key := "sessions:jellyfin:" + nativeServer
 		require.NoError(t, s.lock(t.Context(), key))
 		done := make(chan error, 2)
 		go func() { done <- s.Poll(t.Context(), a) }()
@@ -479,7 +479,7 @@ func TestObservedLinkCreatedWhileWaitingForProfile(t *testing.T) {
 					synctest.Wait()
 					return done
 				}
-				key := "sessions:" + kind + ":" + nativeServer + ":" + nativeProfile
+				key := "sessions:" + kind + ":" + nativeServer
 				require.NoError(t, s.lock(t.Context(), key))
 				firstDone := start(first)
 				r.started, r.release = make(chan struct{}), make(chan struct{})

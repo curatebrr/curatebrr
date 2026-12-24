@@ -24,6 +24,7 @@ var (
 	ErrPending        = errors.New("waiting for Quick Connect approval")
 	ErrCleanup        = errors.New("temporary profile logout unconfirmed")
 	ErrChallenge      = errors.New("invalid Quick Connect challenge")
+	ErrAddress        = errors.New("invalid server address")
 	errService        = errors.New("profile service unavailable")
 	guid              = regexp.MustCompile(`^[a-fA-F0-9]{32}$`)
 	headerField       = regexp.MustCompile(`^[[:graph:]]+$`)
@@ -78,7 +79,7 @@ type session struct {
 	ID, ServerID, UserID, DeviceID string
 }
 
-type login struct {
+type authentication struct {
 	AccessToken string
 	ServerID    string
 	User        user
@@ -103,7 +104,7 @@ func (d Device) Prove(ctx context.Context, expectedServerID, connectionToken str
 		endpoint = "Users/AuthenticateByName"
 	}
 	// Finish receiving the token even if the browser goes away so it can be revoked.
-	var auth login
+	var auth authentication
 	err := d.request(context.WithoutCancel(ctx), endpoint, "", body, &auth)
 	if auth.AccessToken == "" {
 		if err != nil {
@@ -133,7 +134,7 @@ func (d Device) Prove(ctx context.Context, expectedServerID, connectionToken str
 	return result, nil
 }
 
-func (d Device) verify(ctx context.Context, serverID string, auth login) (Profile, error) {
+func (d Device) verify(ctx context.Context, serverID string, auth authentication) (Profile, error) {
 	if d.Silo {
 		return d.verifySilo(ctx, serverID, auth)
 	}
@@ -167,7 +168,7 @@ func (d Device) verify(ctx context.Context, serverID string, auth login) (Profil
 
 // Silo derives one user UUID per account and profile. Its Quick Connect login
 // has no session ID or device, and /Sessions lists only started playback.
-func (d Device) verifySilo(ctx context.Context, serverID string, auth login) (Profile, error) {
+func (d Device) verifySilo(ctx context.Context, serverID string, auth authentication) (Profile, error) {
 	id := auth.User.ID
 	if _, err := uuid.Parse(id); err != nil || !strings.EqualFold(auth.ServerID, serverID) || !strings.EqualFold(auth.User.ServerID, serverID) ||
 		!strings.EqualFold(auth.SessionInfo.UserID, id) {
@@ -249,7 +250,7 @@ func (d Device) request(ctx context.Context, endpoint, token string, body map[st
 	}
 	dec := json.NewDecoder(res.Body)
 	if err := dec.Decode(target); err != nil {
-		if auth, ok := target.(*login); ok && auth.AccessToken == "" {
+		if auth, ok := target.(*authentication); ok && auth.AccessToken == "" {
 			auth.AccessToken = tokenForLogout(dec.Buffered())
 		}
 		return errService
@@ -293,7 +294,7 @@ func (d Device) RevokeQuickConnect(ctx context.Context, serverID, secret string)
 	if err := d.request(ctx, "System/Info/Public", "", nil, &public); err != nil || !strings.EqualFold(public.ID, serverID) {
 		return ErrCleanup
 	}
-	var auth login
+	var auth authentication
 	err := d.request(ctx, "Users/AuthenticateWithQuickConnect", "", map[string]string{"Secret": secret}, &auth)
 	// A complete, matching device can still be revoked if trailing data
 	// invalidated the response. This path never returns sign-in proof.

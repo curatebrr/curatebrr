@@ -105,6 +105,7 @@ type input struct {
 	Mapping           *store.PathMapping `json:"pathMapping"`
 	SelectedLibraries []string           `json:"selectedLibraries"`
 	Credential        *string            `json:"credential"`
+	Login             *loginInput        `json:"login"`
 	WebhookUsername   *string            `json:"webhookUsername"`
 	WebhookPassword   *string            `json:"webhookPassword"`
 	PlexPIN           *plex.PIN          `json:"plexPin"`
@@ -119,6 +120,8 @@ func (s *Service) Routes() chi.Router {
 	r.Post("/libraries", s.libraries)
 	r.Post("/profiles", s.profiles)
 	r.Post("/plex/pins", s.startPlexPIN)
+	r.Post("/sign-in", s.checkLogin)
+	r.Post("/{id}/sign-in", s.checkLogin)
 	r.Get("/{id}", s.get)
 	r.Post("/{id}/libraries", s.libraries)
 	r.Post("/{id}/profiles", s.profiles)
@@ -293,6 +296,7 @@ func (s *Service) libraries(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	defer s.discardLogin(r, in)
 	c, _, _, ok := s.prepare(w, r, in, chi.URLParam(r, "id"))
 	if !ok {
 		return
@@ -305,12 +309,33 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	saved := false
+	defer func() {
+		if !saved {
+			s.discardLogin(r, in)
+		}
+	}()
 	id := chi.URLParam(r, "id")
 	c, credential, backfill, ok := s.prepare(w, r, in, id)
 	if !ok {
 		return
 	}
+	if in.Login != nil {
+		account, ok := s.readAccount(w, r, c, credential)
+		if !ok {
+			return
+		}
+		c.Account = &account
+	}
+	var old store.Connection
+	var oldCredential string
 	var err error
+	if id != "" && in.Credential != nil {
+		if old, oldCredential, err = s.db.ConnectionWithCredential(r.Context(), id); err != nil {
+			s.storeError(w, err)
+			return
+		}
+	}
 	status := http.StatusOK
 	switch {
 	case id == "":
@@ -324,6 +349,10 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.storeError(w, err)
 		return
+	}
+	saved = true
+	if oldCredential != credential {
+		s.endReplaced(w, r, old, oldCredential)
 	}
 	s.consumePlexGrant(in)
 	s.activity("save", c, nil)
@@ -340,7 +369,7 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			s.log.Warn().Str("connectionId", c.ID).Msg("Could not read health after connection save")
 		} else if current.CredentialRevision == c.CredentialRevision {
-			c.Health = current.Health
+			c.Health, c.Account = current.Health, current.Account
 		}
 	}
 	if rt.Active(c.ID) && backfill && s.arrAdded != nil && (c.Kind == "radarr" || c.Kind == "sonarr") {
@@ -385,10 +414,15 @@ func (s *Service) connectionMetadata(c store.Connection) store.Connection {
 
 func (s *Service) remove(w http.ResponseWriter, r *http.Request) {
 	id := chi.URLParam(r, "id")
+	old, credential, err := s.db.ConnectionWithCredential(r.Context(), id)
+	if err != nil && !errors.Is(err, store.ErrConnectionNotFound) {
+		s.log.Warn().Str("connectionId", id).Msg("Removing a connection whose saved login cannot be read")
+	}
 	if err := s.db.DeleteConnection(r.Context(), id); err != nil {
 		s.storeError(w, err)
 		return
 	}
+	s.endReplaced(w, r, old, credential)
 	s.activity("delete", store.Connection{ID: id}, nil)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -465,11 +499,11 @@ func failRemote(w http.ResponseWriter, err error, fallback string) {
 		return
 	}
 	if emby.AccessDenied(err) {
-		respond(w, http.StatusBadGateway, map[string]string{"code": "emby_access_denied", "error": "Emby denied access. Check library permissions or replace the connection credential."})
+		respond(w, http.StatusBadGateway, map[string]string{"code": "emby_access_denied", "error": "Emby denied access. Check the profile’s permissions or sign in again."})
 		return
 	}
 	if jellyfin.AccessDenied(err) {
-		respond(w, http.StatusBadGateway, map[string]string{"code": "jellyfin_access_denied", "error": "Jellyfin denied access. Check the user’s permissions or replace the access token."})
+		respond(w, http.StatusBadGateway, map[string]string{"code": "jellyfin_access_denied", "error": "Jellyfin denied access. Check the profile’s permissions or sign in again."})
 		return
 	}
 	var siloErr *silo.Error

@@ -157,7 +157,7 @@ export function WatchingScreen() {
           !recording
             ? "Current streams."
             : providers
-              ? `For ${providers}, only the connected profile and selected libraries appear. A play counts as completed at 90% verified progress.${
+              ? `For ${providers}, plays come from selected libraries and the profiles each connection covers. A play counts as completed at 90% verified progress.${
                   jellyfin ? " Jellyfin play duration can be partial or unknown." : ""
                 }${emby ? " Emby reports reliable positions only while paused. Play duration stays unknown." : ""}`
               : "Current streams and recorded plays."

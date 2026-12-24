@@ -119,6 +119,8 @@ func (m *memoryStore) ServerHealth(_ context.Context, id string) (store.ServerHe
 	}
 	return s, nil
 }
+func (*memoryStore) RecordAccount(context.Context, store.Connection, store.Account) error { return nil }
+
 func (m *memoryStore) SaveServerHealth(_ context.Context, c store.Connection, s store.ServerHealth) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

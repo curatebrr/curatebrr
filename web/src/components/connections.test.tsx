@@ -204,3 +204,60 @@ test("a Silo connection enables sign-in with the same editor and shows the HTTPS
     [`${path}/silo`, "PUT", { label: "Living room", allowHTTP: true }],
   ])
 })
+
+test.each([
+  ["jellyfin", "Private one", "a server administrator"],
+  ["emby", "Private three", "a server administrator or a profile allowed to remote control other users"],
+])(
+  "a new %s login shows its access and playback coverage and keeps the password out of the saved row",
+  async (kind, name, whole) => {
+    setup()
+    const id = servers.find(item => item.name === name)?.id ?? ""
+    const saved = `/api/connections/${encodeURIComponent(id)}`
+    const calls: [string, string, Record<string, unknown>][] = []
+    let account = { name: "Mara", administrator: false, everyProfile: false }
+    let signOut = ""
+    const inner = fetch
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (!url.startsWith(saved)) return inner(url, init)
+      calls.push([url, init.method ?? "GET", JSON.parse(String(init.body ?? "{}"))])
+      if (url.endsWith("/sign-in"))
+        return Response.json({ account, libraries: [{ id: "films", name: "Films", type: "movies", paths: [] }] })
+      return Response.json({}, { headers: signOut ? { "Curatebrr-Sign-Out": signOut } : {} })
+    })
+    fireEvent.click(await screen.findByRole("button", { name: `Edit ${name}` }))
+    const dialog = within(screen.getByRole("dialog"))
+    expect(dialog.queryByLabelText(/token|credential/i)).toBeNull()
+    expect(dialog.getByText(new RegExp(`sign in as ${whole}\\. Any other profile records only its own`))).toBeTruthy()
+    const label = kind === "emby" ? "Emby" : "Jellyfin"
+    const username = dialog.getByLabelText<HTMLInputElement>(`${label} username`)
+    const password = dialog.getByLabelText<HTMLInputElement>(`${label} password`)
+    expect(username.required).toBe(false)
+    fireEvent.change(password, { target: { value: "fixture-only" } })
+    expect(username.required).toBe(true)
+    fireEvent.change(username, { target: { value: "Mara" } })
+    fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+    await dialog.findByText(
+      new RegExp(`Playback covers only Mara\\. To cover every profile, go back and sign in as ${whole}`)
+    )
+    fireEvent.click(dialog.getByRole("button", { name: "Back" }))
+    account = { name: "keeper", administrator: true, everyProfile: true }
+    fireEvent.click(dialog.getByRole("button", { name: "Next: select libraries" }))
+    await dialog.findByText("Playback covers every profile, only in selected libraries.")
+    expect(
+      dialog.getByText(/Signed in as keeper, a server administrator\. This login can manage the whole server\./)
+    ).toBeTruthy()
+    signOut = "incomplete"
+    fireEvent.click(dialog.getByRole("button", { name: "Save connection" }))
+    await screen.findByText(
+      `The previous ${label} login or key still works. Remove it in ${label} if you no longer need it.`
+    )
+    const login = { username: "Mara", password: "fixture-only" }
+    expect(calls.map(([url, method, body]) => [url, method, body.login, body.credential])).toEqual([
+      [`${saved}/sign-in`, "POST", login, undefined],
+      [`${saved}/sign-in`, "POST", login, undefined],
+      [saved, "PUT", login, undefined],
+    ])
+    expect(document.body.innerHTML).not.toContain("fixture-only")
+  }
+)
