@@ -1,4 +1,3 @@
-# Adapted from autobrr/qui, without rules for packages not yet present here.
 version: "2"
 
 issues:

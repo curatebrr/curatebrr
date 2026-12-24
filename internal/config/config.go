@@ -229,7 +229,7 @@ func (c Config) AppURL() string {
 	return strings.TrimSuffix(c.PublicURL, "/") + strings.TrimSuffix(c.BaseURL, "/")
 }
 
-// ParseLogLevel reads qui's log level names, ignoring case.
+// ParseLogLevel accepts case-insensitive log level names.
 func ParseLogLevel(name string) (zerolog.Level, error) {
 	switch strings.ToUpper(name) {
 	case "ERROR":

@@ -32,8 +32,6 @@ func HashPassword(password string) string { return hashPassword(password) }
 // VerifyPassword compares a supplied password against its stored Argon2id hash.
 func VerifyPassword(password, encoded string) bool { return verifyPassword(password, encoded) }
 
-// These parameters match qui. The PHC string records them with the salt and
-// derived key so verification does not depend on the current hashing defaults.
 func hashPassword(password string) string {
 	salt := make([]byte, 16)
 	_, _ = rand.Read(salt) // crypto/rand.Read cannot fail on supported Go versions.
@@ -65,6 +63,6 @@ func verifyPassword(password, encoded string) bool {
 	if err != nil || len(key) != 32 {
 		return false
 	}
-	actual := argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, uint32(len(key)))
+	actual := argon2.IDKey([]byte(password), salt, iterations, memory, parallelism, 32)
 	return subtle.ConstantTimeCompare(key, actual) == 1
 }

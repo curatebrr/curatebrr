@@ -40,13 +40,9 @@ curatebrr never walks media files or forces a full library scan. See [GLOSSARY.m
 
 ## Stack
 
-curatebrr follows the conventions of [autobrr/qui](https://github.com/autobrr/qui) and [autobrr/autobrr](https://github.com/autobrr/autobrr).
-
 - A single Go binary that serves a REST API under `/api` and an embedded web UI.
 - Go: chi, zerolog, viper with a TOML config file, cobra, scs sessions, and SQLite through `modernc.org/sqlite`.
 - Web: React, Vite, TypeScript, Tailwind CSS, shadcn/ui and TanStack Router and Query, built with pnpm.
-
-See [AGENTS.md](AGENTS.md) for the autobrr/qui conventions and current exceptions.
 
 ## Sign-in and connections
 
@@ -623,7 +619,7 @@ Locally, Vitest defaults to `33%` of available CPUs, including in watch mode. On
 
 Run `make hooks` once per checkout to set `core.hooksPath` to the committed `.githooks` directory. The pre-commit hook checks staged files; pre-push runs `make lint`. Both refuse the operation on failure. Fetch `origin/develop` before pushing so the diff tier compares against the current integration branch. CI runs the same checks even when a checkout has not enabled hooks.
 
-`make lint` builds the frontend, checks Go formatting and import ordering, runs the whole-repository Go base tier, applies the stricter Go tier to entire changed files since the merge-base with `origin/develop`, builds Go, checks that each `.claude/skills` entry is a relative symlink to its `.agents/skills` skill, and runs the web linter and typecheck. The base includes the standard errcheck, govet, staticcheck, ineffassign and unused linters plus develop's qui rules: copyloopvar, errorlint, fatcontext, gocritic, loggercheck, misspell, noctx, perfsprint, prealloc, rowserrcheck, testifylint, unconvert and whitespace. goimports groups local imports under `github.com/curatebrr/curatebrr`. The base retains qui's comments, common-false-positives, legacy and std-error-handling exclusion presets. The diff tier enables gosec and revive, with std-error-handling to avoid duplicate unchecked-error diagnostics. Web lint uses pinned Biome's recommended preset plus explicit mappings from the former JavaScript, TypeScript, React Hooks and Vite rules. Recommended rules with existing findings run in the diff tier. Its base checks all web source files; its stricter lint rules and formatter reject findings throughout entire changed files since the merge-base with `origin/develop`, including staged, unstaged and new files. `pnpm --dir web lint:base` runs only the base tier, and `pnpm --dir web exec biome format --write <file>` formats an offending file using a path relative to `web/`. The executable rule mapping is in `web/biome.json` and `web/biome-diff.json`.
+`make lint` builds the frontend, checks Go formatting and import ordering, runs the whole-repository Go base tier, applies the stricter Go tier to entire changed files since the merge-base with `origin/develop`, builds Go, checks that each `.claude/skills` entry is a relative symlink to its `.agents/skills` skill, and runs the web linter and typecheck. The base enables errcheck, govet, staticcheck, ineffassign, unused, copyloopvar, errorlint, fatcontext, gocritic, loggercheck, misspell, noctx, perfsprint, prealloc, rowserrcheck, testifylint, unconvert and whitespace. goimports groups local imports under `github.com/curatebrr/curatebrr`. It uses the comments, common-false-positives, legacy and std-error-handling exclusion presets. The diff tier enables gosec and revive, with std-error-handling to avoid duplicate unchecked-error diagnostics. Web lint uses pinned Biome's recommended preset plus explicit mappings from the former JavaScript, TypeScript, React Hooks and Vite rules. Recommended rules with existing findings run in the diff tier. Its base checks all web source files; its stricter lint rules and formatter reject findings throughout entire changed files since the merge-base with `origin/develop`, including staged, unstaged and new files. `pnpm --dir web lint:base` runs only the base tier, and `pnpm --dir web exec biome format --write <file>` formats an offending file using a path relative to `web/`. The executable rule mapping is in `web/biome.json` and `web/biome-diff.json`.
 
 When touching a Go file, bring the whole file into line with the Go diff tier. Web checks also apply the diff tier to entire changed files. Clean up nearby sections opportunistically when that is small and preserves behavior. Also remove explanatory comments in the touched file except licence/provenance headers, public API contracts, dependency- or protocol-forced behaviour, and tool directives. Reshape our code or encode a rule in types, lint or tests where appropriate. Leave unrelated files for later work. This lint-layer PR itself is exempt from cleaning up existing diff-tier findings and comments.
 
@@ -687,7 +683,7 @@ Check that all three Release jobs pass, including the health check on the publis
 
 ## License
 
-GPL-2.0-or-later, matching the autobrr projects. See [LICENSE](LICENSE).
+[GPL-2.0-or-later](LICENSE).
 
 ## Confirmation passes
 
