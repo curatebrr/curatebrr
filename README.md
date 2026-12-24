@@ -22,7 +22,9 @@ Open **Connections → Manage groups** to change [groups and optional features](
 
 ## Status
 
-[v0.2.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.0) adds independent groups and controls for outside sources. It supports [Jellyfin and Emby](#jellyfin-and-emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
+[v0.2.1](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.1) lets you [connect Jellyfin and Emby](#jellyfin-and-emby-setup) directly in curatebrr. Sign in, choose libraries and save. With the right server permissions, you can [track playback across every profile](#jellyfin-and-emby-playback) in those libraries.
+
+Jellyfin and Emby support health checks and [file refreshes](#jellyfin-and-emby-file-refreshes). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
 
 Plex and Silo support watch history, current playback and play stats. Link accounts to group viewers across servers and count each person once.
 
@@ -84,15 +86,15 @@ Silo's `auth_class=anonymous` on a catalog 429 does not indicate that curatebrr 
 
 ## Try a release
 
-The v0.2.0 archive and container image target Linux on AMD64 and include the web UI. Use a private test machine where only you can reach port 7477. Anyone who can reach a new instance can create the owner account.
+The v0.2.1 archive and container image target Linux on AMD64 and include the web UI. Use a private test machine where only you can reach port 7477. Anyone who can reach a new instance can create the owner account.
 
 ### Linux archive
 
-Download `curatebrr_0.2.0_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.0 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.0) into an empty directory. From that directory, run these commands in Bash. Stop if the checksum fails.
+Download `curatebrr_0.2.1_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.1 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.1) into an empty directory. From that directory, run these commands in Bash. Stop if the checksum fails.
 
 ```sh
 sha256sum -c checksums.txt &&
-  tar -xzf curatebrr_0.2.0_linux_amd64.tar.gz &&
+  tar -xzf curatebrr_0.2.1_linux_amd64.tar.gz &&
   ./curatebrr --version &&
   ./curatebrr --config-dir "$PWD/config" serve
 ```
@@ -106,12 +108,12 @@ These commands create a fresh volume for the test. Save the volume name to reuse
 ```sh
 volume=$(docker volume create) &&
   echo "$volume" &&
-  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.0
+  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.1
 ```
 
 ### First sign-in
 
-Open [curatebrr](http://127.0.0.1:7477/) and create the owner account with a password of at least 12 characters. Check that [health](http://127.0.0.1:7477/health) reports `ok` and `v0.2.0`. Connect only disposable test libraries. [Back up your instance](#restore-a-backup) before upgrading.
+Open [curatebrr](http://127.0.0.1:7477/) and create the owner account with a password of at least 12 characters. Check that [health](http://127.0.0.1:7477/health) reports `ok` and `v0.2.1`. Connect only disposable test libraries. [Back up your instance](#restore-a-backup) before upgrading.
 
 ## Build a developer snapshot
 
@@ -174,7 +176,9 @@ Stop the process before copying the whole private directory, including keys and 
 
 ### Jellyfin and Emby setup
 
-1. In **Connections**, choose **Add connection**, then **Jellyfin** or **Emby**. Enter a name and the address curatebrr can reach, including any base path.
+For live playback, enable **Playback** in **Connections → Manage groups**. Leave **Recording** on to keep play history.
+
+1. In **Connections**, choose **Add connection**, then **Jellyfin** or **Emby**. Enter a name and the address curatebrr can reach, including any base path. Under **Used for**, select **Playback** if you want to track plays.
 2. Sign in with your server username and password. To record every profile, sign in as a server administrator. On Emby, a profile allowed to remote control other users also works. Any other profile records only its own playback.
 3. Choose **Next: select libraries**, pick the libraries curatebrr can use and choose **Save connection**.
 
@@ -184,7 +188,7 @@ curatebrr sends the password to that server and never saves it. It keeps its own
 
 To change the login, choose **Edit** and sign in again. curatebrr signs out of the login it replaces. Removing the connection signs out too. Its recorded plays are kept and return to History if you reconnect the server. If the server does not confirm a sign-out, including the one after **Next: select libraries**, curatebrr names the device to remove. In the server's dashboard, an administrator can open **Devices** and remove the device with that name.
 
-Connections saved before in-app sign-in keep working and still cover one profile. Choose **Edit** and sign in to cover every profile. curatebrr never signs out a token or key it did not create, so remove the old one in Jellyfin or Emby yourself.
+**Upgrading from v0.2.0?** Existing connections keep working for one profile. To cover every profile, choose **Edit** and sign in with the permissions in step 2. If you used profile sign-in for curatebrr, saving a new login turns it off for that connection. Re-enable it in **Sign-in settings**. curatebrr leaves credentials you supplied in place on the server. Remove the old token or key in Jellyfin or Emby once you no longer need it.
 
 Verified on Jellyfin 12.4.0 and Emby 4.10.3.0. Reload open curatebrr tabs after upgrading. To roll back, [restore the matching backup](#restore-a-backup) with the older binary.
 
