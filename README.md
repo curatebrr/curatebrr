@@ -22,7 +22,7 @@ Open **Connections → Manage groups** to change [groups and optional features](
 
 ## Status
 
-[v0.1.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.1.0) is the first release. It supports [Jellyfin](#jellyfin-setup) and [Emby](#emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
+[v0.2.0](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.0) adds independent groups and controls for outside sources. It supports [Jellyfin](#jellyfin-setup) and [Emby](#emby-setup) connections, library selection, health checks, [file refreshes](#jellyfin-and-emby-file-refreshes) and [observed playback](#jellyfin-and-emby-playback). Selected libraries on these servers can confirm video requests. Owners and enabled requesters can also [link Jellyfin, Emby and Silo profiles and sign in](#jellyfin-emby-and-silo-profile-sign-in). Library comparison remains limited to Silo and Plex.
 
 Plex and Silo support watch history, current playback and play stats. Link accounts to group viewers across servers and count each person once.
 
@@ -88,32 +88,34 @@ Silo's `auth_class=anonymous` on a catalog 429 does not indicate that curatebrr 
 
 ## Try a release
 
-The v0.1.0 archive and container image target Linux on AMD64 and include the web UI. Use a private test machine where only you can reach port 7477. Anyone who can reach a new instance can create the owner account.
+The v0.2.0 archive and container image target Linux on AMD64 and include the web UI. Use a private test machine where only you can reach port 7477. Anyone who can reach a new instance can create the owner account.
 
 ### Linux archive
 
-Download `curatebrr_0.1.0_linux_amd64.tar.gz` and `checksums.txt` from the [v0.1.0 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.1.0) into an empty directory. From that directory, run these commands in Bash. Stop if the checksum fails.
+Download `curatebrr_0.2.0_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.0 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.0) into an empty directory. From that directory, run these commands in Bash. Stop if the checksum fails.
 
 ```sh
 sha256sum -c checksums.txt &&
-  tar -xzf curatebrr_0.1.0_linux_amd64.tar.gz &&
+  tar -xzf curatebrr_0.2.0_linux_amd64.tar.gz &&
   ./curatebrr --version &&
   ./curatebrr --config-dir "$PWD/config" serve
 ```
 
 ### Docker
 
-Sign in to `ghcr.io` with an account that can read the private package. This creates a fresh volume for the test. Save the volume name to reuse the configuration and database after the container stops.
+The image has its own access settings. If Docker reports `unauthorized`, sign in to `ghcr.io` with an account that can read the package or use the [Linux archive](#linux-archive).
+
+These commands create a fresh volume for the test. Save the volume name to reuse the configuration and database after the container stops.
 
 ```sh
 volume=$(docker volume create) &&
   echo "$volume" &&
-  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.1.0
+  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.0
 ```
 
 ### First sign-in
 
-Open [curatebrr](http://127.0.0.1:7477/) and create the owner account with a password of at least 12 characters. Check that [health](http://127.0.0.1:7477/health) reports `ok` and `v0.1.0`. Connect only disposable test libraries. [Back up your instance](#restore-a-backup) before upgrading.
+Open [curatebrr](http://127.0.0.1:7477/) and create the owner account with a password of at least 12 characters. Check that [health](http://127.0.0.1:7477/health) reports `ok` and `v0.2.0`. Connect only disposable test libraries. [Back up your instance](#restore-a-backup) before upgrading.
 
 ## Build a developer snapshot
 
@@ -593,7 +595,9 @@ The notifier neither calls media servers nor reads media files. The health monit
 
 ## Report a problem
 
-Open a [GitHub issue](https://github.com/curatebrr/curatebrr/issues) with the version or commit, your setup, steps to reproduce the problem, what you expected and what happened. Omit real names, addresses, credentials, logs and viewing histories.
+For a suspected security problem, follow the [private reporting instructions](SECURITY.md).
+
+For other problems, open a [GitHub issue](https://github.com/curatebrr/curatebrr/issues) with the version or commit, your setup, steps to reproduce the problem, what you expected and what happened. Omit real names, addresses, credentials, logs and viewing histories.
 
 ## Development
 
@@ -633,7 +637,7 @@ Official release binaries and images include curatebrr’s TMDB and Fanart.tv pr
 
 To override a project key, set `tmdbAPIKey` or `fanartAPIKey` in `config.toml`. The environment variables `CURATEBRR__TMDB_API_KEY` and `CURATEBRR__FANART_API_KEY` take precedence. An explicit empty string disables that provider. Remove the override and restart to restore the built-in default. Arr search and Lidarr's Upcoming albums work without either provider.
 
-Release maintainers must supply `CURATEBRR_TMDB_PROJECT_KEY` and `CURATEBRR_FANART_PROJECT_KEY` as GitHub Actions secrets. Anyone with the binary can recover these project keys. Use only keys intended for distribution with the application. The server keeps them out of browser requests and generated configuration.
+Release maintainers must supply `CURATEBRR_TMDB_PROJECT_KEY` and `CURATEBRR_FANART_PROJECT_KEY` as GitHub Actions secrets. Anyone with the binary can recover these project keys. Use only project keys approved for public distribution with curatebrr. Never bundle personal keys. The server keeps them out of browser requests and generated configuration.
 
 The other server settings are `host`, `port`, `logPath`, `logLevel`, `secureCookie`, `publicURL`, `baseUrl`, `arrPollInterval`, `watchPollInterval`, `watchPlexPollInterval`, `refreshQuietPeriod`, `passInterval`, `compareTime`, `timeZone` and `anchorPath`. Their environment overrides are `CURATEBRR__HOST`, `CURATEBRR__PORT`, `CURATEBRR__LOG_PATH`, `CURATEBRR__LOG_LEVEL`, `CURATEBRR__SECURE_COOKIE`, `CURATEBRR__PUBLIC_URL`, `CURATEBRR__BASE_URL`, `CURATEBRR__ARR_POLL_INTERVAL`, `CURATEBRR__WATCH_POLL_INTERVAL`, `CURATEBRR__WATCH_PLEX_POLL_INTERVAL`, `CURATEBRR__REFRESH_QUIET_PERIOD`, `CURATEBRR__PASS_INTERVAL`, `CURATEBRR__COMPARE_TIME`, `CURATEBRR__TIME_ZONE` and `CURATEBRR__ANCHOR_PATH`. Defaults are `127.0.0.1:7477`, JSON logs on standard output, `logLevel = "INFO"`, `secureCookie = false` for local HTTP, `arrPollInterval = "15m"`, `watchPollInterval = "5m"`, `watchPlexPollInterval = "10s"`, `refreshQuietPeriod = "2m"`, `passInterval = "1h"`, `compareTime = "06:00"`, `timeZone = "Local"` and `anchorPath = ""`. `publicURL` and `logPath` default to empty. Setting `logPath` writes a rotating log file capped at 10 MB, with up to 5 compressed backups retained for up to 30 days. An empty `CURATEBRR__LOG_PATH` selects standard output even when the file sets a log path. `logLevel` accepts `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE` in any case; other values are rejected at startup. Empty host or port values are rejected; ports must be between 1 and 65535. Log and migration timestamps use UTC. The HTTP contract is in [docs/openapi.yaml](docs/openapi.yaml).
 
