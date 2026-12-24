@@ -91,7 +91,7 @@ func (h HTTPRemote) Account(ctx context.Context, c store.Connection, credential 
 }
 
 func (s *Service) readLogin(w http.ResponseWriter, r *http.Request, in input) (input, bool) {
-	server := store.Connection{Kind: in.Kind, URL: in.URL}
+	server := store.Connection{ID: chi.URLParam(r, "id"), Kind: in.Kind, URL: in.URL}
 	if !server.FileRefreshServer() {
 		if in.Login != nil {
 			fail(w, http.StatusBadRequest, "This server does not support signing in with a password")
@@ -116,6 +116,7 @@ func (s *Service) readLogin(w http.ResponseWriter, r *http.Request, in input) (i
 	}
 	credential, err := remote.SignIn(r.Context(), server, in.Login.Username, in.Login.Password)
 	in.Login.Password = ""
+	s.nameActive(w, server, err)
 	name := serverNames[in.Kind]
 	switch {
 	case errors.Is(err, profile.ErrInvalidProfile):
@@ -131,34 +132,66 @@ func (s *Service) readLogin(w http.ResponseWriter, r *http.Request, in input) (i
 	return in, false
 }
 
-// signOut ends a login that is no longer saved. It reports false when the
-// login stays active because curatebrr did not create it or the server refused.
-func (s *Service) signOut(ctx context.Context, c store.Connection, credential string) bool {
-	remote, ok := s.remote.(loginRemote)
-	if !ok {
-		return false
+// These headers tell the owner that a login still works. The device is named
+// only when curatebrr created the login.
+const (
+	signOutHeader       = "Curatebrr-Sign-Out"
+	signOutDeviceHeader = "Curatebrr-Sign-Out-Device"
+)
+
+// signOut ends a login that is no longer saved, or warns that it still works
+// because curatebrr did not create it or the server did not confirm.
+func (s *Service) signOut(w http.ResponseWriter, r *http.Request, c store.Connection, credential string) {
+	if !c.FileRefreshServer() {
+		return
 	}
-	err := remote.SignOut(context.WithoutCancel(ctx), c, credential)
-	if err != nil && !errors.Is(err, errNotCreated) {
+	err := errNotCreated
+	if remote, ok := s.remote.(loginRemote); ok {
+		err = remote.SignOut(context.WithoutCancel(r.Context()), c, credential)
+	}
+	if err != nil {
+		w.Header().Set(signOutHeader, "incomplete")
+		s.nameActive(w, c, err)
+	}
+}
+
+func (s *Service) nameActive(w http.ResponseWriter, c store.Connection, err error) {
+	if active, ok := errors.AsType[*profile.ActiveLoginError](err); ok {
+		w.Header().Set(signOutHeader, "incomplete")
+		w.Header().Set(signOutDeviceHeader, active.Device)
 		s.log.Warn().Str("connectionId", c.ID).Str("kind", c.Kind).Msg("Media server sign-out unconfirmed")
 	}
-	return err == nil
 }
 
-// discardLogin ends the temporary login behind a request that saved nothing.
-func (s *Service) discardLogin(r *http.Request, in input) {
+// temporaryLogin signs a request's login out before the response is written,
+// so the response can carry the warning. Keeping it hands it to a saved connection.
+type temporaryLogin struct {
+	http.ResponseWriter
+	signOut func()
+}
+
+func (t *temporaryLogin) WriteHeader(status int) {
+	t.end()
+	t.ResponseWriter.WriteHeader(status)
+}
+
+func (t *temporaryLogin) end() {
+	signOut := t.signOut
+	t.keep()
+	signOut()
+}
+
+func (t *temporaryLogin) keep() { t.signOut = func() {} }
+
+func (s *Service) temporary(w http.ResponseWriter, r *http.Request, in input) *temporaryLogin {
+	t := &temporaryLogin{ResponseWriter: w}
+	t.keep()
 	if in.Login != nil {
-		s.signOut(r.Context(), store.Connection{ID: chi.URLParam(r, "id"), Kind: in.Kind, URL: in.URL}, *in.Credential)
+		t.signOut = func() {
+			s.signOut(w, r, store.Connection{ID: chi.URLParam(r, "id"), Kind: in.Kind, URL: in.URL}, *in.Credential)
+		}
 	}
-}
-
-// signOutHeader tells the owner that a replaced or removed login needs attention.
-const signOutHeader = "Curatebrr-Sign-Out"
-
-func (s *Service) endReplaced(w http.ResponseWriter, r *http.Request, old store.Connection, credential string) {
-	if old.FileRefreshServer() && !s.signOut(r.Context(), old, credential) {
-		w.Header().Set(signOutHeader, "incomplete")
-	}
+	return t
 }
 
 // checkLogin signs in, reports what the account can see and signs out again.
@@ -167,7 +200,9 @@ func (s *Service) checkLogin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer s.discardLogin(r, in)
+	login := s.temporary(w, r, in)
+	defer login.end()
+	w = login
 	if in.Login == nil {
 		fail(w, http.StatusBadRequest, "Enter a username and password")
 		return

@@ -146,7 +146,7 @@ An identity a signed-in user proves they control. Plex covers one account across
 _Avoid_: connection, Plex login, Silo login
 
 **Connection login**:
-The device login curatebrr creates when the owner signs in to a Jellyfin or Emby connection. It decides whose playback the connection covers. curatebrr signs it out when it is replaced or removed. A linked account is separate and grants the connection nothing.
+The device login curatebrr creates when the owner signs in to a Jellyfin or Emby connection. It decides whose playback the connection covers. curatebrr signs it out when it is replaced or removed. Each one has its own device name on the server. A linked account is separate and grants the connection nothing.
 _Avoid_: session token, linked account
 
 **Stream**:

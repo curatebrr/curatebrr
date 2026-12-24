@@ -5,6 +5,7 @@ package profile
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,6 +45,7 @@ type Device struct {
 	Transport http.RoundTripper
 	Timeout   time.Duration
 	ID        string
+	Name      string
 	Emby      bool
 	Silo      bool
 }
@@ -217,7 +219,7 @@ func (d Device) request(ctx context.Context, endpoint, token string, body map[st
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	header := `MediaBrowser Client="curatebrr", Device="curatebrr", DeviceId="` + d.ID + `", Version="1"`
+	header := `MediaBrowser Client="curatebrr", Device="` + cmp.Or(d.Name, "curatebrr") + `", DeviceId="` + d.ID + `", Version="1"`
 	if d.Emby {
 		req.Header.Set("X-Emby-Authorization", header)
 		if token != "" {

@@ -30,13 +30,14 @@ function makeMedia() {
 
 function client(kind) {
   return async (path, { method, body, token, device = "setup", raw } = {}) => {
-    const identity = `MediaBrowser Client="Lab", Device="${device}", DeviceId="${device}", Version="1"`
+    // A raw check sends only the token, because Jellyfin renames a device to match other headers.
+    const identity = "MediaBrowser " + (raw && token ? "" : `Client="Lab", Device="${device}", DeviceId="${device}", Version="1", `)
     const reply = await fetch(targets[kind] + path, {
       method: method ?? (body ? "POST" : "GET"),
       headers: {
         ...(kind === "jellyfin"
-          ? { Authorization: identity + (token ? `, Token="${token}"` : "") }
-          : { "X-Emby-Authorization": identity, ...(token ? { "X-Emby-Token": token } : {}) }),
+          ? { Authorization: identity + `Token="${token ?? ""}"` }
+          : { ...(raw && token ? {} : { "X-Emby-Authorization": identity }), ...(token ? { "X-Emby-Token": token } : {}) }),
         ...(body ? { "Content-Type": "application/json" } : {}),
       },
       body: body && JSON.stringify(body),
@@ -89,10 +90,12 @@ async function prepare(kind, until) {
 async function relay(kind) {
   const logins = []
   const calls = []
+  const state = { refuseSignOut: false }
   const server = createServer(async (request, response) => {
     const chunks = []
     for await (const chunk of request) chunks.push(chunk)
     const headers = { ...request.headers }
+    if (state.refuseSignOut && request.url.endsWith("/Sessions/Logout")) return response.writeHead(503).end()
     for (const name of ["host", "connection", "accept-encoding", "content-length"]) delete headers[name]
     const reply = await fetch(targets[kind] + request.url, { method: request.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined })
     const body = Buffer.from(await reply.arrayBuffer())
@@ -103,7 +106,7 @@ async function relay(kind) {
   })
   server.listen(0, "127.0.0.1")
   await once(server, "listening")
-  return { url: `http://127.0.0.1:${server.address().port}`, logins, calls, close: () => server.close() }
+  return { url: `http://127.0.0.1:${server.address().port}`, logins, calls, state, close: () => server.close() }
 }
 
 export default async function ({ page, appURL, api, capture, navigate, assert, until }) {
@@ -141,6 +144,20 @@ export default async function ({ page, appURL, api, capture, navigate, assert, u
       await field(`${name} password`).fill(password)
       await button("Next: select libraries").click()
     }
+    // Removes a device the way the server's own dashboard does.
+    const devices = async () => (await call("/Devices", { token })).Items
+    const endDevice = async (device, value) => {
+      assert.ok(await active(value), `${device} still works before it is removed`)
+      const found = (await devices()).filter(item => item.Name === device)
+      assert.equal(found.length, 1, `${device} is listed once`)
+      await call(`/Devices?id=${encodeURIComponent(found[0].Id)}`, { method: "DELETE", token })
+      assert.equal(await active(value), false, `removing ${device} ends the login`)
+    }
+    const warned = scope => scope.getByRole("alert").filter({ hasText: `${name} did not confirm that curatebrr signed out` })
+    const named = async scope => [...(await warned(scope).innerText()).matchAll(/remove “(curatebrr [A-Z2-7]{6})”/g)].map(match => match[1])
+    lab.endDevice = endDevice
+    lab.warned = warned
+    lab.named = named
     const save = async () => {
       await button("Save connection").click()
       await dialog.waitFor({ state: "hidden" })
@@ -158,8 +175,26 @@ export default async function ({ page, appURL, api, capture, navigate, assert, u
     await shoot(`${kind}-refused`, "A wrong password explains itself", dialog)
     assert.equal(logins.length, 0)
 
+    lab.relay.state.refuseSignOut = true
+    await login("keeper", secret)
+    await dialog.getByText("Playback covers every profile, only in selected libraries.").waitFor()
+    await shoot(`${kind}-check-still-active`, "A check whose sign-out failed names the device to remove", dialog)
+    await button("Cancel").click()
+    await shoot(`${kind}-cancel-still-active`, "Canceling keeps the warning on the page", warned(page))
+    const [abandoned, ...others] = await named(page)
+    assert.deepEqual(others, [])
+    await endDevice(abandoned, logins.at(-1))
+    await button("Dismiss").click()
+    assert.equal(await warned(page).count(), 0)
+    lab.relay.state.refuseSignOut = false
+
+    await button("Add connection").click()
+    await field("Kind").selectOption(kind)
+    await field("Name").fill(`${name} lab`)
+    await field("URL").fill(lab.relay.url)
     await login("Mara", secret)
     await dialog.getByText("Playback covers only Mara.", { exact: false }).waitFor()
+    assert.equal(await warned(page).count(), 0)
     await dialog.getByRole("checkbox", { name: /Movies/ }).check()
     await shoot(`${kind}-one-profile`, "An ordinary profile covers only its own playback", dialog)
     await save()
@@ -176,6 +211,22 @@ export default async function ({ page, appURL, api, capture, navigate, assert, u
     await save()
     await row.getByText("Playback covers every profile", { exact: false }).waitFor()
     await onlyLastActive("replacing a login ends the previous one")
+
+    lab.relay.state.refuseSignOut = true
+    const replacedLogin = logins.at(-1)
+    await button(`Edit ${name} lab`).click()
+    await login("keeper", secret)
+    await warned(dialog).waitFor()
+    await save()
+    await warned(page).waitFor()
+    await shoot(`${kind}-replace-still-active`, "Both the check and the replaced login are named", page.locator("body"))
+    const [checkDevice, replacedDevice, ...extra] = await named(page)
+    assert.deepEqual(extra, [])
+    await endDevice(checkDevice, logins.at(-2))
+    await endDevice(replacedDevice, replacedLogin)
+    await button("Dismiss").click()
+    lab.relay.state.refuseSignOut = false
+    await onlyLastActive("only the saved login is left")
 
     await button(`Edit ${name} lab`).click()
     await button("Next: select libraries").click()
@@ -273,10 +324,12 @@ export default async function ({ page, appURL, api, capture, navigate, assert, u
 
     const last = logins.at(-1)
     assert.equal(await works(last), 200)
+    await button("Dismiss").click()
     await button(`Remove ${name} lab`).click()
     await shoot(`${kind}-remove`, "Removal says what happens to the login", dialog)
     await dialog.getByRole("button", { name: /^Remove/ }).last().click()
     await row.waitFor({ state: "hidden" })
+    assert.equal(await lab.warned(page).count(), 0)
     assert.equal(await works(last), 401, "removal ends the created login")
     const history = async () => (await api("GET", "/api/plays?short=show&server=" + kind)).json?.items?.length ?? 0
     assert.equal(await history(), 0)
@@ -284,8 +337,14 @@ export default async function ({ page, appURL, api, capture, navigate, assert, u
       { kind, name: `${name} lab`, url, selectedLibraries, uses: { playback: true }, login: { username: "keeper", password: secret } })
     assert.equal(again.status, 201, again.text)
     await until(async () => (await history()) === 3, "recorded plays return with the server", 10_000)
-    assert.equal((await api("DELETE", "/api/connections/" + again.json.id)).status, 204)
-    assert.equal(await works(logins.at(-1)), 401)
+    lab.relay.state.refuseSignOut = true
+    await page.reload()
+    await button(`Remove ${name} lab`).click()
+    await dialog.getByRole("button", { name: /^Remove/ }).last().click()
+    await row.waitFor({ state: "hidden" })
+    await shoot(`${kind}-remove-still-active`, "A removed connection still names its login", lab.warned(page))
+    await lab.endDevice((await lab.named(page))[0], logins.at(-1))
+    lab.relay.state.refuseSignOut = false
     const writes = [...new Set(lab.relay.calls.filter(row => row.method !== "GET").map(row => row.path.split("/").slice(-2).join("/")))]
     assert.deepEqual(writes.sort(), ["Sessions/Logout", "Users/AuthenticateByName"])
   }

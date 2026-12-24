@@ -296,7 +296,9 @@ func (s *Service) libraries(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer s.discardLogin(r, in)
+	login := s.temporary(w, r, in)
+	defer login.end()
+	w = login
 	c, _, _, ok := s.prepare(w, r, in, chi.URLParam(r, "id"))
 	if !ok {
 		return
@@ -309,12 +311,9 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	saved := false
-	defer func() {
-		if !saved {
-			s.discardLogin(r, in)
-		}
-	}()
+	login := s.temporary(w, r, in)
+	defer login.end()
+	w = login
 	id := chi.URLParam(r, "id")
 	c, credential, backfill, ok := s.prepare(w, r, in, id)
 	if !ok {
@@ -350,9 +349,9 @@ func (s *Service) save(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
-	saved = true
+	login.keep()
 	if oldCredential != credential {
-		s.endReplaced(w, r, old, oldCredential)
+		s.signOut(w, r, old, oldCredential)
 	}
 	s.consumePlexGrant(in)
 	s.activity("save", c, nil)
@@ -422,7 +421,7 @@ func (s *Service) remove(w http.ResponseWriter, r *http.Request) {
 		s.storeError(w, err)
 		return
 	}
-	s.endReplaced(w, r, old, credential)
+	s.signOut(w, r, old, credential)
 	s.activity("delete", store.Connection{ID: id}, nil)
 	w.WriteHeader(http.StatusNoContent)
 }

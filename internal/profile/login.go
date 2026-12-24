@@ -27,12 +27,25 @@ func (l Login) Credential() string {
 	return string(data)
 }
 
+// deviceName tells logins apart in the server's device list.
+func (l Login) deviceName() string {
+	return "curatebrr " + strings.ToUpper(l.DeviceID[max(0, len(l.DeviceID)-6):])
+}
+
 // ParseLogin reports false for a credential supplied by someone else.
 func ParseLogin(credential string) (Login, bool) {
 	var l Login
 	err := json.Unmarshal([]byte(credential), &l)
 	return l, err == nil && headerValue(l.DeviceID) && guid.MatchString(l.UserID) && headerValue(l.Token)
 }
+
+// ActiveLoginError reports a login that may still work after a sign-out the
+// server did not confirm. Device is its name in the server's device list.
+type ActiveLoginError struct {
+	Device string
+}
+
+func (e *ActiveLoginError) Error() string { return "sign-out unconfirmed" }
 
 // LoginDevice prepares a Jellyfin or Emby device at a connection's address.
 func LoginDevice(address string, emby bool, timeout time.Duration, transport http.RoundTripper) (Device, error) {
@@ -51,6 +64,7 @@ func LoginDevice(address string, emby bool, timeout time.Duration, transport htt
 // this server and is never kept.
 func (d Device) SignIn(ctx context.Context, username, password string) (Login, error) {
 	d.ID = "curatebrr-" + strings.ToLower(rand.Text())
+	d.Name = Login{DeviceID: d.ID}.deviceName()
 	if strings.TrimSpace(username) == "" {
 		return Login{}, ErrInvalidProfile
 	}
@@ -71,8 +85,12 @@ func (d Device) SignIn(ctx context.Context, username, password string) (Login, e
 	return login, nil
 }
 
-// SignOut revokes a login on the server that issued it.
+// SignOut revokes a login on the server that issued it. An ActiveLoginError
+// means the server did not confirm.
 func (d Device) SignOut(ctx context.Context, login Login) error {
-	d.ID = login.DeviceID
-	return d.request(context.WithoutCancel(ctx), "Sessions/Logout", login.Token, map[string]string{}, nil)
+	d.ID, d.Name = login.DeviceID, login.deviceName()
+	if err := d.request(context.WithoutCancel(ctx), "Sessions/Logout", login.Token, map[string]string{}, nil); err != nil {
+		return errors.Join(&ActiveLoginError{Device: d.Name}, err)
+	}
+	return nil
 }

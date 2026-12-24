@@ -182,7 +182,7 @@ curatebrr sends the password to that server and never saves it. It keeps its own
 
 **Use HTTPS or a protected network path.** Plain HTTP exposes the password and login to anyone who can observe that traffic.
 
-To change the login, choose **Edit** and sign in again. curatebrr signs out of the login it replaces. Removing the connection signs out too. Its recorded plays are kept and return to History if you reconnect the server. If the server cannot be reached, curatebrr tells you to remove the old login there.
+To change the login, choose **Edit** and sign in again. curatebrr signs out of the login it replaces. Removing the connection signs out too. Its recorded plays are kept and return to History if you reconnect the server. If the server does not confirm a sign-out, including the one after **Next: select libraries**, curatebrr names the device to remove. In the server's dashboard, an administrator can open **Devices** and remove the device with that name.
 
 Connections saved before in-app sign-in keep working and still cover one profile. Choose **Edit** and sign in to cover every profile. curatebrr never signs out a token or key it did not create, so remove the old one in Jellyfin or Emby yourself.
 

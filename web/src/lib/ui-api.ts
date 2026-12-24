@@ -118,9 +118,11 @@ export type Mismatch = z.infer<typeof mismatchesSchema>["items"][number]
 export class APIRequestError extends Error {
   /** The HTTP status curatebrr answered with; unset when it did not answer. */
   readonly status?: number
-  constructor(message: string, options?: ErrorOptions & { status?: number }) {
+  readonly headers?: Headers
+  constructor(message: string, options?: ErrorOptions & { status?: number; headers?: Headers }) {
     super(message, options)
     this.status = options?.status
+    this.headers = options?.headers
   }
 }
 
@@ -167,7 +169,7 @@ export async function apiRequest(path: string, init?: RequestInit) {
         message = body.trim() || message
       }
     }
-    throw new APIRequestError(message, { status: response.status })
+    throw new APIRequestError(message, { status: response.status, headers: response.headers })
   }
   return response
 }

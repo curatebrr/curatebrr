@@ -10,7 +10,7 @@ import { AppLogo } from "@/components/app-logo"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { type InvalidateQueryFilters, useQuery, useQueryClient } from "@tanstack/react-query"
 import { KeyRound, Link as LinkIcon, Plus } from "lucide-react"
-import { useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react"
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { z } from "zod"
 import { Badge, Heading, Modal, QueryStatus } from "@/components/ui-common"
 import {
@@ -38,8 +38,32 @@ import { APIRequestError, apiRequest, jsonRequest } from "@/lib/ui-api"
 function isFileServer(kind: Connection["kind"]) {
   return kind === "jellyfin" || kind === "emby"
 }
-const previousLogin = (kind: Connection["kind"]) =>
-  `The previous ${kindLabels[kind]} login or key still works. Remove it in ${kindLabels[kind]} if you no longer need it.`
+
+type Server = Pick<Connection, "kind" | "url">
+
+function activeLogin(headers: Headers | undefined, { kind, url }: Server) {
+  if (!headers?.get("Curatebrr-Sign-Out")) return null
+  const name = kindLabels[kind]
+  const device = headers.get("Curatebrr-Sign-Out-Device")
+  return device
+    ? `${name} did not confirm that curatebrr signed out, so a login may still work. In the ${name} dashboard at ${url}, open Devices and remove “${device}”. Only a server administrator can do this.`
+    : `The previous ${name} login or key still works. Remove it in ${name} if you no longer need it.`
+}
+
+function ActiveLogins({ warnings, dismiss }: { warnings: string[]; dismiss: () => void }) {
+  return (
+    <div className="notice" role="alert">
+      <div className="wrap-anywhere" style={{ display: "grid", gap: 8 }}>
+        {warnings.map(warning => (
+          <p key={warning}>{warning}</p>
+        ))}
+      </div>
+      <button type="button" className="btn" onClick={dismiss}>
+        Dismiss
+      </button>
+    </div>
+  )
+}
 
 function wholeServerLogin(kind: Connection["kind"]) {
   return kind === "emby"
@@ -132,11 +156,13 @@ function ConnectionEditor({
   afterWrite,
   rowVersion,
   profileSignIn,
-  onNotice,
+  warnings,
+  warn,
 }: {
   connection: Connection | null
   profileSignIn: boolean
-  onNotice: (message: string) => void
+  warnings: ReactNode
+  warn: (message: string | null) => void
   onClose: () => void
   afterWrite: () => Promise<void>
   rowVersion?: string
@@ -265,6 +291,14 @@ function ConnectionEditor({
     setProfiles(available)
     setProfileId(current => (available.some(profile => profile.id === current) || savedProfile ? current : ""))
   }
+  async function send(path: string, init: RequestInit) {
+    try {
+      return await apiRequest(path, init)
+    } catch (cause) {
+      if (cause instanceof APIRequestError) warn(activeLogin(cause.headers, { kind, url }))
+      throw cause
+    }
+  }
   async function save() {
     const changedDefaults =
       defaultsEditable &&
@@ -277,7 +311,7 @@ function ConnectionEditor({
       setDefaultsError("choose a quality profile and root folder")
       return
     }
-    const response = await apiRequest(
+    const response = await send(
       connection ? `/api/connections/${encodeURIComponent(connection.id)}` : "/api/connections",
       jsonRequest(connection ? "PUT" : "POST", {
         ...input(),
@@ -289,11 +323,16 @@ function ConnectionEditor({
       setNotice("Waiting for Plex authorization. Authorize on Plex, then try again.")
       return
     }
-    if (connection && response.headers.get("Curatebrr-Sign-Out")) onNotice(previousLogin(connection.kind))
+    const replaced = connection && activeLogin(response.headers, connection)
+    warn(replaced)
     try {
       await afterWrite()
     } catch {
-      window.location.reload()
+      if (!replaced && !warnings) window.location.reload()
+      else {
+        warn("Connection saved. Reload this page to see the change.")
+        onClose()
+      }
       return
     }
     await client.invalidateQueries(afterConnectionWrite)
@@ -325,7 +364,8 @@ function ConnectionEditor({
       const discovery = connection
         ? `/api/connections/${encodeURIComponent(connection.id)}/${step}`
         : `/api/connections/${step}`
-      const response = await apiRequest(discovery, jsonRequest("POST", { ...input(), selectedLibraries: [] }))
+      const response = await send(discovery, jsonRequest("POST", { ...input(), selectedLibraries: [] }))
+      warn(activeLogin(response.headers, { kind, url }))
       if (response.status === 202) {
         setNotice("Waiting for Plex authorization. Authorize on Plex, then try again.")
         return
@@ -398,6 +438,7 @@ function ConnectionEditor({
         </>
       }
     >
+      {warnings}
       {error ? (
         <p className="notice status-error" role="alert">
           {error instanceof APIRequestError && error.status === 409 ? (
@@ -1035,7 +1076,11 @@ export function ConnectionsScreen() {
     void navigate({ search: {}, replace: true })
   }
   const [remove, setRemove] = useState<Connection | null>(null)
-  const [notice, setNotice] = useState("")
+  const [warnings, setWarnings] = useState<string[]>([])
+  function warn(message: string | null) {
+    if (message) setWarnings(current => [...current.filter(item => item !== message), message])
+  }
+  const activeLogins = warnings.length > 0 && <ActiveLogins warnings={warnings} dismiss={() => setWarnings([])} />
   const action = useAction(afterConnectionWrite)
   const showSources =
     rows?.some(item => !isMedia(item.kind)) ||
@@ -1045,14 +1090,7 @@ export function ConnectionsScreen() {
       <Heading title="Connections" description="Choose groups, outside sources and how each connection is used.">
         <div className="actions connection-actions">
           <ManageGroups />
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => {
-              setNotice("")
-              setEditor({ connection: null })
-            }}
-          >
+          <button type="button" className="btn primary" onClick={() => setEditor({ connection: null })}>
             <Plus className="icon" />
             Add connection
           </button>
@@ -1068,11 +1106,7 @@ export function ConnectionsScreen() {
         <QueryStatus pending={false} error={providers.error} retry={providers.refetch} />
       )}
       {action.feedback}
-      {notice && (
-        <p className="notice neutral" role="status">
-          {notice}
-        </p>
-      )}
+      {!activeEditor && activeLogins}
       {current &&
         rows &&
         (showSources ? [true, false] : [true]).map(media => (
@@ -1123,7 +1157,8 @@ export function ConnectionsScreen() {
           rowVersion={activeEditor.connection ? query.data?.version : undefined}
           afterWrite={afterWrite}
           profileSignIn={providers.data?.some(item => item.connectionId === activeEditor.connection?.id) ?? false}
-          onNotice={setNotice}
+          warnings={activeLogins}
+          warn={warn}
           onClose={closeEditor}
         />
       )}
@@ -1156,7 +1191,7 @@ export function ConnectionsScreen() {
                         `/api/connections/${encodeURIComponent(remove.id)}`,
                         jsonRequest("DELETE")
                       )
-                      setNotice(response.headers.get("Curatebrr-Sign-Out") ? previousLogin(remove.kind) : "")
+                      warn(activeLogin(response.headers, remove))
                       await afterWrite()
                     },
                     "Connection removed.",

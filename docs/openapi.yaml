@@ -2149,6 +2149,9 @@ paths:
       responses:
         "200":
           description: Media-server libraries and any known roots
+          headers:
+            Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+            Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
           content:
             application/json:
               schema:
@@ -2185,6 +2188,7 @@ paths:
           description: Updated metadata without credentials
           headers:
             Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+            Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
           content:
             application/json:
               schema: {$ref: "#/components/schemas/Connection"}
@@ -2205,6 +2209,7 @@ paths:
           description: Deleted
           headers:
             Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+            Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
         "401": {description: Sign in required}
         "403": {description: Cross-origin browser mutation refused}
         "404": {description: Connection not found}
@@ -2212,7 +2217,7 @@ paths:
     post:
       operationId: checkConnectionLogin
       summary: Check a Jellyfin or Emby login and list its libraries
-      description: Signs in with login, reads the profile and libraries, then signs out. Saves nothing.
+      description: Signs in with login, reads the profile and libraries, then signs out before responding. Saves nothing.
       security: [{session: []}, {apiKey: []}]
       requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
       responses:
@@ -2227,7 +2232,7 @@ paths:
     post:
       operationId: checkSavedConnectionLogin
       summary: Check a new login for a saved Jellyfin or Emby connection
-      description: Signs in with login, reads the profile and libraries, then signs out. The saved login stays unchanged.
+      description: Signs in with login, reads the profile and libraries, then signs out before responding. The saved login stays unchanged.
       security: [{session: []}, {apiKey: []}]
       requestBody: {$ref: "#/components/requestBodies/ConnectionInput"}
       responses:
@@ -2263,7 +2268,7 @@ paths:
     post:
       operationId: testConnection
       summary: Test a saved connection; optionally resolve a known Silo title at a mapped path
-      description: Jellyfin and Emby check authenticated server identity and version. Both also check the connected profile and return resolved false.
+      description: Jellyfin and Emby check authenticated server identity and version and return resolved false. The connected profile is also checked for every Emby connection and for a Jellyfin login curatebrr created. A supplied Jellyfin credential does not have its profile checked here, so a passing test does not show that the profile is still restricted.
       security: [{session: []}, {apiKey: []}]
       requestBody:
         required: true
@@ -2471,6 +2476,9 @@ components:
           schema: {type: array, items: {$ref: '#/components/schemas/HouseholdRequest'}}
     ConnectionLogin:
       description: The profile behind the login and the libraries it can use
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
       content:
         application/json:
           schema:
@@ -2483,6 +2491,9 @@ components:
                 items: {$ref: "#/components/schemas/Library"}
     ConnectionRequestFailed:
       description: Connection request failed. Silo non-2xx HTTP responses include the method, endpoint path, HTTP status and sanitized problem detail, with no credentials or query strings. Silo transport failures and malformed 2xx bodies may omit the method, endpoint or status. Jellyfin and Emby return a fixed denial for HTTP 401 or 403. Both also return this denial when a supplied credential does not belong to a restricted profile. Other upstream errors remain generic. A failed library listing never saves or changes a connection.
+      headers:
+        Curatebrr-Sign-Out: {$ref: "#/components/headers/SignOut"}
+        Curatebrr-Sign-Out-Device: {$ref: "#/components/headers/SignOutDevice"}
       content:
         application/json:
           schema:
@@ -3868,8 +3879,11 @@ components:
         apiKeySet: {type: boolean, description: Whether an integration API key exists; returned by /api/auth/me only}
   headers:
     SignOut:
-      description: Jellyfin and Emby only. Set to incomplete when the replaced or removed login still works because curatebrr did not create it or could not sign it out.
+      description: Jellyfin and Emby only. Set to incomplete when a login still works because curatebrr did not create it or the server did not confirm the sign-out. This covers a replaced or removed login and any login a request created without saving. Error responses can carry it too.
       schema: {type: string, enum: [incomplete]}
+    SignOutDevice:
+      description: Sent with Curatebrr-Sign-Out when curatebrr created the login. Names the device to remove in the server's device list, such as curatebrr K7Q2XA. Absent for a supplied credential.
+      schema: {type: string}
   requestBodies:
     JellyfinStart:
       required: true

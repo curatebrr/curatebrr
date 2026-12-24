@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -32,7 +33,10 @@ const (
 	secretFolder  = "22222222222222222222222222222222"
 )
 
-var tokenHeader = regexp.MustCompile(`Token="([^"]+)"`)
+var (
+	tokenHeader  = regexp.MustCompile(`Token="([^"]+)"`)
+	deviceHeader = regexp.MustCompile(` Device="([^"]+)"`)
+)
 
 // loginLab is one server with an administrator, a restricted viewer and
 // tokens that stop working once they sign out.
@@ -42,7 +46,13 @@ type loginLab struct {
 	users        map[string]string // name to profile ID
 	active       map[string]string // token to profile ID
 	issued       []string
+	devices      map[string]string // token to device name
 	refuseLogout bool
+	refuseViews  bool
+	otherServer  bool
+	db           *store.Store
+	log          bytes.Buffer
+	router       http.Handler
 }
 
 func (l *loginLab) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -66,7 +76,12 @@ func (l *loginLab) RoundTrip(r *http.Request) (*http.Response, error) {
 		token = fmt.Sprintf("issued-%d", len(l.issued))
 		l.issued = append(l.issued, token)
 		l.active[token] = id
-		return reply(http.StatusOK, map[string]any{"AccessToken": token, "ServerId": loginServer, "User": map[string]any{"Id": id, "ServerId": loginServer}})
+		l.devices[token] = deviceHeader.FindStringSubmatch(r.Header.Get("Authorization") + r.Header.Get("X-Emby-Authorization"))[1]
+		server := loginServer
+		if l.otherServer {
+			server = secretFolder
+		}
+		return reply(http.StatusOK, map[string]any{"AccessToken": token, "ServerId": server, "User": map[string]any{"Id": id, "ServerId": loginServer}})
 	}
 	id := l.active[token]
 	if id == "" {
@@ -91,9 +106,15 @@ func (l *loginLab) RoundTrip(r *http.Request) (*http.Response, error) {
 		return reply(http.StatusOK, map[string]any{"Id": id, "ServerId": loginServer, "Name": name,
 			"Policy": map[string]any{"IsAdministrator": admin, "EnableAllFolders": admin, "EnabledFolders": []string{filmsFolder}}})
 	case "UserViews", "Users/" + id + "/Views":
+		if l.refuseViews {
+			return reply(http.StatusServiceUnavailable, nil)
+		}
 		return reply(http.StatusOK, map[string]any{"Items": folders})
 	case "Library/MediaFolders":
 		require.True(l.t, admin)
+		if l.refuseViews {
+			return reply(http.StatusServiceUnavailable, nil)
+		}
 		folders = append(folders, map[string]string{"Id": secretFolder, "Guid": secretFolder, "ServerId": loginServer, "Name": "Secret", "Type": "CollectionFolder"})
 		return reply(http.StatusOK, map[string]any{"Items": folders})
 	}
@@ -111,41 +132,53 @@ func (l *loginLab) tokens() []string {
 	return active
 }
 
+func newLoginLab(t *testing.T, kind string) *loginLab {
+	lab := &loginLab{t: t, kind: kind, users: map[string]string{"keeper": strings.Repeat("b", 32), "Mara": strings.Repeat("c", 32)}, devices: map[string]string{}}
+	lab.active = map[string]string{"supplied": lab.users["Mara"]}
+	db, err := storetest.Open(t.Context(), filepath.Join(t.TempDir(), "login.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	lab.db = db
+	logger := zerolog.New(&lab.log)
+	remote := connections.HTTPRemote{Transport: lab, JellyfinTimeout: time.Second, EmbyTimeout: time.Second}
+	lab.router = connections.New(db, remote, logger, connections.WithHealth(health.New(db, "", logger, lab))).Routes()
+	return lab
+}
+
+func (l *loginLab) send(method, target string, fields map[string]any, want int) *httptest.ResponseRecorder {
+	l.t.Helper()
+	body := map[string]any{"kind": l.kind, "name": "Lab", "url": "https://lab.invalid/base", "uses": map[string]bool{"playback": true}, "selectedLibraries": []string{}}
+	maps.Copy(body, fields)
+	data, err := json.Marshal(body)
+	require.NoError(l.t, err)
+	w := l.request(method, target, string(data))
+	require.Equal(l.t, want, w.Code, w.Body)
+	for _, secret := range append([]string{loginPassword, "supplied", `"token"`}, l.issued...) {
+		require.NotContains(l.t, w.Body.String(), secret)
+		require.NotContains(l.t, fmt.Sprint(w.Header()), secret)
+		require.NotContains(l.t, l.log.String(), secret)
+	}
+	return w
+}
+
+func (l *loginLab) request(method, target, body string) *httptest.ResponseRecorder {
+	w := httptest.NewRecorder()
+	request := httptest.NewRequestWithContext(l.t.Context(), method, target, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	l.router.ServeHTTP(w, request)
+	return w
+}
+
+func login(name, password string) map[string]string {
+	return map[string]string{"username": name, "password": password}
+}
+
 func TestConnectionLogin(t *testing.T) {
 	for _, kind := range []string{"jellyfin", "emby"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			keeper, mara := strings.Repeat("b", 32), strings.Repeat("c", 32)
-			lab := &loginLab{t: t, kind: kind, users: map[string]string{"keeper": keeper, "Mara": mara}, active: map[string]string{"supplied": mara}}
-			db, err := storetest.Open(ctx, filepath.Join(t.TempDir(), "login.db"))
-			require.NoError(t, err)
-			t.Cleanup(func() { require.NoError(t, db.Close()) })
-			var log bytes.Buffer
-			logger := zerolog.New(&log)
-			remote := connections.HTTPRemote{Transport: lab, JellyfinTimeout: time.Second, EmbyTimeout: time.Second}
-			router := connections.New(db, remote, logger, connections.WithHealth(health.New(db, "", logger, lab))).Routes()
-			send := func(method, target string, fields map[string]any, want int) *httptest.ResponseRecorder {
-				t.Helper()
-				body := map[string]any{"kind": kind, "name": "Lab", "url": "https://lab.invalid/base", "uses": map[string]bool{"playback": true}, "selectedLibraries": []string{}}
-				for key, value := range fields {
-					body[key] = value
-				}
-				data, err := json.Marshal(body)
-				require.NoError(t, err)
-				w := httptest.NewRecorder()
-				request := httptest.NewRequestWithContext(ctx, method, target, bytes.NewReader(data))
-				request.Header.Set("Content-Type", "application/json")
-				router.ServeHTTP(w, request)
-				require.Equal(t, want, w.Code, w.Body)
-				for _, secret := range append([]string{loginPassword, "supplied", `"token"`}, lab.issued...) {
-					require.NotContains(t, w.Body.String(), secret)
-					require.NotContains(t, log.String(), secret)
-				}
-				return w
-			}
-			login := func(name, password string) map[string]string {
-				return map[string]string{"username": name, "password": password}
-			}
+			lab := newLoginLab(t, kind)
+			db, log, send, mara := lab.db, &lab.log, lab.send, lab.users["Mara"]
 			check := func(target, name string) (store.Account, map[string]string) {
 				t.Helper()
 				var result struct {
@@ -219,6 +252,7 @@ func TestConnectionLogin(t *testing.T) {
 			require.Equal(t, []string{"supplied"}, lab.tokens())
 			w = send("PUT", address, map[string]any{"login": login("keeper", loginPassword)}, 200)
 			require.Equal(t, "incomplete", w.Header().Get("Curatebrr-Sign-Out"))
+			require.Empty(t, w.Header().Get("Curatebrr-Sign-Out-Device"))
 			require.Contains(t, lab.tokens(), "supplied", "a supplied credential is never signed out")
 
 			lab.refuseLogout = true
@@ -232,9 +266,87 @@ func TestConnectionLogin(t *testing.T) {
 			require.NotContains(t, lab.tokens(), current, "removal signs out")
 
 			require.NoError(t, json.Unmarshal(send("POST", "/", map[string]any{"credential": supplied}, 201).Body.Bytes(), &saved))
+			lab.users["keeper"] = mara
+			w = lab.request("POST", "/"+saved.ID+"/test", "{}")
+			if kind == "jellyfin" {
+				require.Equal(t, http.StatusOK, w.Code, "a supplied token's profile is not checked")
+			} else {
+				require.Equal(t, http.StatusBadGateway, w.Code, "Emby checks the profile is still restricted")
+			}
 			w = send("DELETE", "/"+saved.ID, nil, 204)
 			require.Equal(t, "incomplete", w.Header().Get("Curatebrr-Sign-Out"))
 			require.Contains(t, lab.tokens(), "supplied")
+		})
+	}
+}
+
+// A login the server will not end must be named in the same response, because
+// nothing in curatebrr can sign it out later.
+func TestUnconfirmedSignOut(t *testing.T) {
+	for _, kind := range []string{"jellyfin", "emby"} {
+		t.Run(kind, func(t *testing.T) {
+			lab := newLoginLab(t, kind)
+			keeper := map[string]any{"login": login("keeper", loginPassword)}
+			var saved store.Connection
+			require.NoError(t, json.Unmarshal(lab.send("POST", "/", keeper, 201).Body.Bytes(), &saved))
+			address, current := "/"+saved.ID, lab.issued[0]
+			with := func(key string, value any) map[string]any {
+				return map[string]any{"login": keeper["login"], key: value}
+			}
+			unknown := with("selectedLibraries", []string{"unknown"})
+			for _, test := range []struct {
+				name, method, target string
+				fields               map[string]any
+				want                 int
+				fault                *bool
+			}{
+				{"check a new login", "POST", "/sign-in", keeper, 200, nil},
+				{"check a replacement", "POST", address + "/sign-in", keeper, 200, nil},
+				{"list libraries", "POST", "/libraries", keeper, 200, nil},
+				{"list saved libraries", "POST", address + "/libraries", keeper, 200, nil},
+				{"check fails", "POST", "/sign-in", keeper, 502, &lab.refuseViews},
+				{"libraries fail", "POST", address + "/libraries", keeper, 502, &lab.refuseViews},
+				{"new save fails", "POST", "/", unknown, 400, nil},
+				{"edit fails", "PUT", address, unknown, 400, nil},
+				{"edit conflicts", "PUT", address, with("groupVersion", "stale"), 409, nil},
+				{"new save conflicts", "POST", "/", with("groupVersion", "stale"), 409, nil},
+				{"unusable sign-in", "POST", "/sign-in", keeper, 502, &lab.otherServer},
+			} {
+				t.Run(test.name, func(t *testing.T) {
+					if test.fault != nil {
+						*test.fault = true
+						defer func() { *test.fault = false }()
+					}
+					before := lab.tokens()
+					w := lab.send(test.method, test.target, test.fields, test.want)
+					require.Empty(t, w.Header().Get("Curatebrr-Sign-Out"))
+					require.Empty(t, w.Header().Get("Curatebrr-Sign-Out-Device"))
+					require.Equal(t, before, lab.tokens())
+
+					lab.refuseLogout = true
+					defer func() { lab.refuseLogout = false }()
+					w = lab.send(test.method, test.target, test.fields, test.want)
+					left := lab.issued[len(lab.issued)-1]
+					require.Contains(t, lab.tokens(), left)
+					require.Equal(t, "incomplete", w.Header().Get("Curatebrr-Sign-Out"))
+					require.Equal(t, lab.devices[left], w.Header().Get("Curatebrr-Sign-Out-Device"))
+					require.Contains(t, lab.log.String(), "Media server sign-out unconfirmed")
+					delete(lab.active, left)
+				})
+			}
+			require.Equal(t, []string{"supplied", current}, lab.tokens(), "the saved login is untouched")
+			names := map[string]bool{}
+			for _, device := range lab.devices {
+				names[device] = true
+			}
+			require.Len(t, names, len(lab.issued), "each login has its own device name")
+
+			lab.refuseLogout = true
+			w := lab.send("PUT", address, keeper, 200)
+			require.Equal(t, lab.devices[current], w.Header().Get("Curatebrr-Sign-Out-Device"), "the replaced login is named, not the saved one")
+			current = lab.issued[len(lab.issued)-1]
+			w = lab.send("DELETE", address, nil, 204)
+			require.Equal(t, lab.devices[current], w.Header().Get("Curatebrr-Sign-Out-Device"))
 		})
 	}
 }
