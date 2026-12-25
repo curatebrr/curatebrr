@@ -646,7 +646,7 @@ Play stats covers one period for the whole page (7, 30 or 90 days, 1 year or all
 
 Now playing, Recently played, History, individual plays on title pages and the latest viewer on a request show the linked curatebrr username. Without a link they show the username from the media server. Unlinking restores that name even on older plays. A manually grouped person still has one summary row under the name the owner chose.
 
-A person joins viewers across Plex, Silo, Jellyfin and Emby so Play stats, Home and History count them once. Linking your own Plex account, Silo profiles, or Jellyfin and Emby profiles from Account forms your person (see Sign-in and connections); the owner can also join and separate viewers through `/api/people`. Users lists the people linked by sign-in. Joining or separating never changes a stored play.
+A person joins viewers across Plex, Silo, Jellyfin and Emby so Play stats, Home and History count them once. Linking your own Plex account, Silo account, or Jellyfin and Emby profiles from Account forms your person (see Sign-in and connections); a Silo Quick Connect profile link signs in only and forms no person. The owner can also join and separate viewers through `/api/people`. Users lists the people linked by sign-in. Joining or separating never changes a stored play.
 
 Add a Tautulli connection and choose **Import history** to bring older Plex plays into the same list. Imports reconcile source pages after interruptions and support **Run again** without duplicating plays. See [the Tautulli import reference](docs/tautulli-import.md).
 
