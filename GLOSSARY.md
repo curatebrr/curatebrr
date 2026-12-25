@@ -1,169 +1,167 @@
 # curatebrr
 
-curatebrr keeps the media servers, Plex and Silo, and the arrs that feed them in agreement, and will later build curated playlists and collections from that shared picture.
+Shared domain terms for curatebrr UI copy, documentation and API design.
 
-## Language
-
-### Groups
+## Groups
 
 **Group**
-Requests, Playback or Refreshes. The owner chooses groups independently and can turn individual options on or off.
+Requests, Playback or Refreshes. The owner enables groups independently and toggles individual options.
 
 **Use**
-Permission for one connection to participate in a group or in Recently added. Pause suspends work for the connection without clearing its uses.
+Permission for one connection to participate in a group or in Recently added. Pausing suspends work without clearing saved uses.
 
 **Needs setup**
-A selected feature lacks a required connection or setting. A temporary outage leaves the selection and navigation intact.
+A selected feature lacks a required connection or setting. Temporary outages leave selections and navigation intact.
 
-### Access
+## Access
 
 **Owner**
-The local user who administers curatebrr. A linked Plex account or Jellyfin, Emby or Silo profile can identify that user at sign-in. A viewer or person records playback identity and grants no access.
+The local user who administers curatebrr. May sign in with a local password, linked Plex account, or linked Jellyfin, Emby or Silo profile.
 
 **Requester**
-A local account created by the owner with separate permissions to request movies and TV. A requester can see their own decisions and availability. A viewer or person never grants these permissions.
+A local account created by the owner with separate movie and TV request permissions and private access to their own requests and availability.
 
 **Household default**
-The owner-selected lookup connection for movies or TV. A matching request rule can send the request to another destination.
+The owner-selected lookup connection for movies or TV. A matching request rule can route the request elsewhere.
 
-### Library
+## Library
 
-**Media server**:
-One installation of an app that presents titles to viewers, such as a Plex server. curatebrr can connect to several Plex, Silo, Jellyfin and Emby installations at once. Jellyfin and Emby support health checks, selected file refreshes, video request confirmation and optional profile sign-in.
+**Media server**
+One installation of Plex, Silo, Jellyfin or Emby.
 _Avoid_: server, player, instance
 
-**Plex GUID**:
-A Plex metadata identity such as `plex://movie/…`, `plex://show/…` or `plex://album/…`. It identifies a title rather than a file, version or server-local ratingKey.
+**Plex GUID**
+A Plex metadata identity such as `plex://movie/...`, `plex://show/...` or `plex://album/...`. Identifies a title rather than a file or local ratingKey.
 _Avoid_: ratingKey, file identity
 
-**Arr**:
-A media acquisition app from the *arr family, such as Radarr, Sonarr, Lidarr, Chaptarr or Whisparr, that decides which file belongs to a title.
+**Arr**
+A media acquisition app from the *arr family (Radarr, Sonarr, Lidarr) that decides which file belongs to a title.
 _Avoid_: PVR, starr app, downloader
 
-**Library**:
-A media server's own grouping of titles, such as Movies or TV, which curatebrr reads to learn what that media server has.
+**Library**
+A media server's own grouping of titles, such as Movies or TV.
 _Avoid_: section
 
-**Selected library**:
-A library chosen on one media server. Plex and Silo selections determine refresh and comparison coverage. Jellyfin and Emby selections store collection IDs. Dispatch checks the visible item or physical folder for each mapped file at delivery time. Emby uses the library GUID for permissions and the folder item ID for queries. A selection binds that item ID to the server and library GUID so a replacement cannot inherit it.
+**Selected library**
+A library chosen on one media server to receive refreshes, playback recording or comparison coverage.
 _Avoid_: managed section
 
-**Path mapping**:
-A rule, set for one media server, that turns an arr's path into the path that media server sees for the same folder. Without one, the paths are the same.
+**Path mapping**
+A per-media-server prefix rule converting an arr path into the path that media server sees.
 _Avoid_: rewrite, remote path
 
-**Title**:
-A single work that an arr manages and a media server presents, such as a movie or a show.
+**Title**
+A single work an arr manages and a media server presents, such as a movie, show or album.
 _Avoid_: item, media, entry
 
-**Current file**:
-The file an arr says belongs to a title, or to one of its episodes, right now.
+**Current file**
+The file an arr currently assigns to a title or episode.
 _Avoid_: latest file, new file
 
-**Import**:
-An arr placing a file as a title's current file, whether the title is new or the file is an upgrade.
+**Import**
+An arr placing a file as a title's current file, whether new or an upgrade.
 _Avoid_: download, grab
 
-**Removal**:
-An arr deleting a title's current file, or the title itself, without placing a replacement.
+**Removal**
+An arr deleting a title's current file or the title itself without a replacement.
 _Avoid_: delete, cleanup
 
-**Rename**:
-An arr changing the path of a title's current file or its containing folder without importing a replacement.
+**Rename**
+An arr changing the path of a current file or its folder without importing a replacement.
 _Avoid_: import, upgrade
 
-### Agreement
+## Agreement
 
-**Targeted refresh**:
-Asking a media server to look again at one title's containing folder, such as a movie or season folder.
+**Targeted refresh**
+Asking a media server to re-check one title's folder or changed file without a full library scan.
 _Avoid_: scan, partial scan, autoscan
 
-**Quiet period**:
-A trailing period without a new event for a folder before its targeted refresh.
+**Quiet period**
+A trailing period without new activity for a folder before its targeted refresh runs.
 _Avoid_: fixed delay, debounce window
 
-**Held refresh**:
-A targeted refresh curatebrr owes a media server but is keeping back, because the media server or the storage it reads is unreachable.
+**Held refresh**
+A targeted refresh kept back because the media server or storage anchor is unavailable.
 _Avoid_: queued, pending, deferred
 
-**Anchor**:
-An optional file on shared storage whose presence indicates that the storage is connected.
+**Anchor**
+An optional marker file on shared storage whose presence confirms the mount is available.
 _Avoid_: sentinel, canary, mount check
 
-**Confirmation**:
+**Confirmation**
 Evidence from a media server's API that it reflects an arr's current file or removal.
 _Avoid_: verification, check
 
-**Pass**:
-A scheduled check for confirmation of unconfirmed refreshes.
+**Pass**
+A scheduled check confirming unconfirmed refreshes.
 _Avoid_: confirmation timeout
 
-**Album confirmation**:
-Evidence that a Plex server's selected music libraries hold every expected track of a Lidarr-imported release group.
+**Album confirmation**
+Evidence that selected Plex music libraries hold every expected track of a Lidarr-imported release group.
 _Avoid_: album arrival, album scan
 
-**Backfill**:
+**Backfill**
 The initial import of a new or replaced arr connection's current library state.
 _Avoid_: initial scan
 
-**Mismatch**:
-A title whose current file in the arr differs from what one media server has. A title can be a mismatch on one media server and confirmed on another.
+**Mismatch**
+A title whose current file in an arr differs from what a media server reports.
 _Avoid_: drift, desync, out of sync
 
-**Request rule**:
-An ordered condition that selects an arr connection and optionally a quality profile, root folder and tags for a movie, series or music request.
+**Request rule**
+An ordered condition selecting an arr connection and optional quality profile, root folder and tags.
 
-**Request tag**:
-An existing tag on the selected arr, identified by its ID and label on that connection generation. A request combines rule tags with the owner’s selections and keeps existing tags.
+**Request tag**
+An existing tag on the selected arr combined with rule tags during a request.
 
-**Request choice**:
-An owner-defined label for a group of request rules, such as a preferred quality. A request uses the first matching rule with that label. Automatic routing uses rules without a label.
+**Request choice**
+An owner-defined label grouping request rules (such as a quality preference). Unlabeled rules run automatically.
 
-**Request defaults**:
-The quality profile, root folder and applicable availability setting saved for one arr connection.
+**Request defaults**
+The saved quality profile, root folder and availability defaults for one arr connection.
 _Avoid_: global defaults, server settings
 
-**Anime defaults**:
-The Sonarr request settings saved for anime series on one connection.
+**Anime defaults**
+The saved Sonarr request settings for anime series on one connection.
 _Avoid_: anime profile, anime connection
 
-**TMDB collection**:
-A movie franchise grouped by TMDB, such as Star Wars. It is distinct from a curated collection assembled on a media server.
+**TMDB collection**
+A movie franchise grouped by TMDB, distinct from a curated media-server collection.
 _Avoid_: curated collection, playlist
 
-### Playing
+## Playing
 
-**Viewer**:
-One Plex account or one Silo user profile that plays titles on one media server. The interface calls a viewer a user. The code and API use viewer.
+**Viewer**
+One Plex account or one Silo, Jellyfin or Emby user profile that plays titles on one media server. The UI calls a viewer a user; code and API use viewer.
 _Avoid_: account, watcher
 
-**Person**:
-A human represented by viewers joined across media servers. Play stats count a person once. A user's linked accounts form their person; otherwise only the owner joins viewers. curatebrr suggests viewers whose names match and never joins them itself.
+**Person**
+A human represented by viewers joined across media servers so Play stats counts them once. Formed automatically by linked accounts or manually by the owner.
 _Avoid_: user, profile, household member
 
-**Linked account**:
-An identity a signed-in user proves they control. Plex covers one account across its accessible servers. A Silo account link covers the chosen profiles as viewers and signs nobody in. A Silo profile link covers one profile, approved with Quick Connect, and only signs in. Jellyfin and Emby each cover one profile per installation. Their identity is the provider, server ID and profile ID together. A linked sign-in opens the existing local account with its current access. curatebrr keeps no user login token.
+**Linked account**
+An external identity a signed-in user proved they control, stored without keeping a user token. Plex links sign in and group viewers; Silo account links group viewers only; Silo Quick Connect profile links sign in only; Jellyfin and Emby profile links do both.
 _Avoid_: connection, Plex login, Silo login
 
-**Connection login**:
-The device login curatebrr creates when the owner signs in to a Jellyfin or Emby connection. It decides whose playback the connection covers. curatebrr signs it out when it is replaced or removed. Each one has its own device name on the server. A linked account is separate and grants the connection nothing.
+**Connection login**
+The dedicated device login curatebrr creates when signing in to a Jellyfin or Emby connection, which determines playback coverage and is signed out on replace or removal.
 _Avoid_: session token, linked account
 
-**Stream**:
-A title playing on a media server right now, for one viewer on one player.
+**Stream**
+A title playing right now for one viewer on one player.
 _Avoid_: session, activity, now playing item
 
-**Play**:
-The stored record of one ended stream, including its viewer, title, start, end, play duration, paused time, progress and play method. Imported Tautulli plays are plays too.
+**Play**
+The stored record of one ended stream (including imported Tautulli plays).
 _Avoid_: history entry, scrobble, view
 
-**Play duration**:
-Time spent playing a track, episode or movie. It can differ from both the runtime and the final position.
+**Play duration**
+Measured time spent playing a track, episode or movie, distinct from runtime and final position.
 _Avoid_: time watched, watch time
 
-**Completed**:
-A play that the playback source or recorder marks complete.
+**Completed**
+A play marked complete by the playback source or recorder.
 _Avoid_: watched, finished, seen, viewed
 
-**Watched**:
-The movie and TV request stage for completed playback and the heading for play history on those title pages.
+**Watched**
+The movie and TV request stage for completed playback, and the play-history heading on title pages.

@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: curatebrr
-  version: 0.1.0
+  version: 0.2.1
   description: |
     Each path is relative to the configured baseUrl. For /curatebrr/ use
     /curatebrr/health and /curatebrr/api/events. The publicURL setting
@@ -30,7 +30,7 @@ info:
     and tmdbImages. A disabled source supplies no remote image URLs, including
     on saved records. The header reflects saved settings, including on preview.
 
-    Jellyfin and Emby profile routes reject API keys. Owners and enabled
+    Jellyfin, Emby and Silo profile routes reject API keys. Owners and enabled
     requesters link only their own profiles under /auth/profiles. A fresh
     proof of the exact installation and profile can sign in the linked local
     user. No account is created and local permissions and approvals stay in
@@ -1654,7 +1654,7 @@ paths:
   /auth/profiles:
     get:
       operationId: listOwnProfiles
-      summary: List only the current owner's or enabled requester's Jellyfin and Emby links
+      summary: List only the current owner's or enabled requester's Jellyfin, Emby and Silo profile links
       security: [{session: []}]
       responses:
         "200":
@@ -2005,7 +2005,7 @@ paths:
     post:
       operationId: startAccountLink
       summary: Start signing in to Plex or Silo to link that account to the current user
-      description: Bound to this owner session. Plex and Silo each replace the previous link of the same kind. Use /auth/profiles for Jellyfin and Emby.
+      description: Bound to this owner session. Plex and Silo each replace the previous link of the same kind. Use /auth/profiles for Jellyfin, Emby and Silo sign-in profiles.
       security: [{session: []}]
       parameters:
         - {in: path, name: kind, required: true, schema: {type: string, enum: [plex, silo]}}
@@ -2444,7 +2444,7 @@ components:
         application/json:
           schema: {$ref: "#/components/schemas/ProfileError"}
     ProfileRateLimited:
-      description: Jellyfin and Emby share 10 starts per minute across linking and sign-in. Retry in a minute.
+      description: Jellyfin, Emby and Silo share 10 starts per minute across linking and sign-in. Retry in a minute.
       content:
         application/json:
           schema: {$ref: "#/components/schemas/ProfileError"}
@@ -2732,7 +2732,7 @@ components:
       type: string
       minLength: 1
       description: >-
-        Public label unique within Jellyfin or Emby after Unicode case folding.
+        Public label unique within Jellyfin, Emby or Silo after Unicode case folding.
         Start with a Unicode letter or decimal digit. Continue with letters,
         combining marks, decimal digits, single spaces, hyphens, underscores
         or straight or curly apostrophes. Omit private details. URLs, controls
