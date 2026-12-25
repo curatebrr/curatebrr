@@ -17,7 +17,7 @@ Current release: [v0.2.1](https://github.com/curatebrr/curatebrr/releases/tag/v0
 | Service | Requests | Targeted refreshes | Video confirmation | Daily compare | Playback and stats | Profile sign-in |
 | --- | --- | --- | --- | --- | --- | --- |
 | Plex | No | Folder refresh | Path and size, music albums | Yes | Live streams and Tautulli import | Owner OAuth PIN |
-| Silo | No | Folder refresh | Path presence (priority) | Yes | Ended-play history | Quick Connect and account pairing |
+| Silo | No | Folder refresh | Path presence (priority) | Yes | Live streams and ended-play history | Quick Connect |
 | Jellyfin | No | Exact file `Modified` | Path and size | No | Live streams | Quick Connect |
 | Emby | No | Exact item refresh or `Modified` | Path and size | No | Live streams (paused completion) | Username and password |
 | Radarr and Sonarr | Movies and TV | Webhooks and 15m safety poll | Current files | Yes | No | No |

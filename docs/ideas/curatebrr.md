@@ -4,7 +4,7 @@ curatebrr coordinates Plex, Silo, Jellyfin and Emby with Radarr, Sonarr and Lida
 
 ## Why
 
-An arr can upgrade or move a file while a media server still points to the old one, leaving viewers to hit playback failures. curatebrr checks affected titles through each app's API so mismatches surface immediately, without walking media files or forcing full library scans.
+An arr can upgrade or move a file while a media server still points to the old one, leaving viewers to hit playback failures. curatebrr checks affected titles through each app's API so mismatches surface on confirmation passes instead of going unnoticed, without walking media files or forcing full library scans.
 
 ## Current scope
 
