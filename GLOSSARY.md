@@ -1,6 +1,6 @@
 # curatebrr
 
-curatebrr keeps the media servers, Plex and Silo, and the arrs that feed them in agreement, and will later build curated playlists and collections from that shared picture.
+curatebrr keeps the media servers (Plex, Silo, Jellyfin and Emby) and the arrs that feed them in agreement, and will later build curated playlists and collections from that shared picture.
 
 ## Language
 
@@ -29,7 +29,7 @@ The owner-selected lookup connection for movies or TV. A matching request rule c
 ### Library
 
 **Media server**:
-One installation of an app that presents titles to viewers, such as a Plex server. curatebrr can connect to several Plex, Silo, Jellyfin and Emby installations at once. Jellyfin and Emby support health checks, selected file refreshes, video request confirmation and optional profile sign-in.
+One installation of an app that presents titles to viewers, such as a Plex server. curatebrr can connect to several Plex, Silo, Jellyfin and Emby installations at once. Jellyfin and Emby support health checks, selected file refreshes, video request confirmation, playback tracking and optional profile sign-in.
 _Avoid_: server, player, instance
 
 **Plex GUID**:
@@ -134,7 +134,7 @@ _Avoid_: curated collection, playlist
 ### Playing
 
 **Viewer**:
-One Plex account or one Silo user profile that plays titles on one media server. The interface calls a viewer a user. The code and API use viewer.
+One Plex account or one Silo, Jellyfin or Emby user profile that plays titles on one media server. The interface calls a viewer a user. The code and API use viewer.
 _Avoid_: account, watcher
 
 **Person**:
