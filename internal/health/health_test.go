@@ -790,6 +790,22 @@ func TestUnchangedAvailabilityDoesNotWakeDispatcher(t *testing.T) {
 	require.Equal(t, 1, db.saves)
 }
 
+func TestSiloStartupStillProbesCapabilitiesAfterReachabilityRecovers(t *testing.T) {
+	db, c := newStore()
+	db.states[c.ID] = store.ServerHealth{ConnectionID: c.ID, Revision: c.Revision, Failures: 1}
+	var requests []string
+	s := health.New(db, "/anchor", zerolog.Nop(), transport(func(r *http.Request) (*http.Response, error) {
+		requests = append(requests, r.URL.Path)
+		body := `{"server_id":"test","server_version":"1353"}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}), health.WithStat(present))
+	for range 3 {
+		require.NoError(t, s.Check(t.Context()))
+	}
+	require.Equal(t, []string{"/api/v2/system/identity", "/api/v2/system/info"}, requests)
+	require.Equal(t, "1353", db.state(c.ID).Build)
+}
+
 func TestRealRefreshProvesCapabilityWithoutInventingProbeScan(t *testing.T) {
 	db, c := newStore()
 	var requests []string
