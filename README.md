@@ -12,7 +12,7 @@ Curated playlists and collections (from list services such as Trakt and MDBList)
 
 ## Status
 
-Current release: [v0.2.1](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.1).
+Current release: [v0.2.2](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.2).
 
 | Service | Requests | Targeted refreshes | Video confirmation | Daily compare | Playback and stats | Profile sign-in |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -29,11 +29,11 @@ Release archives and container images target Linux on AMD64 and embed the web UI
 
 ### Linux archive
 
-Download `curatebrr_0.2.1_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.1 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.1) into an empty directory and verify the checksum before running:
+Download `curatebrr_0.2.2_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.2 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.2) into an empty directory and verify the checksum before running:
 
 ```sh
 sha256sum -c checksums.txt &&
-  tar -xzf curatebrr_0.2.1_linux_amd64.tar.gz &&
+  tar -xzf curatebrr_0.2.2_linux_amd64.tar.gz &&
   ./curatebrr --version &&
   ./curatebrr --config-dir "$PWD/config" serve
 ```
@@ -45,7 +45,7 @@ If Docker reports `unauthorized`, sign in to `ghcr.io` with an account that can 
 ```sh
 volume=$(docker volume create) &&
   echo "$volume" &&
-  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.1
+  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.2
 ```
 
 Docker stores configuration and SQLite data in `/config` and listens on `0.0.0.0:7477` inside the container. Persist `/config` across restarts.
@@ -54,7 +54,7 @@ Docker stores configuration and SQLite data in `/config` and listens on `0.0.0.0
 
 1. Open `http://127.0.0.1:7477/` and create the owner account with a password of at least 12 characters. Setup closes as soon as the owner exists.
 2. Choose any combination of **Requests**, **Playback** and **Refreshes**, then continue. You can change selections later under **Connections → Manage groups**.
-3. Check `http://127.0.0.1:7477/health` to confirm `{"status":"ok","version":"v0.2.1"}`.
+3. Check `http://127.0.0.1:7477/health` to confirm `{"status":"ok","version":"v0.2.2"}`.
 
 ## How it works
 
@@ -76,6 +76,7 @@ See [docs/groups.md](docs/groups.md) for group rules and [docs/outside-sources.m
 - **Webhooks and polling.** Configure Radarr, Sonarr and Lidarr webhooks to POST to `/webhooks/arr/{connectionId}` with per-connection basic auth set in **Connections**. Radarr and Sonarr also run a 15-minute safety poll for dropped webhooks; whole-title deletes and Lidarr refreshes require webhooks.
 - **Quiet period and dispatch.** Each folder waits for a trailing quiet period (2 minutes by default) before dispatch. Plex and Silo receive folder refreshes; Jellyfin and Emby verify selected library coverage and receive file-level updates.
 - **Confirmation and daily compare.** Hourly passes confirm video imports, upgrades, renames and removals (one pass, one retry, one more pass, then **Mismatches** and optional Discord alerts). Daily comparison checks Radarr and Sonarr against selected Plex and Silo video libraries outside the 02:00 to 05:00 local window. Lidarr imports confirm album completion against selected Plex music libraries.
+- **Slow confirmations.** If a video lookup times out, curatebrr leaves the folder pending and checks whether the server still responds. Folders that need the same listing share one read per pass. Each folder keeps its own result.
 - **Storage anchor.** Set `anchorPath` to a marker file on shared storage to hold refreshes automatically if that mount disappears. Held refreshes persist in SQLite and resume when the anchor and server recover.
 
 ### Playback and users
