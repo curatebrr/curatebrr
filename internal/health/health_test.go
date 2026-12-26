@@ -933,3 +933,23 @@ func TestMonitorKeepsThirtySecondCadenceWhileAnotherServerWaits(t *testing.T) {
 		t.Fatal("shutdown did not join monitor workers")
 	}
 }
+
+func TestSiloRecoversWithUnavailableSample(t *testing.T) {
+	db, c := newStore()
+	db.states[c.ID] = store.ServerHealth{ConnectionID: c.ID, Revision: c.Revision, Unhealthy: true, Failures: 3, OutageID: "down", ProbeTitleID: "movie-tmdb-1", ItemFiles: true, ItemFilesStatus: "proven"}
+	s := health.New(db, "/anchor", zerolog.Nop(), transport(func(r *http.Request) (*http.Response, error) {
+		if strings.Contains(r.URL.Path, "/catalog/") {
+			return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"server_id":"test","server_version":"1353"}`))}, nil
+	}), health.WithStat(present))
+	require.NoError(t, s.Check(t.Context()))
+	require.False(t, db.state(c.ID).Unhealthy)
+	require.NoError(t, s.Check(t.Context()))
+	h := db.state(c.ID)
+	require.False(t, h.Unhealthy)
+	require.Zero(t, h.Failures)
+	require.False(t, h.ItemFiles)
+	require.Equal(t, "unproven", h.ItemFilesStatus)
+	require.Equal(t, "movie-tmdb-1", h.ProbeTitleID)
+}

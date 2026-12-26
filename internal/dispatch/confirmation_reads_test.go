@@ -74,6 +74,7 @@ func TestPlexConfirmationSharesListingButChecksEachFolder(t *testing.T) {
 
 func TestSiloConfirmationSharesTitle(t *testing.T) {
 	f, _ := seasonFolders(t, "silo")
+	f.files[0].Size++
 	require.NoError(t, f.service.Pass(t.Context(), f.now))
 	require.Equal(t, 1, f.reads)
 	for _, row := range f.records(t) {
@@ -232,4 +233,29 @@ func TestFileConfirmationSharesOnlyCatalogPages(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestEmbyPausedReachabilityDoesNotOpenOutage(t *testing.T) {
+	f := newFileFixture(t, "emby")
+	ctx := t.Context()
+	rt, err := f.db.Runtime(ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.db.SaveServerHealth(ctx, f.server, store.ServerHealth{Failures: 2}))
+	var calls []string
+	s := health.New(f.db, "", zerolog.Nop(), dispatchTransport(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Path)
+		settings, err := f.db.GroupSettings(ctx)
+		require.NoError(t, err)
+		settings.Settings.Groups[groups.Refreshes].Options[groups.Retries] = false
+		require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
+		return f.remote(r)
+	}))
+	checkErr := s.CheckReachability(rt.PinRefresh(ctx), f.server)
+	h, err := f.db.ServerHealth(ctx, f.server.ID)
+	require.NoError(t, err)
+	require.Equal(t, []string{"/System/Info"}, calls)
+	require.ErrorIs(t, checkErr, store.ErrPaused)
+	require.Equal(t, 2, h.Failures)
+	require.False(t, h.Unhealthy)
+	require.Empty(t, h.OutageID)
 }

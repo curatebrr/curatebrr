@@ -92,7 +92,7 @@ func (s *Service) startChecks(ctx context.Context, workers *sync.WaitGroup, repo
 		workers.Go(func() {
 			defer func() { s.mu.Lock(); delete(s.checking, c.ID); s.mu.Unlock() }()
 			h, err := s.db.ServerHealth(ctx, c.ID)
-			if err == nil && h.Failures > 0 && !h.Unhealthy {
+			if err == nil && h.Failures > 0 && (!h.Unhealthy || c.Kind == "silo") {
 				err = s.checkReachability(ctx, c, func(rt store.Runtime) bool { return rt.Active(c.ID) })
 			} else if err == nil && (first || needed[c.ID] || h.OutageID != "" || h.Unhealthy || h.PendingRecovered != "") {
 				err = s.checkServer(ctx, c, h)

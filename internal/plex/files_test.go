@@ -241,3 +241,44 @@ func TestConfirmationCatalogScopesReadsAndRejectsPartialPages(t *testing.T) {
 		})
 	}
 }
+
+func TestConfirmationCatalogOverlappingRoots(t *testing.T) {
+	c := musicConnection()
+	c.Libraries = append(c.Libraries, store.Library{ID: "5", Type: "movie", Paths: []string{"/media/Movies/Family"}})
+	c.SelectedLibraries = []string{"1", "5"}
+	var calls []string
+	client, err := plex.New(c, "fixture", time.Second, zerolog.Nop(), roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls = append(calls, r.URL.Path)
+		body := `{"MediaContainer":{"size":0}}`
+		if r.URL.Path == "/library/sections/1/all" {
+			body = `{"MediaContainer":{"size":1,"Metadata":[{"Media":[{"Part":[{"file":"/media/Movies/Family/One/old.mkv","size":10}]}]}]}}`
+		}
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	require.NoError(t, err)
+	catalog := client.VideoCatalog(func(context.Context, error) error { return nil })
+	files, _, err := catalog.VideoFiles(t.Context(), plex.Title{Path: "/media/Movies/Family/One"}, []string{"/media/Movies/Family/One/old.mkv"})
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{"/library/sections/1/all", "/library/sections/5/all"}, calls)
+	require.Equal(t, []plex.File{{Path: "/media/Movies/Family/One/old.mkv", Size: 10}}, files)
+}
+
+func TestConfirmationCatalogDoesNotReplayGUIDs(t *testing.T) {
+	c := musicConnection()
+	c.SelectedLibraries = []string{"4"}
+	client, err := plex.New(c, "fixture", time.Second, zerolog.Nop(), roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		require.Equal(t, "/library/sections/4/all", r.URL.Path)
+		body := `{"MediaContainer":{"size":1,"Metadata":[{"grandparentGuid":"plex://show/old","grandparentRatingKey":"42","Media":[{"Part":[{"file":"/media/Music/Concerts/Show/one.mkv","size":10}]}]}]}}`
+		return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	require.NoError(t, err)
+	catalog := client.VideoCatalog(func(context.Context, error) error { return nil })
+	title := plex.Title{Path: "/media/Music/Concerts/Show", Series: true, ExternalID: "tvdb:42"}
+	first, observed, err := catalog.VideoFiles(t.Context(), title, nil)
+	require.NoError(t, err)
+	require.Len(t, observed, 1)
+	second, replay, err := catalog.VideoFiles(t.Context(), title, nil)
+	require.NoError(t, err)
+	require.Equal(t, first, second)
+	require.Empty(t, replay)
+}

@@ -23,6 +23,16 @@ func (s *Service) CheckReachability(ctx context.Context, c store.Connection) err
 	})
 }
 
+type probeTransport struct {
+	guarded   http.RoundTripper
+	attempted bool
+}
+
+func (p *probeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	p.attempted = false
+	return p.guarded.RoundTrip(req)
+}
+
 func (s *Service) checkReachability(ctx context.Context, c store.Connection, allowed func(store.Runtime) bool) error {
 	current, credential, err := s.db.ConnectionWithCredential(ctx, c.ID)
 	if err != nil {
@@ -31,13 +41,13 @@ func (s *Service) checkReachability(ctx context.Context, c store.Connection, all
 	if current.Revision != c.Revision || current.CredentialRevision != c.CredentialRevision {
 		return store.ErrConnectionChanged
 	}
-	attempted := false
-	tr := store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
-		attempted = allowed(rt)
-		return attempted
+	tr := &probeTransport{}
+	tr.guarded = store.Guard(s.db, s.transport, func(rt store.Runtime) bool {
+		tr.attempted = allowed(rt)
+		return tr.attempted
 	})
 	err = s.reachability(ctx, current, credential, tr)
-	if !attempted {
+	if !tr.attempted {
 		return store.ErrPaused
 	}
 	return errors.Join(err, s.record(ctx, current, err, nil))

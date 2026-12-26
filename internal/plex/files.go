@@ -29,6 +29,7 @@ type VideoCatalog struct {
 	client   *Client
 	observe  func(context.Context, error) error
 	mu       sync.Mutex
+	reported map[store.PlexGUID]bool
 	listings map[videoListing]func() ([]metadata, error)
 }
 
@@ -38,7 +39,11 @@ type videoListing struct {
 
 // VideoCatalog reports each upstream listing once, including failed reads.
 func (c *Client) VideoCatalog(observe func(context.Context, error) error) *VideoCatalog {
-	return &VideoCatalog{client: c, observe: observe, listings: make(map[videoListing]func() ([]metadata, error))}
+	return &VideoCatalog{
+		client: c, observe: observe,
+		reported: make(map[store.PlexGUID]bool),
+		listings: make(map[videoListing]func() ([]metadata, error)),
+	}
 }
 
 func (v *VideoCatalog) visit(ctx context.Context, endpoint, kind string, visit func(metadata) error) error {
@@ -78,7 +83,7 @@ func (v *VideoCatalog) visit(ctx context.Context, endpoint, kind string, visit f
 
 // VideoFiles returns path and size evidence from selected libraries. An empty
 // successful listing is readable absence. A failed listing supplies no evidence.
-// Rating keys are local to the pass and never become stored identity.
+// Each GUID observation is returned once so a cached answer cannot replay a write.
 func (v *VideoCatalog) VideoFiles(ctx context.Context, title Title, oldPaths []string) ([]File, []store.PlexGUID, error) {
 	c := v.client
 	provider, id, ok := strings.Cut(title.ExternalID, ":")
@@ -91,18 +96,9 @@ func (v *VideoCatalog) VideoFiles(ctx context.Context, title Title, oldPaths []s
 	if title.Series {
 		kind = "4"
 	}
-	var libraries []store.Library
-	for _, name := range append([]string{title.Path}, oldPaths...) {
-		library, err := RefreshLibrary(c.connection, name)
-		if err != nil {
-			return nil, nil, err
-		}
-		if library.Type == "artist" || title.Series && library.Type == "movie" || !title.Series && library.Type == "show" {
-			return nil, nil, &Error{Kind: ErrOutsideLibrary}
-		}
-		if !slices.ContainsFunc(libraries, func(other store.Library) bool { return other.ID == library.ID }) {
-			libraries = append(libraries, library)
-		}
+	libraries, err := c.videoLibraries(append([]string{title.Path}, oldPaths...))
+	if err != nil {
+		return nil, nil, err
 	}
 	idFiles := []File{}
 	for _, library := range libraries {
@@ -141,7 +137,7 @@ func (v *VideoCatalog) VideoFiles(ctx context.Context, title Title, oldPaths []s
 		}
 	}
 	if len(idFiles) > 0 || !title.Series || guid == "" {
-		return idFiles, observed.observations, nil
+		return idFiles, v.newObservations(observed.observations), nil
 	}
 	for _, library := range libraries {
 		err := v.visit(ctx, "/library/sections/"+url.PathEscape(library.ID)+"/all", "2", func(item metadata) error {
@@ -162,7 +158,46 @@ func (v *VideoCatalog) VideoFiles(ctx context.Context, title Title, oldPaths []s
 			return nil, nil, err
 		}
 	}
-	return idFiles, observed.observations, nil
+	return idFiles, v.newObservations(observed.observations), nil
+}
+
+func (c *Client) videoLibraries(paths []string) ([]store.Library, error) {
+	var libraries []store.Library
+	covered := make([]bool, len(paths))
+	for _, library := range c.connection.Libraries {
+		if !slices.Contains(c.connection.SelectedLibraries, library.ID) {
+			continue
+		}
+		relevant := false
+		for i, name := range paths {
+			for _, root := range library.Paths {
+				if within(name, root) {
+					covered[i], relevant = true, true
+				} else if within(root, name) || path.Clean(root) == path.Clean(name) {
+					relevant = true
+				}
+			}
+		}
+		if relevant {
+			libraries = append(libraries, library)
+		}
+	}
+	if slices.Contains(covered, false) {
+		return nil, &Error{Kind: ErrOutsideLibrary}
+	}
+	return libraries, nil
+}
+
+func (v *VideoCatalog) newObservations(seen []store.PlexGUID) []store.PlexGUID {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return slices.DeleteFunc(seen, func(guid store.PlexGUID) bool {
+		if v.reported[guid] {
+			return true
+		}
+		v.reported[guid] = true
+		return false
+	})
 }
 
 // File is a path and size observation returned by Plex.

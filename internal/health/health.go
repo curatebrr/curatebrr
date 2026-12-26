@@ -321,6 +321,10 @@ func (s *Service) probe(ctx context.Context, c store.Connection, credential stri
 		return err
 	}
 	result, callErr := client.Probe(ctx, h.ProbeTitleID)
+	if result.Build != "" && h.ProbeTitleID != "" && ReachabilityFailure(callErr) {
+		// System info succeeded. The sample could not prove file visibility.
+		return s.RecordProbe(ctx, c, result, nil)
+	}
 	observeErr := s.RecordProbe(ctx, c, result, callErr)
 	if result.Build != "" && h.ProbeTitleID != "" && errors.Is(callErr, silo.ErrNotFound) {
 		// A saved sample can disappear independently of server connectivity.

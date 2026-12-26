@@ -12,7 +12,7 @@ Curated playlists and collections (from list services such as Trakt and MDBList)
 
 ## Status
 
-Current release: [v0.2.2](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.2).
+[Latest release](https://github.com/curatebrr/curatebrr/releases/latest)
 
 | Service | Requests | Targeted refreshes | Video confirmation | Daily compare | Playback and stats | Profile sign-in |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -29,11 +29,11 @@ Release archives and container images target Linux on AMD64 and embed the web UI
 
 ### Linux archive
 
-Download `curatebrr_0.2.2_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.2 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.2) into an empty directory and verify the checksum before running:
+Download `curatebrr_0.2.1_linux_amd64.tar.gz` and `checksums.txt` from the [v0.2.1 release](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.1) into an empty directory and verify the checksum before running:
 
 ```sh
 sha256sum -c checksums.txt &&
-  tar -xzf curatebrr_0.2.2_linux_amd64.tar.gz &&
+  tar -xzf curatebrr_0.2.1_linux_amd64.tar.gz &&
   ./curatebrr --version &&
   ./curatebrr --config-dir "$PWD/config" serve
 ```
@@ -45,7 +45,7 @@ If Docker reports `unauthorized`, sign in to `ghcr.io` with an account that can 
 ```sh
 volume=$(docker volume create) &&
   echo "$volume" &&
-  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.2
+  docker run --rm -p 127.0.0.1:7477:7477 -v "$volume:/config" ghcr.io/curatebrr/curatebrr:v0.2.1
 ```
 
 Docker stores configuration and SQLite data in `/config` and listens on `0.0.0.0:7477` inside the container. Persist `/config` across restarts.
@@ -54,7 +54,7 @@ Docker stores configuration and SQLite data in `/config` and listens on `0.0.0.0
 
 1. Open `http://127.0.0.1:7477/` and create the owner account with a password of at least 12 characters. Setup closes as soon as the owner exists.
 2. Choose any combination of **Requests**, **Playback** and **Refreshes**, then continue. You can change selections later under **Connections → Manage groups**.
-3. Check `http://127.0.0.1:7477/health` to confirm `{"status":"ok","version":"v0.2.2"}`.
+3. Check `http://127.0.0.1:7477/health` to confirm `{"status":"ok","version":"v0.2.1"}`.
 
 ## How it works
 
