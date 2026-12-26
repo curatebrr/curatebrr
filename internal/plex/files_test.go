@@ -3,6 +3,7 @@
 package plex_test
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strconv"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/plex"
+	"github.com/curatebrr/curatebrr/internal/store"
 )
 
 func TestFilesResolvesMusicByPathThenExternalID(t *testing.T) {
@@ -192,6 +194,50 @@ func TestFilesExternalTrackAndArtistIDs(t *testing.T) {
 			files, err := client.Files(t.Context(), plex.Title{ExternalID: "mbid://" + kind + "-id"})
 			require.NoError(t, err)
 			require.Equal(t, []plex.File{{Path: "/media/Music/Artist/Album/01.flac", Size: 101}}, files)
+		})
+	}
+}
+
+func TestConfirmationCatalogScopesReadsAndRejectsPartialPages(t *testing.T) {
+	for _, broken := range []bool{true, false} {
+		t.Run(strconv.FormatBool(broken), func(t *testing.T) {
+			c := musicConnection()
+			c.Libraries = append(c.Libraries, store.Library{ID: "5", Type: "movie", Paths: []string{"/old"}}, store.Library{ID: "6", Type: "movie", Paths: []string{"/other"}})
+			c.SelectedLibraries = []string{"1", "3", "4", "5", "6"}
+			var calls []string
+			client, err := plex.New(c, "test", time.Second, zerolog.Nop(), roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				start := r.URL.Query().Get("X-Plex-Container-Start")
+				calls = append(calls, r.URL.Path+"@"+start)
+				body := `{"MediaContainer":{"size":1,"offset":0,"totalSize":2,"Metadata":[{"Media":[{"Part":[{"file":"/media/Movies/One/movie.mkv","size":10}]}]}]}}`
+				if start == "1" {
+					if broken {
+						return &http.Response{StatusCode: 503, Body: http.NoBody}, nil
+					}
+					body = `{"MediaContainer":{"size":1,"offset":1,"totalSize":2,"Metadata":[{"Media":[{"Part":[{"file":"/media/Movies/Two/movie.mkv","size":20}]}]}]}}`
+				}
+				if r.URL.Path == "/library/sections/5/all" {
+					body = `{"MediaContainer":{"size":1,"Metadata":[{"Media":[{"Part":[{"file":"/old/One/movie.mkv","size":9}]}]}]}}`
+				}
+				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, nil
+			}))
+			require.NoError(t, err)
+			catalog := client.VideoCatalog(func(context.Context, error) error { return nil })
+			one, _, first := catalog.VideoFiles(t.Context(), plex.Title{Path: "/media/Movies/One"}, []string{"/old/One/movie.mkv"})
+			two, _, second := catalog.VideoFiles(t.Context(), plex.Title{Path: "/media/Movies/Two"}, nil)
+			want := []string{"/library/sections/1/all@", "/library/sections/1/all@1"}
+			if broken {
+				require.ErrorIs(t, first, plex.ErrUnreachable)
+				require.ErrorIs(t, second, plex.ErrUnreachable)
+				require.Empty(t, one)
+				require.Empty(t, two)
+			} else {
+				require.NoError(t, first)
+				require.NoError(t, second)
+				require.Equal(t, []plex.File{{Path: "/media/Movies/One/movie.mkv", Size: 10}, {Path: "/old/One/movie.mkv", Size: 9}}, one)
+				require.Equal(t, []plex.File{{Path: "/media/Movies/Two/movie.mkv", Size: 20}}, two)
+				want = append(want, "/library/sections/5/all@")
+			}
+			require.Equal(t, want, calls)
 		})
 	}
 }

@@ -193,7 +193,8 @@ func TestAcceptanceTwoSourcesShareOneRetryWhileDispatcherRuns(t *testing.T) {
 		f := newAcceptanceFixture(t, "silo", time.Hour)
 		f.now, f.clock = time.Now(), time.Now
 		remote := &retryRecoveryTransport{}
-		f.service = newRecoveryService(f, f.db, remote)
+		wrapped := &retryAnchorLossStore{Store: f.db}
+		f.service = newRecoveryService(f, wrapped, remote)
 		payload := map[string]any{"data": map[string]string{"importedPath": f.title().Files[0].Path}}
 		f.save(t, 1, "downloadFolderImported", f.title(), payload)
 		second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second-arr.invalid"}, "second-token")
@@ -213,13 +214,15 @@ func TestAcceptanceTwoSourcesShareOneRetryWhileDispatcherRuns(t *testing.T) {
 		f.now = time.Now()
 		started, release := make(chan struct{}), make(chan struct{})
 		var once sync.Once
-		releaseRead := func() { once.Do(func() { close(release) }) }
-		defer releaseRead()
-		remote.beforeRead = func(read int) {
-			if read == 2 {
+		releasePass := func() { once.Do(func() { close(release) }) }
+		defer releasePass()
+		var first sync.Once
+		wrapped.afterReservation = func() error {
+			first.Do(func() {
 				close(started)
 				<-release
-			}
+			})
+			return nil
 		}
 		passDone := make(chan error, 1)
 		go func() { passDone <- f.service.Pass(t.Context(), f.now) }()
@@ -227,14 +230,15 @@ func TestAcceptanceTwoSourcesShareOneRetryWhileDispatcherRuns(t *testing.T) {
 		select {
 		case <-started:
 		default:
-			t.Fatal("the second source's confirmation did not reach its blocking read")
+			t.Fatal("the first source did not reserve its retry")
 		}
 		time.Sleep(30 * time.Second)
 		synctest.Wait()
 		require.Equal(t, 1, int(remote.posts.Load()), "the dispatcher must not send between the folder's two state transitions")
-		releaseRead()
+		releasePass()
 		synctest.Wait()
 		require.NoError(t, <-passDone)
+		require.Equal(t, 1, remote.reads, "the two sources share the same Silo title")
 		require.Equal(t, 2, int(remote.posts.Load()), "two sources in one folder share exactly one retry")
 		rows := f.records(t)
 		require.Len(t, rows, 2)
@@ -294,7 +298,6 @@ type retryRecoveryTransport struct {
 	posts          atomic.Int64
 	accepted       int
 	reads          int
-	beforeRead     func(int)
 	readBody       string
 	goneAfterFirst bool
 }
@@ -312,9 +315,6 @@ func (r *retryRecoveryTransport) RoundTrip(request *http.Request) (*http.Respons
 		return recoveryResponse(http.StatusAccepted, ""), nil
 	}
 	r.reads++
-	if r.beforeRead != nil {
-		r.beforeRead(r.reads)
-	}
 	body := r.readBody
 	if body == "" {
 		body = `{"versions":[]}`

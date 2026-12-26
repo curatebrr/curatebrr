@@ -75,13 +75,14 @@ func (s *Service) Pass(ctx context.Context, now time.Time) error {
 		}
 		folders[row.ServerID+":"+row.Folder] = append(folders[row.ServerID+":"+row.Folder], row)
 	}
+	pass := confirmationPass{servers: make(map[confirmationSource]*confirmationReads)}
 	var workers sync.WaitGroup
 	var mu sync.Mutex
 	var result error
 	var mismatches []discord.Mismatch
 	for _, group := range folders {
 		workers.Go(func() {
-			found, err := s.passFolder(ctx, now, group)
+			found, err := s.passFolder(ctx, now, group, &pass)
 			mu.Lock()
 			result = errors.Join(result, err)
 			mismatches = append(mismatches, found...)
@@ -100,7 +101,7 @@ func (s *Service) Pass(ctx context.Context, now time.Time) error {
 	return result
 }
 
-func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.RefreshConfirmation) ([]discord.Mismatch, error) {
+func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.RefreshConfirmation, pass *confirmationPass) ([]discord.Mismatch, error) {
 	// Own this folder's held delivery for the entire read/transition vector.
 	// Otherwise the dispatcher could send a retry between two title writes,
 	// while the later write replaces its hold and creates a second delivery.
@@ -158,16 +159,17 @@ func (s *Service) passFolder(ctx context.Context, now time.Time, rows []store.Re
 	}
 	var mismatches []discord.Mismatch
 	retry := false
-	// A rate-limited read can delay every reservation sharing this folder.
-	// Observe only these reads, keeping ordinary API latency on pass time.
+	reads, err := pass.reads(ctx, s, c, credential, rt.Revisions[groups.Refreshes])
+	if err != nil {
+		return nil, errors.Join(result, err)
+	}
 	readRetried := false
-	readCtx := silo.WithRetryObserver(ctx, func() { readRetried = true })
 	for _, row := range rows {
 		if !rt.Allows(groups.Refreshes, row.ConnectionID) {
 			continue
 		}
 		row.CredentialRevision = c.CredentialRevision
-		files, err := s.confirmationFiles(readCtx, c, credential, row)
+		files, err := reads.confirmationFiles(ctx, row, &readRetried)
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("read confirmation for %s: %w", c.ID, err))
 			continue
@@ -274,9 +276,10 @@ func siloTitleID(title store.ArrTitle, sourceKind string) (string, error) {
 	return kind + "-" + provider + "-" + id, nil
 }
 
-func (s *Service) confirmationFiles(ctx context.Context, c store.Connection, credential string, row store.RefreshConfirmation) ([]store.ArrFile, error) {
+func (s *confirmationReads) confirmationFiles(ctx context.Context, row store.RefreshConfirmation, retried *bool) ([]store.ArrFile, error) {
+	c := s.server
 	if c.FileRefreshServer() {
-		return s.fileEvidence(ctx, c, credential, row)
+		return s.fileEvidence(ctx, row)
 	}
 	title, sourceKind := row.Title, row.SourceKind
 	var files []store.ArrFile
@@ -297,17 +300,9 @@ func (s *Service) confirmationFiles(ctx context.Context, c store.Connection, cre
 			}
 		}
 		for _, candidate := range ids {
-			if reader, ok := s.gate.(interface {
-				Files(context.Context, store.Connection, string) ([]silo.File, error)
-			}); ok {
-				seen, callErr = reader.Files(ctx, c, candidate)
-			} else {
-				client, err := silo.New(c, credential, 15*time.Second, s.log, s.refreshTransport(c, groups.Confirmation), silo.WithRateLimitRetry())
-				if err != nil {
-					return nil, err
-				}
-				seen, callErr = client.Files(ctx, candidate)
-			}
+			result := s.siloFiles(ctx, candidate)
+			seen, callErr = result.files, result.err
+			*retried = *retried || result.retried
 			if callErr == nil || withoutMissingTitle(callErr) != nil {
 				break
 			}
@@ -317,10 +312,6 @@ func (s *Service) confirmationFiles(ctx context.Context, c store.Connection, cre
 			files = append(files, store.ArrFile{Path: file.Path, Size: file.Size})
 		}
 	} else {
-		client, err := plex.New(c, credential, 15*time.Second, s.log, s.refreshTransport(c, groups.Confirmation))
-		if err != nil {
-			return nil, err
-		}
 		mapped, eligible := connections.EligiblePath(c, title.Path)
 		if !eligible {
 			return nil, errors.New("title is outside selected libraries")
@@ -331,15 +322,10 @@ func (s *Service) confirmationFiles(ctx context.Context, c store.Connection, cre
 				oldPaths = append(oldPaths, mapped)
 			}
 		}
-		seen, guids, err := client.VideoFiles(ctx, plex.Title{Path: mapped, ExternalID: title.ExternalID, Series: sourceKind == "sonarr"}, oldPaths)
+		seen, guids, err := s.catalog.VideoFiles(ctx, plex.Title{Path: mapped, ExternalID: title.ExternalID, Series: sourceKind == "sonarr"}, oldPaths)
 		callErr = err
 		if err == nil {
 			callErr = s.db.RecordPlexGUIDs(ctx, c.ID, guids, s.now())
-		}
-		if observer, ok := s.gate.(interface {
-			Observe(context.Context, store.Connection, error) error
-		}); ok {
-			callErr = errors.Join(callErr, observer.Observe(ctx, c, err))
 		}
 		for _, file := range seen {
 			files = append(files, store.ArrFile{Path: file.Path, Size: file.Size})

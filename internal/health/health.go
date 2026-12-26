@@ -350,6 +350,9 @@ func (s *Service) Files(ctx context.Context, c store.Connection, titleID string)
 		return nil, err
 	}
 	files, callErr := client.Files(ctx, titleID)
+	if ReachabilityFailure(callErr) {
+		return nil, callErr
+	}
 	recordErr := s.record(ctx, current, callErr, func(h *store.ServerHealth) {
 		switch {
 		case callErr == nil:

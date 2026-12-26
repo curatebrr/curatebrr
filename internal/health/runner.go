@@ -92,7 +92,7 @@ func (s *Service) startChecks(ctx context.Context, workers *sync.WaitGroup, repo
 		workers.Go(func() {
 			defer func() { s.mu.Lock(); delete(s.checking, c.ID); s.mu.Unlock() }()
 			h, err := s.db.ServerHealth(ctx, c.ID)
-			if err == nil && (first || needed[c.ID] || h.OutageID != "" || h.Unhealthy || h.PendingRecovered != "") {
+			if err == nil && (first || h.Failures > 0 || needed[c.ID] || h.OutageID != "" || h.Unhealthy || h.PendingRecovered != "") {
 				err = s.checkServer(ctx, c, h)
 				if first && err == nil {
 					s.mu.Lock()
@@ -107,6 +107,9 @@ func (s *Service) startChecks(ctx context.Context, workers *sync.WaitGroup, repo
 }
 
 func (s *Service) checkServer(ctx context.Context, c store.Connection, h store.ServerHealth) error {
+	if h.Failures > 0 && !h.Unhealthy {
+		return s.checkReachability(ctx, c, func(rt store.Runtime) bool { return rt.Active(c.ID) })
+	}
 	if h.Unhealthy || c.Kind == "silo" {
 		current, credential, err := s.db.ConnectionWithCredential(ctx, c.ID)
 		if err != nil {

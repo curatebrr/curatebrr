@@ -4,12 +4,14 @@ package plex
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/curatebrr/curatebrr/internal/store"
 )
@@ -22,11 +24,63 @@ type Title struct {
 	Series     bool
 }
 
-// VideoFiles uses the same selected-library reads and pagination as Files.
-// Movie/episode parts are matched by path first. External-ID fallback resolves
-// movies directly or a series' leaves; ratingKeys never become stored identity.
-// An empty successful listing is readable absence. API errors remain errors.
-func (c *Client) VideoFiles(ctx context.Context, title Title, oldPaths []string) ([]File, []store.PlexGUID, error) {
+// VideoCatalog shares complete Plex listings within one confirmation pass on one connection.
+type VideoCatalog struct {
+	client   *Client
+	observe  func(context.Context, error) error
+	mu       sync.Mutex
+	listings map[videoListing]func() ([]metadata, error)
+}
+
+type videoListing struct {
+	endpoint, kind string
+}
+
+// VideoCatalog reports each upstream listing once, including failed reads.
+func (c *Client) VideoCatalog(observe func(context.Context, error) error) *VideoCatalog {
+	return &VideoCatalog{client: c, observe: observe, listings: make(map[videoListing]func() ([]metadata, error))}
+}
+
+func (v *VideoCatalog) visit(ctx context.Context, endpoint, kind string, visit func(metadata) error) error {
+	key := videoListing{endpoint, kind}
+	v.mu.Lock()
+	read := v.listings[key]
+	if read == nil {
+		read = sync.OnceValues(func() ([]metadata, error) {
+			query := url.Values{"includeGuids": {"1"}}
+			if kind != "" {
+				query.Set("type", kind)
+			}
+			var items []metadata
+			err := v.client.readMetadata(ctx, endpoint, query, func(item metadata) error {
+				items = append(items, item)
+				return nil
+			})
+			if err = errors.Join(err, v.observe(ctx, err)); err != nil {
+				return nil, err
+			}
+			return items, nil
+		})
+		v.listings[key] = read
+	}
+	v.mu.Unlock()
+	items, err := read()
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if err := visit(item); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// VideoFiles returns path and size evidence from selected libraries. An empty
+// successful listing is readable absence. A failed listing supplies no evidence.
+// Rating keys are local to the pass and never become stored identity.
+func (v *VideoCatalog) VideoFiles(ctx context.Context, title Title, oldPaths []string) ([]File, []store.PlexGUID, error) {
+	c := v.client
 	provider, id, ok := strings.Cut(title.ExternalID, ":")
 	guid := ""
 	if ok {
@@ -37,14 +91,22 @@ func (c *Client) VideoFiles(ctx context.Context, title Title, oldPaths []string)
 	if title.Series {
 		kind = "4"
 	}
-	pathFiles := []File{}
-	idFiles := []File{}
-	for _, library := range c.connection.Libraries {
-		if !slices.Contains(c.connection.SelectedLibraries, library.ID) {
-			continue
+	var libraries []store.Library
+	for _, name := range append([]string{title.Path}, oldPaths...) {
+		library, err := RefreshLibrary(c.connection, name)
+		if err != nil {
+			return nil, nil, err
 		}
-		query := url.Values{"type": {kind}, "includeGuids": {"1"}}
-		err := c.readMetadata(ctx, "/library/sections/"+url.PathEscape(library.ID)+"/all", query, func(item metadata) error {
+		if library.Type == "artist" || title.Series && library.Type == "movie" || !title.Series && library.Type == "show" {
+			return nil, nil, &Error{Kind: ErrOutsideLibrary}
+		}
+		if !slices.ContainsFunc(libraries, func(other store.Library) bool { return other.ID == library.ID }) {
+			libraries = append(libraries, library)
+		}
+	}
+	idFiles := []File{}
+	for _, library := range libraries {
+		err := v.visit(ctx, "/library/sections/"+url.PathEscape(library.ID)+"/all", kind, func(item metadata) error {
 			if !title.Series && item.matches(guid) {
 				observed.add(library.ID, title.ExternalID, item.RatingKey, item.GUID)
 			}
@@ -52,7 +114,6 @@ func (c *Client) VideoFiles(ctx context.Context, title Title, oldPaths []string)
 			if err != nil {
 				return err
 			}
-			pathFiles = append(pathFiles, parts...)
 			matchesPath := len(parts) > 0
 			for _, old := range oldPaths {
 				parts, err := item.files(old)
@@ -60,7 +121,6 @@ func (c *Client) VideoFiles(ctx context.Context, title Title, oldPaths []string)
 					return err
 				}
 				matchesPath = matchesPath || len(parts) > 0
-				pathFiles = append(pathFiles, parts...)
 			}
 			if title.Series && matchesPath {
 				observed.add(library.ID, title.ExternalID, item.GrandparentRatingKey, item.GrandparentGUID)
@@ -80,20 +140,11 @@ func (c *Client) VideoFiles(ctx context.Context, title Title, oldPaths []string)
 			return nil, nil, err
 		}
 	}
-	if len(pathFiles) > 0 {
+	if len(idFiles) > 0 || !title.Series || guid == "" {
 		return idFiles, observed.observations, nil
 	}
-	if len(idFiles) > 0 {
-		return idFiles, observed.observations, nil
-	}
-	if !title.Series || guid == "" {
-		return pathFiles, observed.observations, nil
-	}
-	for _, library := range c.connection.Libraries {
-		if !slices.Contains(c.connection.SelectedLibraries, library.ID) {
-			continue
-		}
-		err := c.readMetadata(ctx, "/library/sections/"+url.PathEscape(library.ID)+"/all", url.Values{"type": {"2"}, "includeGuids": {"1"}}, func(item metadata) error {
+	for _, library := range libraries {
+		err := v.visit(ctx, "/library/sections/"+url.PathEscape(library.ID)+"/all", "2", func(item metadata) error {
 			if !item.matches(guid) {
 				return nil
 			}
@@ -101,7 +152,7 @@ func (c *Client) VideoFiles(ctx context.Context, title Title, oldPaths []string)
 			if item.RatingKey == "" {
 				return &Error{Kind: ErrResponse}
 			}
-			return c.readMetadata(ctx, "/library/metadata/"+url.PathEscape(item.RatingKey)+"/allLeaves", url.Values{"includeGuids": {"1"}}, func(leaf metadata) error {
+			return v.visit(ctx, "/library/metadata/"+url.PathEscape(item.RatingKey)+"/allLeaves", "", func(leaf metadata) error {
 				parts, err := leaf.files("")
 				idFiles = append(idFiles, parts...)
 				return err
