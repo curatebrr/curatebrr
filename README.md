@@ -12,7 +12,7 @@ Curated playlists and collections (from list services such as Trakt and MDBList)
 
 ## Status
 
-Current release: [v0.2.1](https://github.com/curatebrr/curatebrr/releases/tag/v0.2.1).
+[Latest release](https://github.com/curatebrr/curatebrr/releases/latest)
 
 | Service | Requests | Targeted refreshes | Video confirmation | Daily compare | Playback and stats | Profile sign-in |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -76,6 +76,7 @@ See [docs/groups.md](docs/groups.md) for group rules and [docs/outside-sources.m
 - **Webhooks and polling.** Configure Radarr, Sonarr and Lidarr webhooks to POST to `/webhooks/arr/{connectionId}` with per-connection basic auth set in **Connections**. Radarr and Sonarr also run a 15-minute safety poll for dropped webhooks; whole-title deletes and Lidarr refreshes require webhooks.
 - **Quiet period and dispatch.** Each folder waits for a trailing quiet period (2 minutes by default) before dispatch. Plex and Silo receive folder refreshes; Jellyfin and Emby verify selected library coverage and receive file-level updates.
 - **Confirmation and daily compare.** Hourly passes confirm video imports, upgrades, renames and removals (one pass, one retry, one more pass, then **Mismatches** and optional Discord alerts). Daily comparison checks Radarr and Sonarr against selected Plex and Silo video libraries outside the 02:00 to 05:00 local window. Lidarr imports confirm album completion against selected Plex music libraries.
+- **Slow confirmations.** If a video lookup times out, curatebrr leaves the folder pending and checks whether the server still responds. Folders that need the same listing share one read per pass. Each folder keeps its own result.
 - **Storage anchor.** Set `anchorPath` to a marker file on shared storage to hold refreshes automatically if that mount disappears. Held refreshes persist in SQLite and resume when the anchor and server recover.
 
 ### Playback and users

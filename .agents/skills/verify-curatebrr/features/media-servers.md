@@ -31,6 +31,14 @@ For held refreshes, use a separate instance.
 
 - **Repeated failure.** When a server cannot count, choose Retry twice while it remains unavailable. Verify the busy state, the new retry count after each failure and that only that server repeats its counts. Connection health is separate.
 
+## Video confirmation and health
+
+Run `CGO_ENABLED=0 go test -count=1 ./internal/dispatch ./internal/plex ./internal/health -run 'Test(PlexConfirmation|SiloConfirmation|FileConfirmation|ConfirmationTimeout|ConfirmationCatalog|SiloStartup|SiloRecoversWith|EmbyPaused)'`.
+
+- Six season folders share one Plex episode listing or one Silo title read. On Plex a wrong size retries only that folder, and the next pass reads fresh data. Silo confirms a present path even when the size differs.
+- Jellyfin and Emby share a folder page only after each lookup checks access. A denied lookup stays pending. Each matching file gets its own detail check.
+- On all four servers, a timed-out listing leaves work pending. One successful reachability check keeps the server healthy. Three failed reachability checks open an outage. After recovery Silo still checks capabilities. A failed sample file lookup leaves file visibility unproven. A settings change between Emby probe requests leaves the failure count unchanged.
+
 ## Gotchas
 
 - Without the `quiet-held` fixture the Silo button stays disabled: the seed leaves Silo with `readyCount` 0. The journey fails with that reason rather than passing on a disabled button.

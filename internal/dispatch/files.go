@@ -140,7 +140,8 @@ func (s *delivery) refreshFiles(ctx context.Context, c store.Connection, credent
 	return records, nil
 }
 
-func (s *Service) fileEvidence(ctx context.Context, c store.Connection, credential string, r store.RefreshConfirmation) ([]store.ArrFile, error) {
+func (s *confirmationReads) fileEvidence(ctx context.Context, r store.RefreshConfirmation) ([]store.ArrFile, error) {
+	c, credential := s.server, s.credential
 	client, err := fileClientFor(c, credential, s.refreshTransport(c, groups.Confirmation))
 	if err != nil {
 		return nil, err
@@ -156,12 +157,8 @@ func (s *Service) fileEvidence(ctx context.Context, c store.Connection, credenti
 	for name := range names {
 		paths = append(paths, name)
 	}
-	matches, err := client.Lookup(ctx, []string{r.LibraryID}, paths)
-	if observer, ok := s.gate.(interface {
-		Observe(context.Context, store.Connection, error) error
-	}); ok {
-		err = errors.Join(err, observer.Observe(ctx, c, err))
-	}
+	matches, err := client.Lookup(s.listings.Context(ctx), []string{r.LibraryID}, paths)
+	err = errors.Join(err, s.observe(ctx, err))
 	if err != nil {
 		return nil, err
 	}

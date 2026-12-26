@@ -76,7 +76,7 @@ func (s *search) lookupView(ctx context.Context, library, view string) error {
 	for len(queue) > 0 {
 		parent := queue[0]
 		queue = queue[1:]
-		err := s.children(ctx, parent, func(child item) error {
+		err := s.children(ctx, library, parent, func(child item) error {
 			if parent.id == view && child.ParentID != view && child.ParentID != "" {
 				childrenByParent[child.ParentID] = append(childrenByParent[child.ParentID], child.Path)
 			}
@@ -145,7 +145,7 @@ func (s *search) cover(library, dir string) (bool, error) {
 	return covered, nil
 }
 
-func (s *search) children(ctx context.Context, parent folder, visit func(item) error) error {
+func (s *search) children(ctx context.Context, library string, parent folder, visit func(item) error) error {
 	query := url.Values{
 		"ParentId": {parent.id}, "Recursive": {"false"},
 		"Fields": {"Path,ParentId,MediaSources"}, "Limit": {"100"},
@@ -153,11 +153,8 @@ func (s *search) children(ctx context.Context, parent folder, visit func(item) e
 	total := -1
 	for start := 0; ; {
 		query.Set("StartIndex", strconv.Itoa(start))
-		var page struct {
-			Items                        []item
-			TotalRecordCount, StartIndex *int
-		}
-		if err := s.Read(ctx, s.Items, query, &page); err != nil {
+		page, err := s.readPage(ctx, pageKey{s.ServerID, library, parent.id, start}, query)
+		if err != nil {
 			return err
 		}
 		if page.Items == nil || page.TotalRecordCount == nil ||
