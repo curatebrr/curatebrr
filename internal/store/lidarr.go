@@ -156,8 +156,11 @@ type LidarrActivity struct {
 // OwedAlbums reads the events behind owed work in a folder. It returns false
 // when the refresh stays due without a recheck. That happens once a source is
 // removed or replaced, because no current Lidarr can answer for its albums.
-// Work that names no source falls back to every event in the folder.
+// Work that owes no album is due for another reason, such as a video.
 func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) ([]LidarrActivity, bool, error) {
+	if len(owed) == 0 {
+		return nil, false, nil
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.arr_generation,e.event_key,e.event_type,e.occurred_at,e.payload
  FROM connections c CROSS JOIN arr_events e
  WHERE c.kind='lidarr' AND e.connection_id=c.id AND e.title_key=?`, folder)
@@ -172,7 +175,7 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 		if err := rows.Scan(&e.ConnectionID, &e.Generation, &e.key, &e.Kind, &date, &payload); err != nil {
 			return nil, false, err
 		}
-		if len(owed) > 0 && !owed[e.ConnectionID].covers(e.key) {
+		if !owed[e.ConnectionID].covers(e.key) {
 			continue
 		}
 		var imp lidarrImport
@@ -201,5 +204,5 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 			}
 		}
 	}
-	return events, len(events) > 0, nil
+	return events, true, nil
 }

@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"sync"
@@ -462,11 +463,14 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		if !due {
 			return serverResult{}
 		}
-		// Replacing Lidarr during the lookup ends its queued work.
-		if _, err := s.db.RefreshTargets(ctx, connection, group.folder, group.rows); errors.Is(err, store.ErrRefreshChanged) {
-			return serverResult{stale: true}
-		} else if err != nil {
+		// Replacing Lidarr during the lookup ends its queued work, so this
+		// answer may rest on an album that is no longer owed.
+		current, err := s.db.PendingAlbums(ctx, connection, owed)
+		if err != nil {
 			return serverResult{storageErr: err}
+		}
+		if !maps.EqualFunc(albums, current, maps.Equal) {
+			return serverResult{stale: true}
 		}
 	}
 	d := s.delivery(rt.Runtime)

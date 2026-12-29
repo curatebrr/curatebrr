@@ -307,6 +307,29 @@ func TestOwedAlbumInSharedFolder(t *testing.T) {
 
 // An import can replace the queue row while the server is still answering for
 // the album before it. The answer pays for that album and not for the new one.
+// The held video has no target left to recheck once Radarr is replaced. An
+// album that owes nothing must not decide for it.
+func TestHeldVideoSurvivesRemovedPaidAlbum(t *testing.T) {
+	f := newOwedFixture(t)
+	f.album(t, f.music, "a")
+	require.NoError(t, f.dispatch(t))
+	f.importTitle(t)
+	f.setPaused(true)
+	require.NoError(t, f.dispatch(t))
+	f.source.URL = "http://radarr-two.invalid"
+	key := "changed"
+	_, err := f.db.UpdateConnection(t.Context(), f.source, &key)
+	require.NoError(t, err)
+	f.remove(f.music, "a")
+	f.setPaused(false)
+	for range 2 {
+		require.NoError(t, f.dispatch(t))
+	}
+	require.Equal(t, 2, f.sends)
+	require.Empty(t, f.reads)
+	f.settled(t)
+}
+
 func TestAnswerPaysOnlyForAlbumsItCovered(t *testing.T) {
 	for _, tc := range []struct {
 		name, during, remove string
@@ -404,6 +427,7 @@ func TestUpgradeKeepsHoldWithoutSource(t *testing.T) {
 		older   bool
 		deleted bool
 		video   bool
+		noAlbum bool
 		second  string
 		removed []string
 		want    int
@@ -412,6 +436,7 @@ func TestUpgradeKeepsHoldWithoutSource(t *testing.T) {
 		{name: "second Lidarr", older: true, second: "other", removed: []string{"b"}, want: 1},
 		{name: "first Lidarr deleted", older: true, deleted: true, second: "other", removed: []string{"b"}, want: 1},
 		{name: "shared video gone", older: true, video: true, want: 1},
+		{name: "video only", older: true, video: true, noAlbum: true},
 		{name: "every album removed", older: true, second: "music", removed: []string{"a", "b"}},
 		{name: "current hold without albums", second: "music", removed: []string{"b"}},
 	} {
@@ -421,8 +446,11 @@ func TestUpgradeKeepsHoldWithoutSource(t *testing.T) {
 			if tc.second == "other" {
 				second = f.lidarr(t, tc.second)
 			}
-			f.album(t, f.music, "a")
+			if !tc.noAlbum {
+				f.album(t, f.music, "a")
+			}
 			require.NoError(t, f.dispatch(t))
+			sent := f.sends
 			if tc.video {
 				f.importTitle(t)
 			}
@@ -455,7 +483,7 @@ func TestUpgradeKeepsHoldWithoutSource(t *testing.T) {
 			for range 2 {
 				require.NoError(t, f.dispatch(t))
 			}
-			require.Equal(t, 1+tc.want, f.sends)
+			require.Equal(t, sent+tc.want, f.sends)
 			f.settled(t)
 		})
 	}
@@ -521,12 +549,12 @@ func TestFailedSendSkipsPaidAlbum(t *testing.T) {
 // movingLidarr changes a connection between reading its albums and its address.
 type movingLidarr struct {
 	*store.Store
-	id   string
+	ids  []string
 	move func()
 }
 
 func (s *movingLidarr) ConnectionWithCredential(ctx context.Context, id string) (store.Connection, string, error) {
-	if move := s.move; id == s.id && move != nil {
+	if move := s.move; slices.Contains(s.ids, id) && move != nil {
 		s.move = nil
 		move()
 	}
@@ -534,25 +562,43 @@ func (s *movingLidarr) ConnectionWithCredential(ctx context.Context, id string) 
 }
 
 func TestLidarrReplacedDuringRecheckIsNotAsked(t *testing.T) {
-	for _, held := range []bool{false, true} {
-		name, want := "pending work ends", 0
-		if held {
-			name, want = "held work stays owed", 1
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		held  bool
+		other string
+		want  int
+	}{
+		{name: "pending work ends"},
+		{name: "held work stays owed", held: true, want: 1},
+		{name: "second Lidarr imported during the pause", other: "paused"},
+		{name: "second Lidarr removed its album", other: "removed"},
+		{name: "second Lidarr is still owed", other: "owed", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := newOwedFixture(t)
+			second := f.lidarr(t, "other")
 			f.album(t, f.music, "a")
+			if tc.other == "removed" || tc.other == "owed" {
+				f.album(t, second, "b")
+			}
 			f.setPaused(true)
-			if held {
+			if tc.held {
 				require.NoError(t, f.dispatch(t))
 			}
+			if tc.other == "paused" {
+				f.album(t, second, "b")
+			}
+			if tc.other == "removed" {
+				f.remove(second, "b")
+			}
 			f.setPaused(false)
-			db := &movingLidarr{Store: f.db, id: f.music.ID, move: func() { f.replace(t, "replacement") }}
+			db := &movingLidarr{Store: f.db, ids: []string{f.music.ID, second.ID}, move: func() { f.replace(t, "replacement") }}
 			f.now = f.now.Add(time.Hour)
 			require.NoError(t, newDispatcher(t, db, 0, zerolog.Nop(), f).Dispatch(t.Context(), f.now))
 			require.Nil(t, db.move)
-			require.Empty(t, f.reads)
-			require.Equal(t, want, f.sends)
+			require.NoError(t, f.dispatch(t))
+			require.NotContains(t, f.reads, "replacement/a")
+			require.Equal(t, tc.want, f.sends)
 			f.settled(t)
 		})
 	}

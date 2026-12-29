@@ -66,8 +66,7 @@ func heldAlbums(ctx context.Context, tx *sql.Tx, folder, sources, albums string)
 			return nil, err
 		}
 	} else if len(ids) == 0 {
-		// Only Lidarr events use a folder as their title key.
-		if err := groupRows(ctx, tx, "SELECT DISTINCT connection_id FROM arr_events WHERE title_key = ?", func(rows *sql.Rows) error {
+		if err := groupRows(ctx, tx, "SELECT DISTINCT connection_id FROM arr_events WHERE title_key = ? AND event_key LIKE 'lidarr:%'", func(rows *sql.Rows) error {
 			var id string
 			err := rows.Scan(&id)
 			ids = append(ids, id)
