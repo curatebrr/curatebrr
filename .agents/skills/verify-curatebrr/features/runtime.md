@@ -41,6 +41,19 @@ node "$V" stop
 trap - EXIT
 ```
 
+To check albums owed across a pause, use another seeded instance. The journey pauses Plex Albums in Connections after an import and resumes it later. A folder whose only owed album was removed must get no second refresh. A control folder that keeps its album must get one. An album held before Lidarr moved to another address must still get one after a restart, without asking the new Lidarr about it.
+
+```sh
+V=.agents/skills/verify-curatebrr/scripts/verify.mjs
+node "$V" start --no-build --quiet-period 12s
+trap 'node "$V" stop' EXIT
+node "$V" doctor
+node "$V" fixture album-import
+node "$V" drive album-owed
+node "$V" stop
+trap - EXIT
+```
+
 ## Gotchas
 
 The journey builds the existing Go fixture writer once for delayed history. It changes only the disposable database and stub routes. The browser keeps the same signed-in session over restart. Check the report and upstream log for one POST each to the movie and scan paths. The separate [upgrade journey](groups.md) checks preservation of existing connections.
