@@ -600,14 +600,15 @@ func TestRenamedFileIsNotConfirmedWhileOldPathRemains(t *testing.T) {
 			f.compare(t, 10*time.Minute, confirmedTwo)
 			require.Equal(t, []string{"Mismatch"}, state())
 			both := []store.LibraryFile{{LibraryID: "library", Path: renamed, Size: 12}, {LibraryID: "library", Path: confirmedTwo, Size: 20}, {LibraryID: "library", Path: confirmedOne, Size: 12}}
-			f.save(t, 15*time.Minute, store.CompareSource{Titles: []store.ArrTitle{f.title}}, both)
-			require.NotContains(t, state(), "Confirmed")
-			f.compare(t, 20*time.Minute, confirmedTwo)
+			for _, after := range []time.Duration{15, 25} {
+				f.save(t, after*time.Minute, store.CompareSource{Titles: []store.ArrTitle{f.title}}, both)
+				require.Equal(t, []string{"Mismatch"}, state())
+				f.idle(t)
+				f.compare(t, (after+5)*time.Minute, renamed, confirmedTwo)
+				require.Equal(t, []string{"Confirmed"}, state())
+			}
+			f.compare(t, 35*time.Minute, confirmedTwo)
 			require.Equal(t, []string{"Mismatch"}, state())
-			f.compare(t, 25*time.Minute, renamed, confirmedTwo)
-			require.Equal(t, []string{"Confirmed"}, state())
-			f.save(t, 30*time.Minute, store.CompareSource{Titles: []store.ArrTitle{f.title}}, both)
-			require.Equal(t, []string{"Unknown"}, state())
 		})
 	}
 }

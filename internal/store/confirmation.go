@@ -100,6 +100,9 @@ type RefreshConfirmation struct {
 // ProvenMissing distinguishes an observed miss from a stale reason on older partial receipts.
 const ProvenMissing = "file missing on server"
 
+// OldPathPresent marks a server that still lists a file the arr replaced.
+const OldPathPresent = "old path still present"
+
 // Observation uses Origin because sending a manual retry clears the comparison
 // origin but retains the target revision for the lifetime of the refresh.
 func (r RefreshConfirmation) Observation(server Connection) evidence.Observation {

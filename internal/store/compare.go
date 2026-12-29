@@ -586,9 +586,17 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
 				if r.Earlier != nil && state != ConfirmationMismatch {
 					// A comparison supplied this proof, so it ends with the files.
-					renewed := r
-					renewed.Earlier = &r
-					if settled, read := renewed.settleConfirmation(server, catalog(), at); read && settled.TargetRevision == "" {
+					renewed, earlier := r, r
+					renewed.Earlier = &earlier
+					if strings.HasPrefix(r.TargetRevision, "compare:") {
+						renewed.TargetRevision, earlier.TargetRevision = "compare", ""
+					}
+					settled, read := renewed.settleConfirmation(server, catalog(), at)
+					switch {
+					case !read:
+					case settled.Difference == OldPathPresent && settled.State == ConfirmationMismatch:
+						returned = append(returned, settled)
+					case settled.State == ConfirmationConfirmed && settled.TargetRevision == "":
 						retired = append(retired, key)
 					}
 					continue
@@ -714,13 +722,20 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		}
 		seen = append(seen, ArrFile{Path: name, Size: size})
 	}
-	if slices.ContainsFunc(earlier.Absent, func(old string) bool { return !catalog.gone(server, old, seen) }) {
+	remaining, covered := catalog.remaining(server, earlier.Absent, seen)
+	if !covered {
 		result = evidence.Missing
 	}
 	switch {
+	case result != evidence.Missing && len(remaining) > 0:
+		// The files are here, but the server still lists what they replaced.
+		r.State, r.ServerRevision, r.LibraryID = ConfirmationMismatch, server.Revision, library
+		r.Expected, r.Absent, r.Seen, r.Difference = expected, earlier.Absent, slices.Concat(seen, remaining), OldPathPresent
+		r.FinishedAt = at.UTC()
+		return r, true
 	case result == evidence.Unknown:
 		r.ServerRevision, r.LibraryID = server.Revision, library
-		r.Expected, r.Seen, r.Difference = expected, seen, "size differs"
+		r.Expected, r.Absent, r.Seen, r.Difference = expected, nil, seen, "size differs"
 		return r, true
 	case result != evidence.Match:
 		earlier.TargetRevision = ""
@@ -739,19 +754,23 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 	return earlier, true
 }
 
-// gone reports whether a selected library no longer lists old or anything under
-// it, apart from the files that replaced it.
-func (c ConfirmationCatalog) gone(server Connection, old string, current []ArrFile) bool {
-	name := server.Mapping.Apply(old)
-	if server.VideoLibrary(name) == "" {
-		return false
-	}
-	for listed := range c.Sizes {
-		if withinFolder(listed.Path, name) && !slices.ContainsFunc(current, func(f ArrFile) bool { return path.Clean(f.Path) == listed.Path }) {
-			return false
+// remaining returns the files still listed at or under the old paths, apart
+// from the files that replaced them. It returns false when the selected
+// libraries do not cover an old path, so its absence cannot be proven.
+func (c ConfirmationCatalog) remaining(server Connection, absent []string, current []ArrFile) (files []ArrFile, covered bool) {
+	for _, old := range absent {
+		name := server.Mapping.Apply(old)
+		if server.VideoLibrary(name) == "" {
+			return nil, false
+		}
+		for listed, size := range c.Sizes {
+			if withinFolder(listed.Path, name) && !slices.ContainsFunc(current, func(f ArrFile) bool { return path.Clean(f.Path) == listed.Path }) {
+				files = append(files, ArrFile{Path: listed.Path, Size: size})
+			}
 		}
 	}
-	return true
+	slices.SortFunc(files, func(a, b ArrFile) int { return strings.Compare(a.Path, b.Path) })
+	return files, true
 }
 
 func comparedCatalog(sources []CompareSource, files []LibraryFile) ConfirmationCatalog {

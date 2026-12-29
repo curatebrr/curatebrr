@@ -242,7 +242,7 @@ func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, cur
 	}
 	switch result {
 	case evidence.StillPresent:
-		row.State, row.Difference = store.ConfirmationMismatch, "old path still present"
+		row.State, row.Difference = store.ConfirmationMismatch, store.OldPathPresent
 	case evidence.Match:
 		row.State = store.ConfirmationConfirmed
 	case evidence.Missing:
