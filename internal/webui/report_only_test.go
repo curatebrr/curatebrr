@@ -650,3 +650,69 @@ func TestRenewedConfirmationCoversAddedFile(t *testing.T) {
 		})
 	}
 }
+
+// The owner's Retry owns the receipt until the media server answers it.
+func TestOwnerRetryKeepsReplacedConfirmation(t *testing.T) {
+	const renamed = "/Media/Test/three.mkv"
+	for _, kind := range []string{"plex", "silo"} {
+		for _, next := range []string{"old path listed", "files match", "files gone"} {
+			t.Run(kind+"/"+next, func(t *testing.T) {
+				f := confirmed(t, kind)
+				f.title.Files = []store.ArrFile{{Path: renamed, Size: 12}, {Path: confirmedTwo, Size: 20}}
+				event := store.ArrEvent{Type: "movieFileRenamed", Date: f.at.Add(4 * time.Minute), TitleID: 1, TitleKey: f.title.Key, HistoryID: 2, Payload: []byte(`{"data":{"sourcePath":"/Media/Test/one.mkv","path":"/Media/Test/three.mkv"}}`)}
+				require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, event.Date, []store.ArrEvent{event}, []store.ArrTitle{f.title}, false))
+				pending, err := f.db.PendingRefreshes(t.Context())
+				require.NoError(t, err)
+				targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+				require.NoError(t, err)
+				require.Len(t, targets, 1)
+				require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, event.Date, false))
+				require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+				passes, err := f.db.PendingConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, passes, 1)
+				confirmation := passes[0]
+				confirmation.Seen = f.title.Files
+				confirmation.MarkConfirmed(f.at.Add(5 * time.Minute))
+				saved, err := f.db.AdvanceConfirmation(t.Context(), passes[0], confirmation)
+				require.NoError(t, err)
+				require.True(t, saved)
+
+				both := []store.LibraryFile{{LibraryID: "library", Path: renamed, Size: 12}, {LibraryID: "library", Path: confirmedTwo, Size: 20}, {LibraryID: "library", Path: confirmedOne, Size: 12}}
+				listed := func(after time.Duration) {
+					f.save(t, after, store.CompareSource{Titles: []store.ArrTitle{f.title}}, both)
+				}
+				f.reportOnly(t, true)
+				f.compare(t, 10*time.Minute, confirmedTwo)
+				listed(15 * time.Minute)
+				f.reportOnly(t, false)
+				rows, err := f.db.RefreshConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.Equal(t, store.OldPathPresent, rows[0].Difference)
+				_, err = f.db.ResetMismatch(t.Context(), rows[0], time.Time{})
+				require.NoError(t, err)
+
+				switch next {
+				case "old path listed":
+					listed(20 * time.Minute)
+				case "files match":
+					f.compare(t, 20*time.Minute, renamed, confirmedTwo)
+				default:
+					f.title.Files = nil
+					f.compare(t, 20*time.Minute)
+				}
+				rows, err = f.db.RefreshConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.Equal(t, store.ConfirmationPending, rows[0].State)
+				held, err := f.db.HeldRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Len(t, held, 1)
+				restored, err := f.db.RestoreManualMismatch(t.Context(), f.server, held[0])
+				require.NoError(t, err)
+				require.True(t, restored)
+			})
+		}
+	}
+}

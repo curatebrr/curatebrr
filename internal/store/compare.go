@@ -584,7 +584,10 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 		}
 		if r.Origin == "compare" {
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
-				if r.Earlier != nil && state != ConfirmationMismatch {
+				if r.Earlier != nil && state != ConfirmationMismatch && state != ConfirmationConfirmed {
+					continue
+				}
+				if r.Earlier != nil && state == ConfirmationConfirmed {
 					// A comparison supplied this proof, so it ends with the files.
 					renewed, earlier := r, r
 					renewed.Earlier = &earlier
