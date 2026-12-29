@@ -261,6 +261,9 @@ func TestReportOnlyMissWithUnmeasuredSiblingIsUnknown(t *testing.T) {
 			f.save(t, 20*time.Minute, source, []store.LibraryFile{{LibraryID: "library", Path: confirmedOne}, {LibraryID: "library", Path: confirmedTwo, Size: 20}})
 			f.shows(t, "Unknown")
 			f.logs(t, true)
+			source.Inconclusive = map[int64]map[store.ArrFile]string{f.title.ID: {f.title.Files[1]: confirmedTwo}}
+			f.save(t, 25*time.Minute, source, []store.LibraryFile{{LibraryID: "library", Path: confirmedOne, Size: 12}, {LibraryID: "library", Path: confirmedTwo}})
+			f.shows(t, "Unknown")
 			f.compare(t, 30*time.Minute, confirmedOne, confirmedTwo)
 			f.shows(t, "Confirmed")
 			f.idle(t)

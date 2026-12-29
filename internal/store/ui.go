@@ -144,10 +144,22 @@ func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation,
 	// The original sent time predates its terminal mismatch and retains the
 	// folder's already elapsed quiet period. New activity remains independently
 	// fenced by refresh_pending and ClaimHeldRefresh.
+	h := HeldRefresh{ServerID: previous.ServerID, Folder: previous.Folder}
+	if previous.Origin == "compare" {
+		// Report only cancels this hold unless the folder already owes an
+		// ordinary refresh.
+		if err := tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = FALSE)`, h.ServerID, h.Folder).Scan(&h.CompareOnly); err != nil {
+			return nil, err
+		}
+	}
 	if err := mergeHeldRefresh(ctx, tx, previous.ServerID, previous.Folder, previous.FirstSentAt); err != nil {
 		return nil, err
 	}
-	h := HeldRefresh{ServerID: previous.ServerID, Folder: previous.Folder}
+	if h.CompareOnly {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_held SET compare_only = TRUE WHERE server_id = ? AND folder = ?`, h.ServerID, h.Folder); err != nil {
+			return nil, err
+		}
+	}
 	var activity string
 	if err := tx.QueryRowContext(ctx, "SELECT revision, activity_at FROM refresh_held WHERE server_id = ? AND folder = ?", h.ServerID, h.Folder).Scan(&h.Revision, &activity); err != nil {
 		return nil, err
@@ -490,6 +502,36 @@ func (s *Store) RestoreManualMismatch(ctx context.Context, server Connection, he
 	}
 	s.NotifyUI()
 	return true, nil
+}
+
+// cancelCompareReservations returns each reserved comparison repair to its miss.
+// Report only sends none, and the next normal comparison repairs the title.
+func cancelCompareReservations(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT h.server_id, h.folder, h.revision FROM refresh_held h WHERE h.compare_only = TRUE
+	 AND EXISTS (SELECT 1 FROM refresh_confirmations r WHERE r.server_id = h.server_id AND r.folder = h.folder AND r.state = 'pending' AND r.origin = 'compare')`)
+	if err != nil {
+		return err
+	}
+	var held []HeldRefresh
+	for rows.Next() {
+		var h HeldRefresh
+		if err := rows.Scan(&h.ServerID, &h.Folder, &h.Revision); err != nil {
+			return errors.Join(err, rows.Close())
+		}
+		held = append(held, h)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return err
+	}
+	if _, err := restoreReservations(ctx, tx, false, reservedReceipts+"r.origin = 'compare'"); err != nil {
+		return err
+	}
+	for _, h := range held {
+		if err := retireHold(ctx, tx, h); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const reservedReceipts = `SELECT r.record, r.target_revision FROM refresh_confirmations r

@@ -154,15 +154,12 @@ func TestReportOnlyMissAndOwnerReservation(t *testing.T) {
 	reserved, held := f.only(t), f.held(t)
 	require.Equal(t, store.ConfirmationPending, reserved.State)
 	require.Len(t, held, 1)
-	for i, enabled := range []bool{true, false} {
-		f.reportOnly(t, enabled)
-		f.lose(t, time.Duration(2+i)*time.Hour)
-		require.Equal(t, reserved, f.only(t))
-		require.Equal(t, held, f.held(t))
-		f.find(t, "movies", time.Duration(2+i)*time.Hour+time.Minute)
-		require.Equal(t, reserved, f.only(t), "a returned file does not cancel the owner's refresh")
-		require.Equal(t, held, f.held(t))
-	}
+	f.lose(t, 2*time.Hour)
+	require.Equal(t, reserved, f.only(t))
+	require.Equal(t, held, f.held(t))
+	f.find(t, "movies", 2*time.Hour+time.Minute)
+	require.Equal(t, reserved, f.only(t), "a returned file does not cancel the owner's refresh")
+	require.Equal(t, held, f.held(t))
 	pending, err := f.db.PendingRefreshes(t.Context())
 	require.NoError(t, err)
 	require.Empty(t, pending)
@@ -170,6 +167,86 @@ func TestReportOnlyMissAndOwnerReservation(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, restored)
 	require.Equal(t, missed, f.only(t), "a rejected refresh restores the reported miss")
+}
+
+// reserve leaves a confirmed file's miss waiting for the owner's refresh.
+func (f sentFixture) reserve(t *testing.T) {
+	t.Helper()
+	confirmed := f.advance(t, store.ConfirmationConfirmed)
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	f.reportOnly(t, false)
+	missed, err := f.db.ManualRefreshTarget(t.Context(), f.server.ID, store.UIRefreshTitleID(confirmed))
+	require.NoError(t, err)
+	_, err = f.db.ResetMismatch(t.Context(), missed, time.Time{})
+	require.NoError(t, err)
+	require.Len(t, f.held(t), 1)
+}
+
+func (f sentFixture) compareAgain(t *testing.T, returned bool, after time.Duration) {
+	t.Helper()
+	if returned {
+		f.find(t, "movies", after)
+	} else {
+		f.lose(t, after)
+	}
+}
+
+func TestReservedMissStartsOnePassAfterLibraryEdit(t *testing.T) {
+	for _, returned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("file returned %t", returned), func(t *testing.T) {
+			f := newSentFixture(t)
+			f.reserve(t)
+			reserved := f.only(t)
+			f.editLibraries(t, append(slices.Clone(f.server.Libraries), store.Library{ID: "extra", Paths: []string{"/extra"}}), "movies")
+			f.compareAgain(t, returned, 2*time.Hour)
+			require.Equal(t, reserved, f.only(t))
+			held := f.held(t)
+			require.Len(t, held, 1)
+			targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, nil)
+			require.NoError(t, err)
+			require.Len(t, targets, 1)
+			require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.at.Add(3*time.Hour), false))
+			require.NoError(t, f.db.CompleteHeldRefresh(t.Context(), f.server, held[0]))
+			passes, err := f.db.PendingConfirmations(t.Context())
+			require.NoError(t, err)
+			require.Len(t, passes, 1)
+		})
+	}
+}
+
+// Report only sends nothing, so a reserved refresh cannot hide the miss.
+func TestReportOnlyCancelsReservedMiss(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		for _, returned := range []bool{false, true} {
+			t.Run(fmt.Sprintf("edited libraries %t, file returned %t", edited, returned), func(t *testing.T) {
+				f := newSentFixture(t)
+				f.reserve(t)
+				if edited {
+					f.editLibraries(t, append(slices.Clone(f.server.Libraries), store.Library{ID: "extra", Paths: []string{"/extra"}}), "movies")
+				}
+				f.reportOnly(t, true)
+				require.Equal(t, store.ConfirmationMismatch, f.only(t).State)
+				require.NotNil(t, f.only(t).Earlier)
+				require.Empty(t, f.held(t))
+				f.compareAgain(t, returned, 2*time.Hour)
+				row, want := f.only(t), store.ConfirmationMismatch
+				if returned {
+					want = store.ConfirmationConfirmed
+				}
+				require.Equal(t, want, row.State)
+				require.Equal(t, f.server.Revision, row.ServerRevision)
+				require.Empty(t, f.held(t))
+
+				f.reportOnly(t, false)
+				require.Empty(t, f.held(t), "turning Report only off revives nothing")
+				f.compareAgain(t, returned, 3*time.Hour)
+				pending, err := f.db.PendingRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Equal(t, returned, len(pending) == 0, "the next normal comparison repairs a file still missing")
+			})
+		}
+	}
 }
 
 // A delivery to the folder for another title must not start a new cycle here.

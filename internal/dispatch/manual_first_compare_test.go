@@ -4,6 +4,7 @@ package dispatch_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -87,6 +88,46 @@ func TestRefreshNowFirstCompareFatalRejectionRestoresOriginalMismatch(t *testing
 			require.NoError(t, err)
 			require.Empty(t, held)
 		})
+	}
+}
+
+func TestReportOnlyCancelsReservedCompareRefresh(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		for _, ordinary := range []bool{false, true} {
+			t.Run(fmt.Sprintf("unknown to arr %t, ordinary refresh owed %t", unknown, ordinary), func(t *testing.T) {
+				f, row, _ := firstCompareMismatch(t, unknown)
+				server, err := f.db.Connection(t.Context(), row.ServerID)
+				require.NoError(t, err)
+				if ordinary {
+					require.NoError(t, f.db.HoldRefresh(t.Context(), server, row.Folder, f.now))
+				}
+				_, err = f.db.ResetMismatch(t.Context(), row, time.Time{})
+				require.NoError(t, err)
+				calls := 0
+				transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+				})
+				f.now = f.now.Add(5 * time.Minute)
+				f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport,
+					dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(func() time.Time { return f.now }))
+				settings, err := f.db.GroupSettings(t.Context())
+				require.NoError(t, err)
+				settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+				require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+				require.NoError(t, f.service.Dispatch(t.Context(), f.now))
+				require.NoError(t, f.service.SendHeldNow(t.Context(), row.ServerID))
+				want := 0
+				if ordinary {
+					want = 1
+				}
+				require.Equal(t, want, calls, "Report only stops the reserved repair, not a refresh the folder already owed")
+				held, err := f.db.HeldRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Empty(t, held)
+				assertPeerMismatch(t, f.db, row)
+			})
+		}
 	}
 }
 

@@ -237,6 +237,11 @@ func (s *Store) writeGroups(ctx context.Context, tx *sql.Tx, old GroupSnapshot, 
 	if _, err := tx.ExecContext(ctx, "UPDATE install_origin SET settings_version=?, setup_pending=? WHERE singleton=1", rand.Text(), pending); err != nil {
 		return err
 	}
+	if next.Groups[groups.Refreshes].Options[groups.ReportOnly] && !old.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] {
+		if err := cancelCompareReservations(ctx, tx); err != nil {
+			return err
+		}
+	}
 	return s.savePauses(ctx, tx, GroupSnapshot{Settings: next, Connections: old.Connections})
 }
 

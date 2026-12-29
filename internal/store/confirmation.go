@@ -408,7 +408,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		for _, r := range records {
 			// An owner reservation needs its own evidence check before
 			// delivery. Its earlier pass cannot cover the new attempt.
-			if r.CatalogRetry != nil {
+			if r.CatalogRetry != nil || r.passRecord != "" {
 				filtered = append(filtered, r)
 				continue
 			}

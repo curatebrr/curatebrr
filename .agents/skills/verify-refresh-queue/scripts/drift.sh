@@ -80,8 +80,10 @@ internal/store/refresh.go CompleteRefresh: DELETE FROM refresh_pending
 internal/store/refresh.go queueArrEvent: calls queueFolder
 internal/store/refresh.go queueFolder: DELETE FROM refresh_pending
 internal/store/refresh.go queueFolder: INSERT INTO refresh_pending
+internal/store/ui.go ResetMismatch: UPDATE refresh_held
 internal/store/ui.go ResetMismatch: calls mergeHeldRefresh
-internal/store/ui.go RestoreManualMismatch: calls retireHold'
+internal/store/ui.go RestoreManualMismatch: calls retireHold
+internal/store/ui.go cancelCompareReservations: calls retireHold'
 
 # scan FILE... prints "file function: statement" for every SQL write to the
 # two queue tables, and "file function: calls NAME" for every call to a store

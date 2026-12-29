@@ -569,6 +569,10 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 		r.Superseded = files.Valid && !unchangedMismatch(r, files)
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
 		if revision == "" || r.ServerRevision != server.Revision {
+			// The hold still owes a reserved refresh after an edit.
+			if state == ConfirmationPending && r.Origin == "compare" {
+				continue
+			}
 			if revision != "" && r.Origin == "compare" {
 				retireComparison(key, r)
 			}
@@ -773,9 +777,13 @@ func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, 
 			}
 			if ok {
 				expected = append(expected, file)
-				// An older comparison could omit a matching sibling. The
-				// current read proves presence, but no prior size means Unknown.
-				seen = append(seen, ArrFile{Path: name, Size: sizes[name]})
+				// The current read proves presence. Without a prior size that
+				// differs, the file is Unknown.
+				size := sizes[name]
+				if size == file.Size {
+					size = 0
+				}
+				seen = append(seen, ArrFile{Path: name, Size: size})
 			}
 		}
 		break
