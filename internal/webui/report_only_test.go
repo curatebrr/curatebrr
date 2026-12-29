@@ -272,21 +272,32 @@ func TestReportOnlyMissWithUnmeasuredSiblingIsUnknown(t *testing.T) {
 }
 
 func TestReplacedConfirmationFollowsItsOption(t *testing.T) {
-	f := confirmed(t, "plex")
-	f.reportOnly(t, true)
-	f.compare(t, 10*time.Minute)
-	settings, err := f.db.GroupSettings(t.Context())
-	require.NoError(t, err)
-	settings.Settings.Groups[groups.Refreshes].Options[groups.Confirmation] = false
-	require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
-	var list activity
-	f.get(t, "/ui/activity", &list)
-	require.Len(t, list.Items, 1)
-	for _, route := range []string{"/activity/" + list.Items[0].ID + "/events", "/titles/movie/42/refresh"} {
-		var log struct{ Events []struct{ State string } }
-		f.get(t, route, &log)
-		require.Contains(t, log.Events, struct{ State string }{"Mismatch"}, route)
-		require.NotContains(t, log.Events, struct{ State string }{"Confirmed"}, route)
+	for _, tc := range []struct {
+		off                  groups.Option
+		state, shown, hidden string
+	}{
+		{groups.Confirmation, "Mismatch", "Mismatch", "Confirmed"},
+		{groups.Comparison, "Unknown", "Confirmed", "Mismatch"},
+	} {
+		t.Run(string(tc.off)+" off", func(t *testing.T) {
+			f := confirmed(t, "plex")
+			f.reportOnly(t, true)
+			f.compare(t, 10*time.Minute)
+			settings, err := f.db.GroupSettings(t.Context())
+			require.NoError(t, err)
+			settings.Settings.Groups[groups.Refreshes].Options[tc.off] = false
+			require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+			f.shows(t, tc.state)
+			var list activity
+			f.get(t, "/ui/activity", &list)
+			require.Len(t, list.Items, 1)
+			for _, route := range []string{"/activity/" + list.Items[0].ID + "/events", "/titles/movie/42/refresh"} {
+				var log struct{ Events []struct{ State string } }
+				f.get(t, route, &log)
+				require.Contains(t, log.Events, struct{ State string }{tc.shown}, route)
+				require.NotContains(t, log.Events, struct{ State string }{tc.hidden}, route)
+			}
+		})
 	}
 }
 

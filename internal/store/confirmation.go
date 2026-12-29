@@ -647,10 +647,22 @@ func (s *Store) RefreshHistory(ctx context.Context, rt Runtime, source, server, 
 }
 
 func (s *Store) visibleConfirmations(ctx context.Context, rt Runtime, query string, args ...any) ([]RefreshConfirmation, error) {
-	return s.refreshConfirmations(ctx, query+`
+	comparison, confirmation := rt.Option(groups.Refreshes, groups.Comparison), rt.Option(groups.Refreshes, groups.Confirmation)
+	rows, err := s.refreshConfirmations(ctx, query+`
  AND (r.origin <> 'compare' OR r.target_revision <> '')
- AND (r.state='sent' OR CASE WHEN r.origin='compare' THEN ? ELSE ? END)
- ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`, append(args, rt.Option(groups.Refreshes, groups.Comparison), rt.Option(groups.Refreshes, groups.Confirmation))...)
+ AND (r.state='sent' OR CASE WHEN r.origin='compare' THEN ? OR (? AND json_extract(r.record,'$.Earlier') IS NOT NULL) ELSE ? END)
+ ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`, append(args, comparison, confirmation, confirmation)...)
+	if err != nil || comparison {
+		return rows, err
+	}
+	// The title still has its earlier confirmation, but the option that
+	// explains its current state is off.
+	for i := range rows {
+		if rows[i].Origin == "compare" {
+			rows[i].State = "unknown"
+		}
+	}
+	return rows, nil
 }
 
 // PendingConfirmations excludes obsolete revisions, terminal records and folders
