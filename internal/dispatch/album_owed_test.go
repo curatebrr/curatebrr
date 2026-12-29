@@ -5,9 +5,11 @@ package dispatch_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -601,5 +603,79 @@ func TestLidarrReplacedDuringRecheckIsNotAsked(t *testing.T) {
 			require.Equal(t, tc.want, f.sends)
 			f.settled(t)
 		})
+	}
+}
+
+// movedAt replaces Lidarr just before the numbered call to one store read.
+type movedAt struct {
+	*store.Store
+	read  string
+	calls atomic.Int32
+	nth   int32
+	move  func()
+}
+
+func (s *movedAt) at(read string, server store.Connection) {
+	if read == s.read && server.URL == "http://silo.invalid" && s.calls.Add(1) == s.nth {
+		s.move()
+	}
+}
+
+func (s *movedAt) PendingRefreshes(ctx context.Context) ([]store.PendingRefresh, error) {
+	rows, err := s.Store.PendingRefreshes(ctx)
+	s.at("queue", store.Connection{URL: "http://silo.invalid"})
+	return rows, err
+}
+
+func (s *movedAt) RefreshTargets(ctx context.Context, server store.Connection, folder string, observed []store.PendingRefresh) ([]store.RefreshConfirmation, error) {
+	s.at("targets", server)
+	return s.Store.RefreshTargets(ctx, server, folder, observed)
+}
+
+func (s *movedAt) PendingReceipt(ctx context.Context, server store.Connection, pending []store.PendingRefresh) (*store.RefreshReceipt, error) {
+	s.at("receipt", server)
+	return s.Store.PendingReceipt(ctx, server, pending)
+}
+
+func (s *movedAt) PendingAlbums(ctx context.Context, server store.Connection, pending []store.PendingRefresh) (store.AlbumWork, error) {
+	s.at("albums", server)
+	return s.Store.PendingAlbums(ctx, server, pending)
+}
+
+func TestLidarrReplacedAnywhereInAPassEndsPendingWork(t *testing.T) {
+	for _, paid := range []bool{false, true} {
+		for _, point := range []struct {
+			read string
+			nth  int32
+		}{{"queue", 1}, {"targets", 1}, {"receipt", 1}, {"targets", 2}, {"receipt", 2}, {"albums", 1}} {
+			name := fmt.Sprintf("other paused, %s %d", point.read, point.nth)
+			if paid {
+				name = fmt.Sprintf("other paid, %s %d", point.read, point.nth)
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newOwedFixture(t)
+				second := f.lidarr(t, "other")
+				if paid {
+					f.album(t, second, "b")
+					require.NoError(t, f.dispatch(t))
+				}
+				f.album(t, f.music, "a")
+				f.setPaused(true)
+				if !paid {
+					f.album(t, second, "b")
+				}
+				f.remove(second, "b")
+				f.setPaused(false)
+				sent := f.sends
+				db := &movedAt{Store: f.db, read: point.read, nth: point.nth, move: func() { f.replace(t, "replacement") }}
+				f.now = f.now.Add(time.Hour)
+				require.NoError(t, newDispatcher(t, db, 0, zerolog.Nop(), f).Dispatch(t.Context(), f.now))
+				require.GreaterOrEqual(t, db.calls.Load(), point.nth)
+				require.NoError(t, f.dispatch(t))
+				require.Equal(t, sent, f.sends)
+				require.NotContains(t, f.reads, "replacement/a")
+				f.settled(t)
+			})
+		}
 	}
 }
