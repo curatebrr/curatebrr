@@ -611,3 +611,41 @@ func TestRenamedFileIsNotConfirmedWhileOldPathRemains(t *testing.T) {
 		})
 	}
 }
+
+// An added file needs its own evidence before the title counts as confirmed.
+func TestRenewedConfirmationCoversAddedFile(t *testing.T) {
+	added := store.ArrFile{Path: "/Media/Test/three.mkv", Size: 30}
+	for _, kind := range []string{"plex", "silo"} {
+		t.Run(kind, func(t *testing.T) {
+			f := confirmed(t, kind)
+			f.title.Files = append(slices.Clone(f.title.Files), added)
+			event := store.ArrEvent{Type: "downloadFolderImported", Date: f.at.Add(5 * time.Minute), TitleID: 1, TitleKey: f.title.Key, HistoryID: 2, Payload: []byte(`{"data":{"importedPath":"/Media/Test/three.mkv"}}`)}
+			require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, event.Date, []store.ArrEvent{event}, []store.ArrTitle{f.title}, false))
+			pending, err := f.db.PendingRefreshes(t.Context())
+			require.NoError(t, err)
+			require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, nil))
+			state := func() store.ConfirmationState {
+				var list activity
+				f.get(t, "/ui/activity", &list)
+				require.NotEmpty(t, list.Items)
+				return store.ConfirmationState(list.Items[0].State)
+			}
+			f.reportOnly(t, true)
+			f.editLibraries(t)
+			f.compare(t, 10*time.Minute, confirmedOne, added.Path)
+			require.EqualValues(t, "Mismatch", state())
+			f.save(t, 15*time.Minute, store.CompareSource{Titles: []store.ArrTitle{f.title}, Inconclusive: map[int64]map[store.ArrFile]string{1: {added: added.Path}}},
+				[]store.LibraryFile{{LibraryID: "library", Path: confirmedOne, Size: 12}, {LibraryID: "library", Path: confirmedTwo, Size: 20}, {LibraryID: "library", Path: added.Path}})
+			require.EqualValues(t, "Unknown", state())
+			f.compare(t, 20*time.Minute, confirmedOne, confirmedTwo, added.Path)
+			require.EqualValues(t, "Confirmed", state())
+			rows, err := f.db.RefreshConfirmations(t.Context())
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			covered := rows[0].Expected
+			require.Equal(t, f.title.Files, covered)
+			require.Equal(t, f.at.Add(time.Minute).UTC(), rows[0].ConfirmedAt(f.title.Files[0]))
+			require.Equal(t, f.at.Add(20*time.Minute).UTC(), rows[0].ConfirmedAt(added))
+		})
+	}
+}

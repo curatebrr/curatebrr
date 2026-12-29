@@ -687,14 +687,24 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 	if len(earlier.Expected) == 0 {
 		result = evidence.Missing
 	}
+	// A newer import can want more files than the earlier receipt did.
+	var added []ArrFile
+	for name, size := range current {
+		known := slices.ContainsFunc(earlier.Expected, func(f ArrFile) bool { return path.Clean(f.Path) == name })
+		if !known && withinFolder(name, r.Folder) && server.VideoLibrary(server.Mapping.Apply(name)) != "" {
+			added = append(added, ArrFile{Path: name, Size: size})
+		}
+	}
+	slices.SortFunc(added, func(a, b ArrFile) int { return strings.Compare(a.Path, b.Path) })
+	expected := slices.Concat(earlier.Expected, added)
 	var library string
-	seen := make([]ArrFile, 0, len(earlier.Expected))
-	for _, file := range earlier.Expected {
+	seen := make([]ArrFile, 0, len(expected))
+	for i, file := range expected {
 		wanted, assigned := current[path.Clean(file.Path)]
 		name := server.Mapping.Apply(file.Path)
 		library = server.VideoLibrary(name)
 		size, exists := catalog.Sizes[CatalogPath{LibraryID: library, Path: name}]
-		if file.Size <= 0 {
+		if i < len(earlier.Expected) && file.Size <= 0 {
 			result = evidence.Missing
 		}
 		found := evidence.Compare(file.Size, size, exists).Combine(evidence.Compare(file.Size, wanted, assigned))
@@ -710,7 +720,7 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 	switch {
 	case result == evidence.Unknown:
 		r.ServerRevision, r.LibraryID = server.Revision, library
-		r.Expected, r.Seen, r.Difference = earlier.Expected, seen, "size differs"
+		r.Expected, r.Seen, r.Difference = expected, seen, "size differs"
 		return r, true
 	case result != evidence.Match:
 		earlier.TargetRevision = ""
@@ -721,6 +731,7 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		earlier.Earlier = r.Earlier
 		earlier.carryConfirmedFiles(*r.Earlier)
 		earlier.Origin = "compare"
+		earlier.Expected, earlier.Title.Files = expected, slices.Concat(earlier.Title.Files, added)
 		earlier.ServerRevision, earlier.LibraryID, earlier.Seen = server.Revision, library, seen
 		earlier.FirstSentAt, earlier.RetryAt, earlier.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}
 		earlier.MarkConfirmed(at.UTC())
