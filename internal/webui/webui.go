@@ -668,12 +668,13 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result)
 }
 
-// receiptVersion gives events from a replaced confirmation their own IDs.
+// receiptVersion gives events from a replaced confirmation their own IDs. The
+// number goes first because it cannot begin an absolute folder.
 func receiptVersion(folder string, version int) string {
 	if version == 0 {
 		return folder
 	}
-	return folder + "#" + strconv.Itoa(version)
+	return strconv.Itoa(version) + folder
 }
 
 type mismatchID struct{ Server, Title string }
