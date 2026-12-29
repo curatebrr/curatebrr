@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
 )
@@ -92,6 +94,22 @@ func (c Connection) AcceptsSavedCredential(kind, address string) bool {
 type PathMapping struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+}
+
+// Apply translates an arr path into the media server's paths.
+func (m PathMapping) Apply(name string) string {
+	name = path.Clean(name)
+	if m.From == "" || m.To == "" {
+		return name
+	}
+	from := path.Clean(m.From)
+	if name == from {
+		return path.Clean(m.To)
+	}
+	if strings.HasPrefix(name, strings.TrimRight(from, "/")+"/") {
+		return path.Join(m.To, strings.TrimPrefix(name, strings.TrimRight(from, "/")))
+	}
+	return name
 }
 
 // Library identifies a media-server library and its root paths.

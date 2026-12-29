@@ -172,7 +172,8 @@ func TestReportOnlyMissKeepsItsDeliveryReceipt(t *testing.T) {
 // A comparison that did not read the arr says nothing about its titles.
 func TestReportOnlyMissSurvivesPausedArr(t *testing.T) {
 	f := newSentFixture(t)
-	confirmed := f.advance(t, store.ConfirmationConfirmed)
+	f.advance(t, store.ConfirmationConfirmed)
+	confirmed := f.only(t)
 	f.reportOnly(t, true)
 	f.lose(t, time.Hour)
 	missed := f.only(t)

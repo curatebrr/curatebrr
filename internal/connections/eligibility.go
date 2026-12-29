@@ -17,18 +17,7 @@ import (
 
 // MappedPath translates an arr path into the configured server namespace.
 func MappedPath(mapping store.PathMapping, name string) string {
-	name = path.Clean(name)
-	if mapping.From == "" || mapping.To == "" {
-		return name
-	}
-	from := path.Clean(mapping.From)
-	if name == from {
-		return path.Clean(mapping.To)
-	}
-	if strings.HasPrefix(name, strings.TrimRight(from, "/")+"/") {
-		return path.Join(mapping.To, strings.TrimPrefix(name, strings.TrimRight(from, "/")))
-	}
-	return name
+	return mapping.Apply(name)
 }
 
 // EligiblePath is the selection gate for future dispatch and comparison callers.
@@ -142,14 +131,8 @@ func RecordedState(server store.Connection, r store.RefreshConfirmation) store.C
 	case store.ConfirmationConfirmed:
 		// The old mapping is unavailable. Keep the recorded path verdict and
 		// check only that positive measurements supported it.
-		sizes := map[int64]bool{}
-		for _, seen := range r.Seen {
-			sizes[seen.Size] = true
-		}
-		for _, file := range r.Expected {
-			if file.Size <= 0 || !sizes[file.Size] {
-				return "unknown"
-			}
+		if !r.Measured() {
+			return "unknown"
 		}
 	case store.ConfirmationMismatch:
 		if r.Difference == store.ProvenMissing || len(r.Seen) == 0 {

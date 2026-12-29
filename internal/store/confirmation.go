@@ -92,6 +92,9 @@ type RefreshConfirmation struct {
 	// FileConfirmedAt keeps each current file's first confirmation time, so a
 	// later delivery into the same folder does not re-date earlier files.
 	FileConfirmedAt map[string]time.Time `json:",omitempty"`
+	// Earlier is the confirmation that a comparison's newer evidence replaced.
+	// It stays in the event log and returns when the files match again.
+	Earlier *RefreshConfirmation `json:",omitempty"`
 }
 
 // ProvenMissing distinguishes an observed miss from a stale reason on older partial receipts.
@@ -103,6 +106,25 @@ func (r RefreshConfirmation) Observation(server Connection) evidence.Observation
 	return evidence.Observation{Kind: server.Kind, LibraryID: r.LibraryID, Revision: r.ServerRevision,
 		Partial: server.Kind == "plex" && r.State == ConfirmationMismatch && r.Difference != ProvenMissing,
 		Catalog: r.Origin == "compare", At: r.FinishedAt, Files: r.Seen}
+}
+
+// Measured reports whether positive file sizes supported a recorded match.
+func (r RefreshConfirmation) Measured() bool {
+	sizes := map[int64]bool{}
+	for _, seen := range r.Seen {
+		sizes[seen.Size] = true
+	}
+	return !slices.ContainsFunc(r.Expected, func(f ArrFile) bool { return f.Size <= 0 || !sizes[f.Size] })
+}
+
+// History returns this observation and the confirmations it replaced, newest first.
+func (r RefreshConfirmation) History() []RefreshConfirmation {
+	rows := []RefreshConfirmation{r}
+	for r.Earlier != nil {
+		r = *r.Earlier
+		rows = append(rows, r)
+	}
+	return rows
 }
 
 // ConfirmedAt is when file first became confirmed by this record, falling back
@@ -598,13 +620,30 @@ func (s *Store) CurrentRefreshes(ctx context.Context, rt Runtime, scope QueueSco
 	return s.visibleConfirmations(ctx, rt, query, args...)
 }
 
-// RefreshHistory keeps a title's recorded receipts across server edits and renames.
+// RefreshHistory keeps a title's recorded receipts across server edits and renames,
+// including confirmations that a comparison replaced.
 func (s *Store) RefreshHistory(ctx context.Context, rt Runtime, source, server, key string) ([]RefreshConfirmation, error) {
 	if !rt.Allows(groups.Refreshes, source) || !rt.Allows(groups.Refreshes, server) {
 		return nil, nil
 	}
-	return s.visibleConfirmations(ctx, rt, `SELECT r.record,'',r.state,NULL FROM refresh_confirmations r
- WHERE r.connection_id=? AND r.server_id=? AND json_extract(r.record,'$.Title.Key')=?`, source, server, key)
+	rows, err := s.refreshConfirmations(ctx, `SELECT r.record,'',r.state,NULL FROM refresh_confirmations r
+ WHERE r.connection_id=? AND r.server_id=? AND json_extract(r.record,'$.Title.Key')=?
+ AND (r.origin <> 'compare' OR r.target_revision <> '')
+ ORDER BY r.folder, r.title_id`, source, server, key)
+	if err != nil {
+		return nil, err
+	}
+	var history []RefreshConfirmation
+	for _, row := range rows {
+		history = append(history, row.History()...)
+	}
+	return slices.DeleteFunc(history, func(r RefreshConfirmation) bool {
+		option := groups.Confirmation
+		if r.Origin == "compare" {
+			option = groups.Comparison
+		}
+		return r.State != ConfirmationSent && !rt.Option(groups.Refreshes, option)
+	}), nil
 }
 
 func (s *Store) visibleConfirmations(ctx context.Context, rt Runtime, query string, args ...any) ([]RefreshConfirmation, error) {

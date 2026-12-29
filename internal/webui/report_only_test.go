@@ -126,8 +126,9 @@ func (f *confirmedTitle) shows(t *testing.T, state string) {
 	require.NotEmpty(t, issues.Items[0].Expected)
 }
 
-// logs checks that the first confirmation stays in both event logs.
-func (f *confirmedTitle) logs(t *testing.T) {
+// logs checks that the first confirmation stays in Activity's event log and,
+// under the current library settings, in the title page's.
+func (f *confirmedTitle) logs(t *testing.T, current bool) {
 	t.Helper()
 	type entry struct {
 		ID, State  string
@@ -136,7 +137,11 @@ func (f *confirmedTitle) logs(t *testing.T) {
 	var list activity
 	f.get(t, "/ui/activity", &list)
 	require.Len(t, list.Items, 1)
-	for _, route := range []string{"/activity/" + list.Items[0].ID + "/events", "/titles/movie/42/refresh"} {
+	routes := []string{"/activity/" + list.Items[0].ID + "/events"}
+	if current {
+		routes = append(routes, "/titles/movie/42/refresh")
+	}
+	for _, route := range routes {
 		var log struct{ Events []entry }
 		f.get(t, route, &log)
 		ids := map[string]bool{}
@@ -180,14 +185,14 @@ func TestReportOnlyShowsConfirmedFileThatDisappears(t *testing.T) {
 				for i := range 2 {
 					f.compare(t, time.Duration(10+i)*time.Minute, confirmedOne)
 					f.shows(t, "Mismatch")
-					f.logs(t)
+					f.logs(t, true)
 					f.idle(t)
 				}
 				f.compare(t, 20*time.Minute)
 				f.shows(t, "Mismatch")
 				f.compare(t, 30*time.Minute, confirmedOne, confirmedTwo)
 				f.shows(t, "Confirmed")
-				f.logs(t)
+				f.logs(t, true)
 				f.idle(t)
 				restored, err := f.db.RefreshConfirmations(t.Context())
 				require.NoError(t, err)
@@ -199,7 +204,7 @@ func TestReportOnlyShowsConfirmedFileThatDisappears(t *testing.T) {
 				}
 				f.compare(t, 40*time.Minute, confirmedTwo)
 				f.shows(t, "Mismatch")
-				f.logs(t)
+				f.logs(t, true)
 				f.idle(t)
 			})
 		}
@@ -220,17 +225,23 @@ func TestReportOnlyInconclusiveReadIsNeitherMissNorMatch(t *testing.T) {
 		}
 		return store.CompareSource{Titles: []store.ArrTitle{f.title}, Inconclusive: map[int64]map[store.ArrFile]string{f.title.ID: unknown}}
 	}
-	for name, read := range map[string]func(*confirmedTitle) store.CompareSource{"unreadable title": unreadable, "unknown size": unsized} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, afterMiss string
+		read            func(*confirmedTitle) store.CompareSource
+	}{
+		{"unreadable title", "Mismatch", unreadable},
+		{"file present without a size", "Unknown", unsized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			f := confirmed(t, "plex")
 			f.reportOnly(t, true)
 			files := []store.LibraryFile{{LibraryID: "library", Path: confirmedOne}, {LibraryID: "library", Path: confirmedTwo}}
-			f.save(t, 10*time.Minute, read(f), files)
+			f.save(t, 10*time.Minute, tc.read(f), files)
 			f.shows(t, "Confirmed")
 			f.compare(t, 20*time.Minute)
 			f.shows(t, "Mismatch")
-			f.save(t, 30*time.Minute, read(f), files)
-			f.shows(t, "Mismatch")
+			f.save(t, 30*time.Minute, tc.read(f), files)
+			f.shows(t, tc.afterMiss)
 			f.compare(t, 40*time.Minute, confirmedOne, confirmedTwo)
 			f.shows(t, "Confirmed")
 			f.idle(t)
@@ -264,7 +275,7 @@ func TestReportOnlyMissKeepsNormalRepair(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, targets, 1)
 			f.shows(t, "Waiting")
-			f.logs(t)
+			f.logs(t, name != "library edit")
 		})
 	}
 }

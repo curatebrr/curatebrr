@@ -15,6 +15,7 @@ import (
 	"path"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -639,21 +640,24 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 		unavailable(w)
 		return
 	}
+	versions := map[string]int{}
 	for _, row := range history {
+		key := receiptVersion(row.Folder, versions[row.Folder])
+		versions[row.Folder]++
 		row.State = connections.RecordedState(destination, row)
 		found = true
 		if row.Title.Name != "" {
 			result.Title = row.Title.Name
 		}
 		if !row.FirstSentAt.IsZero() {
-			result.Events = append(result.Events, timelineEvent{"sent:" + row.Folder, row.FirstSentAt, server, "Refresh sent", "Targeted folder refresh recorded."})
+			result.Events = append(result.Events, timelineEvent{"sent:" + key, row.FirstSentAt, server, "Refresh sent", "Targeted folder refresh recorded."})
 		}
 		if !row.RetryAt.IsZero() {
-			result.Events = append(result.Events, timelineEvent{"retry:" + row.Folder, row.RetryAt, server, "Retry sent", "One targeted retry recorded."})
+			result.Events = append(result.Events, timelineEvent{"retry:" + key, row.RetryAt, server, "Retry sent", "One targeted retry recorded."})
 		}
 		if !row.FinishedAt.IsZero() {
 			state, note := confirmationState(row)
-			result.Events = append(result.Events, timelineEvent{"finished:" + row.Folder, row.FinishedAt, server, state, note})
+			result.Events = append(result.Events, timelineEvent{"finished:" + key, row.FinishedAt, server, state, note})
 		}
 	}
 	if !found {
@@ -662,6 +666,14 @@ func (s *Service) events(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.Slice(result.Events, func(i, j int) bool { return result.Events[i].OccurredAt.After(result.Events[j].OccurredAt) })
 	respond(w, http.StatusOK, result)
+}
+
+// receiptVersion gives events from a replaced confirmation their own IDs.
+func receiptVersion(folder string, version int) string {
+	if version == 0 {
+		return folder
+	}
+	return folder + "#" + strconv.Itoa(version)
 }
 
 type mismatchID struct{ Server, Title string }

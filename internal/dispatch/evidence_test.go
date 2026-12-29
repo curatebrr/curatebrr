@@ -233,7 +233,7 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 		{"comparison changed before reservation", store.ConfirmationConfirmed, 0, 0, "stale"},
 		{"comparison expired", store.ConfirmationConfirmed, 0, 0, "expired"},
 		{"changed to report only", store.ConfirmationMismatch, 123, 0, "report only"},
-		{"positive confirmation is final", store.ConfirmationConfirmed, 123, 123, "blocked"},
+		{"newer comparison reopens positive confirmation", store.ConfirmationConfirmed, 123, 123, "reopened"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -334,12 +334,12 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 			}
 			key := store.UIRefreshTitleID(old)
 			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
-			err = quiet.RefreshNow(ctx, server.ID, key)
-			if tc.outcome == "blocked" {
-				require.ErrorIs(t, err, store.ErrNotMismatch)
-				require.Equal(t, original, f.records(t))
+			if tc.outcome == "reopened" {
+				require.NoError(t, f.service.RefreshNow(ctx, server.ID, key))
+				require.Equal(t, 2, f.refreshCount())
 				return
 			}
+			err = quiet.RefreshNow(ctx, server.ID, key)
 			require.NoError(t, err)
 			if tc.outcome == "shared retry" {
 				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(sibling)))
