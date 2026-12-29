@@ -480,3 +480,29 @@ test("A recovered Connections read waits for Radarr before offering the movie re
   lookup.resolve([{ ...movie, id: 9 }])
   await screen.findByRole("button", { name: "Request options" })
 })
+
+test("Refreshes alone keeps the event log visible while library status loads after a Connections retry", async () => {
+  const status = deferred<unknown>()
+  let recovering = false
+  open(
+    "/movie/42",
+    { refreshes: { state: "ready", connections: { movies: true, server: true }, options: {} } },
+    {
+      get "/api/connections"() {
+        return recovering ? connections : Response.json({}, { status: 503 })
+      },
+      "/api/requests/title": status.promise,
+      "/api/titles/movie/42/refresh": {
+        rows: [],
+        events: [{ id: "1", occurredAt: "2026-12-20", state: "Sent", server: "Silo", detail: "Imported file" }],
+      },
+    }
+  )
+  await screen.findByText("Imported file")
+  recovering = true
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }))
+  await screen.findByText("Checking library status…")
+  expect(screen.getByText("Imported file")).toBeTruthy()
+  status.resolve({ title: "Moon", arrStatus: "imported" })
+  await screen.findByRole("heading", { name: "Moon" })
+})

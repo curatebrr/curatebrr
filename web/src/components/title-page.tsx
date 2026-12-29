@@ -96,13 +96,16 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   const managed = !!data && data.id > 0
   const arrHref = managed && connection ? arrTitleHref(connection.url, kind, data.titleSlug) : undefined
   const knownName = info?.title || status.data?.title || data?.title || record?.title || listed?.title
+  const [initialConnectionErrors] = useState(registry?.errorUpdateCount ?? 0)
+  const recovering = registry && registry.errorUpdateCount > initialConnectionErrors
   const loading =
     !knownName &&
-    !record &&
-    (details.isLoading ||
-      list.isLoading ||
-      (registry?.isLoading && !registry.isFetched) ||
-      (!connection && status.isLoading))
+    !recovering &&
+    (registry?.isLoading ||
+      (!connection && status.isLoading) ||
+      lookup.isLoading ||
+      details.isLoading ||
+      list.isLoading)
   const name = knownName || (loading ? "Loading title…" : `${kind === "movie" ? "Movie" : "TV"} · ${source} ${id}`)
   useEffect(() => {
     document.title = `${name} · curatebrr`
