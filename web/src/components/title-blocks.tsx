@@ -11,7 +11,7 @@ import { RequestWatchProgress } from "@/components/request-watch"
 import type { TitleRef } from "@/components/title-link"
 import { Modal, StateBadge } from "@/components/ui-common"
 import { ownerOptions } from "@/lib/auth"
-import { connectionOptions } from "@/lib/connections"
+import type { Connection } from "@/lib/connections"
 import { requestProgress, requestSteps, requestOptions, type RequestRecord } from "@/lib/requests"
 import { titleRefresh, type TitleRefresh } from "@/lib/titles"
 import { apiRequest, jsonRequest } from "@/lib/ui-api"
@@ -52,11 +52,18 @@ export function RequestSteps({ record }: { record: RequestRecord }) {
   )
 }
 
-export function RequestFacts({ record, children }: { record: RequestRecord; children?: ReactNode }) {
+export function RequestFacts({
+  record,
+  connections,
+  children,
+}: {
+  record: RequestRecord
+  connections: Connection[] | undefined
+  children?: ReactNode
+}) {
   const owner = useQuery(ownerOptions)
-  const connections = useQuery(connectionOptions)
   const options = useQuery(requestOptions(record.connectionId))
-  const connection = connections.data?.find(item => item.id === record.connectionId)
+  const connection = connections?.find(item => item.id === record.connectionId)
   const profile = options.data?.qualityProfiles.find(item => item.id === record.qualityProfileId)?.name
   return (
     <dl className="kv">
@@ -74,7 +81,7 @@ export function RequestFacts({ record, children }: { record: RequestRecord; chil
             <AppLogo kind={connection.kind} />
             <span>{connection.name}</span>
           </span>
-        ) : connections.data ? (
+        ) : connections ? (
           "Connection removed"
         ) : (
           "Connection unavailable"
@@ -147,10 +154,12 @@ function EpisodeEvidence({ record }: { record: RequestRecord }) {
 
 export function RequestBlock({
   record,
+  connections,
   collection,
   lookupMissing,
 }: {
   record: RequestRecord
+  connections: Connection[] | undefined
   collection?: string
   lookupMissing?: boolean
 }) {
@@ -206,7 +215,7 @@ export function RequestBlock({
       </div>
       <div className="request-settings">
         <h3>Request details</h3>
-        <RequestFacts record={record}>
+        <RequestFacts record={record} connections={connections}>
           {record.kind === "tv" && (
             <>
               <dt>Seasons</dt>

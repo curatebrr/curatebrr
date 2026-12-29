@@ -53,7 +53,6 @@ export function ArtistStatus({ artist }: { artist: Artist }) {
   )
 }
 export function MusicEvidence({ status }: { status?: MusicStatus | null }) {
-  // Each problem shows once, at the first of the artist, its server and its library to report it.
   const seen = new Set([status?.problem])
   const once = (problem?: string) => {
     if (!problem || seen.has(problem)) return false
@@ -296,7 +295,6 @@ export function ArtistMonitorDialog({
   )
 }
 
-// What Lidarr does for the request, said only once Lidarr has done it.
 function monitoring(record: RequestRecord) {
   const subject = record.kind === "release" ? "this release" : "this artist"
   if (record.state === "failed") return `Lidarr did not monitor ${subject}.`
@@ -308,16 +306,17 @@ function monitoring(record: RequestRecord) {
 }
 
 function ArtistRequestBlock({
+  connections,
   record,
   records,
   foreignArtistId,
 }: {
+  connections: Connection[] | undefined
   record: RequestRecord
   records: RequestRecord[]
   foreignArtistId: string
 }) {
-  const registry = useQuery(connectionOptions)
-  const connection = registry.data?.find(item => item.id === record.connectionId)
+  const connection = connections?.find(item => item.id === record.connectionId)
   return (
     <section className="detail-section" aria-labelledby="request-heading">
       <div className="section-heading">
@@ -348,7 +347,7 @@ function ArtistRequestBlock({
       )}
       <RequestSteps record={record} />
       <p className="small muted">{monitoring(record)}</p>
-      <RequestFacts record={record}>
+      <RequestFacts record={record} connections={connections}>
         {record.kind === "release" && (
           <>
             <dt>Release</dt>
@@ -374,8 +373,6 @@ function ArtistRequestBlock({
   )
 }
 
-// The request a link names, else the URL connection's request (its artist monitor
-// before its releases), else the newest.
 function shownRequest(records: RequestRecord[], requestId?: string, connectionId?: string) {
   const onConnection = records.filter(record => record.connectionId === connectionId)
   return (
@@ -387,15 +384,12 @@ function shownRequest(records: RequestRecord[], requestId?: string, connectionId
   )
 }
 
-// Observed counts are known only when every Plex server and library answered. A library
-// that could not be read reports 0, which is unknown; one that answered without the artist adds 0.
 function coverageRead(status: MusicStatus) {
   const read = (coverage: { status: string; problem?: string }) =>
     !coverage.problem && coverage.status.toLowerCase() !== "unknown"
   return read(status) && status.servers.every(server => read(server) && server.libraries.every(read))
 }
 
-// Watched counts tracks against the observed total, so a total of 0 is unknown there.
 function observedTrackTotal(status?: MusicStatus | null) {
   return status && status.observedTracks > 0 && coverageRead(status) ? status.observedTracks : undefined
 }
@@ -475,7 +469,14 @@ export function ArtistPage() {
           {artist && <ArtistStatus artist={artist} />}
           <div className="title-blocks">
             <QueryStatus pending={false} error={list.error} retry={list.refetch} />
-            {record && <ArtistRequestBlock record={record} records={records} foreignArtistId={foreignArtistId} />}
+            {record && (
+              <ArtistRequestBlock
+                connections={registry?.data}
+                record={record}
+                records={records}
+                foreignArtistId={foreignArtistId}
+              />
+            )}
             {refresh && <RefreshBlock title={ref} />}
             {features.artist && features.recording && (
               <Watched title={{ ...ref, artistName }} total={observedTrackTotal(status)} />

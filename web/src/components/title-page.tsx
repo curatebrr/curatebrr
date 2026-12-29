@@ -97,11 +97,12 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   const arrHref = managed && connection ? arrTitleHref(connection.url, kind, data.titleSlug) : undefined
   const knownName = info?.title || status.data?.title || data?.title || record?.title || listed?.title
   const loading =
-    registry?.isLoading ||
-    (!connection && status.isLoading) ||
-    lookup.isLoading ||
-    details.isLoading ||
-    (!knownName && list.isLoading)
+    !knownName &&
+    (registry?.isLoading ||
+      (!connection && status.isLoading) ||
+      lookup.isLoading ||
+      details.isLoading ||
+      list.isLoading)
   const name = knownName || (loading ? "Loading title…" : `${kind === "movie" ? "Movie" : "TV"} · ${source} ${id}`)
   useEffect(() => {
     document.title = `${name} · curatebrr`
@@ -282,6 +283,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
             <QueryStatus pending={false} error={list.error} retry={list.refetch} />
             {record && (
               <RequestBlock
+                connections={registry?.data}
                 lookupMissing={lookup.isSuccess && !title && record.connectionId === connection?.id}
                 record={record}
                 collection={info?.collection?.name}
