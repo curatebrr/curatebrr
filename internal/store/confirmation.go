@@ -117,12 +117,18 @@ func (r RefreshConfirmation) Measured() bool {
 	return !slices.ContainsFunc(r.Expected, func(f ArrFile) bool { return f.Size <= 0 || !sizes[f.Size] })
 }
 
-// History returns this observation and the confirmations it replaced, newest first.
-func (r RefreshConfirmation) History() []RefreshConfirmation {
-	rows := []RefreshConfirmation{r}
-	for r.Earlier != nil {
-		r = *r.Earlier
-		rows = append(rows, r)
+// RecordHistory returns r and the confirmations it replaced, newest first,
+// leaving out records whose option is off.
+func (rt Runtime) RecordHistory(r RefreshConfirmation) []RefreshConfirmation {
+	var rows []RefreshConfirmation
+	for next := &r; next != nil; next = next.Earlier {
+		option := groups.Confirmation
+		if next.Origin == "compare" {
+			option = groups.Comparison
+		}
+		if next.State == ConfirmationSent || rt.Option(groups.Refreshes, option) {
+			rows = append(rows, *next)
+		}
 	}
 	return rows
 }
@@ -635,15 +641,9 @@ func (s *Store) RefreshHistory(ctx context.Context, rt Runtime, source, server, 
 	}
 	var history []RefreshConfirmation
 	for _, row := range rows {
-		history = append(history, row.History()...)
+		history = append(history, rt.RecordHistory(row)...)
 	}
-	return slices.DeleteFunc(history, func(r RefreshConfirmation) bool {
-		option := groups.Confirmation
-		if r.Origin == "compare" {
-			option = groups.Comparison
-		}
-		return r.State != ConfirmationSent && !rt.Option(groups.Refreshes, option)
-	}), nil
+	return history, nil
 }
 
 func (s *Store) visibleConfirmations(ctx context.Context, rt Runtime, query string, args ...any) ([]RefreshConfirmation, error) {

@@ -540,8 +540,8 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 	retireComparison := func(key compareKey, r RefreshConfirmation) {
 		switch {
 		case r.Earlier != nil:
-			if earlier, known := r.settleConfirmation(server, catalog(), at); known {
-				returned = append(returned, earlier)
+			if settled, read := r.settleConfirmation(server, catalog(), at); read {
+				returned = append(returned, settled)
 			}
 		case len(r.FileConfirmedAt) != 0:
 			retired = append(retired, key)
@@ -583,6 +583,9 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 		}
 		if r.Origin == "compare" {
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+				if r.Earlier != nil && state != ConfirmationMismatch {
+					continue
+				}
 				expected, seen := unresolvedFiles(sources, r)
 				if len(expected) == 0 {
 					retireComparison(key, r)
@@ -634,15 +637,11 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 
 func (r *RefreshConfirmation) replaceConfirmation(ctx context.Context, tx *sql.Tx, server Connection, old RefreshConfirmation) (bool, error) {
 	if old.Earlier != nil && old.State == ConfirmationMismatch {
-		r.Earlier = old.Earlier
-		if old.TargetRevision != "" {
-			r.TargetRevision = old.TargetRevision
-		}
+		r.Earlier, r.TargetRevision = old.Earlier, old.Earlier.TargetRevision
 		return true, nil
 	}
-	sameServer := old.ServerRevision == server.Revision
 	// An unmeasured Plex receipt is Unknown, so newer catalogs already answer it.
-	if old.State != ConfirmationConfirmed || sameServer && server.Kind == "plex" && !old.Measured() {
+	if old.State != ConfirmationConfirmed || old.ServerRevision == server.Revision && server.Kind == "plex" && !old.Measured() {
 		return false, nil
 	}
 	err := tx.QueryRowContext(ctx, `SELECT r.target_revision FROM refresh_confirmations r
@@ -655,17 +654,14 @@ func (r *RefreshConfirmation) replaceConfirmation(ctx context.Context, tx *sql.T
 	if err != nil {
 		return false, err
 	}
-	r.Earlier = &old
-	// The same revision also records this target's delivery, so another
+	// The target revision also records this title's delivery, so another
 	// title's refresh in the folder does not start a new cycle.
-	if sameServer {
-		r.TargetRevision = old.TargetRevision
-	}
+	r.Earlier, r.TargetRevision = &old, old.TargetRevision
 	return true, nil
 }
 
 // settleConfirmation decides what follows a difference that this comparison no
-// longer reports. It returns false when the read proves neither outcome.
+// longer reports. It returns false when the comparison did not read the title.
 func (r RefreshConfirmation) settleConfirmation(server Connection, catalog ConfirmationCatalog, at time.Time) (RefreshConfirmation, bool) {
 	earlier := *r.Earlier
 	current, read := catalog.Current[CatalogTitle{r.ConnectionID, r.TitleID}]
@@ -673,27 +669,34 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		return earlier, false
 	}
 	result := evidence.Match
+	var library string
 	seen := make([]ArrFile, 0, len(earlier.Expected))
 	for _, file := range earlier.Expected {
 		wanted, assigned := current[path.Clean(file.Path)]
-		result = result.Combine(evidence.Compare(file.Size, wanted, assigned))
-		key := CatalogPath{LibraryID: r.LibraryID, Path: server.Mapping.Apply(file.Path)}
-		size, exists := catalog.Sizes[key]
+		name := server.Mapping.Apply(file.Path)
+		library = server.VideoLibrary(name)
+		size, exists := catalog.Sizes[CatalogPath{LibraryID: library, Path: name}]
 		if file.Size <= 0 {
 			result = evidence.Missing
 		}
-		result = result.Combine(evidence.Compare(file.Size, size, exists))
-		seen = append(seen, ArrFile{Path: key.Path, Size: size})
+		found := evidence.Compare(file.Size, size, exists).Combine(evidence.Compare(file.Size, wanted, assigned))
+		result = result.Combine(found)
+		if found == evidence.Unknown {
+			size = 0
+		}
+		seen = append(seen, ArrFile{Path: name, Size: size})
 	}
 	switch {
 	case result == evidence.Unknown:
-		return earlier, false
+		r.ServerRevision, r.LibraryID = server.Revision, library
+		r.Expected, r.Seen, r.Difference = earlier.Expected, seen, "size differs"
+		return r, true
 	case result != evidence.Match:
 		earlier.TargetRevision = ""
 	case earlier.ServerRevision != server.Revision:
 		earlier.Earlier = r.Earlier
 		earlier.carryConfirmedFiles(*r.Earlier)
-		earlier.ServerRevision, earlier.LibraryID, earlier.Seen = server.Revision, r.LibraryID, seen
+		earlier.ServerRevision, earlier.LibraryID, earlier.Seen = server.Revision, library, seen
 		earlier.FirstSentAt, earlier.RetryAt, earlier.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}
 		earlier.MarkConfirmed(at.UTC())
 	}

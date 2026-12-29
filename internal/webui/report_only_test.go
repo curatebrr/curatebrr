@@ -249,6 +249,44 @@ func TestReportOnlyInconclusiveReadIsNeitherMissNorMatch(t *testing.T) {
 	}
 }
 
+// One file is back, but its sibling cannot be measured, so neither is missing.
+func TestReportOnlyMissWithUnmeasuredSiblingIsUnknown(t *testing.T) {
+	for _, kind := range []string{"plex", "silo"} {
+		t.Run(kind, func(t *testing.T) {
+			f := confirmed(t, kind)
+			f.reportOnly(t, true)
+			f.compare(t, 10*time.Minute, confirmedOne)
+			f.shows(t, "Mismatch")
+			source := store.CompareSource{Titles: []store.ArrTitle{f.title}, Inconclusive: map[int64]map[store.ArrFile]string{f.title.ID: {f.title.Files[0]: confirmedOne}}}
+			f.save(t, 20*time.Minute, source, []store.LibraryFile{{LibraryID: "library", Path: confirmedOne}, {LibraryID: "library", Path: confirmedTwo, Size: 20}})
+			f.shows(t, "Unknown")
+			f.logs(t, true)
+			f.compare(t, 30*time.Minute, confirmedOne, confirmedTwo)
+			f.shows(t, "Confirmed")
+			f.idle(t)
+		})
+	}
+}
+
+func TestReplacedConfirmationFollowsItsOption(t *testing.T) {
+	f := confirmed(t, "plex")
+	f.reportOnly(t, true)
+	f.compare(t, 10*time.Minute)
+	settings, err := f.db.GroupSettings(t.Context())
+	require.NoError(t, err)
+	settings.Settings.Groups[groups.Refreshes].Options[groups.Confirmation] = false
+	require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+	var list activity
+	f.get(t, "/ui/activity", &list)
+	require.Len(t, list.Items, 1)
+	for _, route := range []string{"/activity/" + list.Items[0].ID + "/events", "/titles/movie/42/refresh"} {
+		var log struct{ Events []struct{ State string } }
+		f.get(t, route, &log)
+		require.Contains(t, log.Events, struct{ State string }{"Mismatch"}, route)
+		require.NotContains(t, log.Events, struct{ State string }{"Confirmed"}, route)
+	}
+}
+
 func TestReportOnlyMissKeepsNormalRepair(t *testing.T) {
 	for _, name := range []string{"normal mode", "report only turned off", "library edit"} {
 		t.Run(name, func(t *testing.T) {

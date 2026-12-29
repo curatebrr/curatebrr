@@ -3,6 +3,8 @@
 package store_test
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -86,6 +88,22 @@ func (f sentFixture) lose(t *testing.T, after time.Duration) {
 	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, nil, []store.RefreshConfirmation{miss}, false, f.at.Add(after), nil, ""))
 }
 
+// find saves a comparison that matches the title's file in the named library.
+func (f sentFixture) find(t *testing.T, library string, after time.Duration) {
+	t.Helper()
+	files := slices.Clone(f.firstFiles)
+	files[0].LibraryID = library
+	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, files, nil, false, f.at.Add(after), nil, ""))
+}
+
+func (f *sentFixture) editLibraries(t *testing.T, libraries []store.Library, selected ...string) {
+	t.Helper()
+	f.server.Libraries, f.server.SelectedLibraries = libraries, selected
+	var err error
+	f.server, err = f.db.UpdateConnection(t.Context(), f.server, nil)
+	require.NoError(t, err)
+}
+
 func (f sentFixture) only(t *testing.T) store.RefreshConfirmation {
 	t.Helper()
 	rows, err := f.db.RefreshConfirmations(t.Context())
@@ -141,6 +159,9 @@ func TestReportOnlyMissAndOwnerReservation(t *testing.T) {
 		f.lose(t, time.Duration(2+i)*time.Hour)
 		require.Equal(t, reserved, f.only(t))
 		require.Equal(t, held, f.held(t))
+		f.find(t, "movies", time.Duration(2+i)*time.Hour+time.Minute)
+		require.Equal(t, reserved, f.only(t), "a returned file does not cancel the owner's refresh")
+		require.Equal(t, held, f.held(t))
 	}
 	pending, err := f.db.PendingRefreshes(t.Context())
 	require.NoError(t, err)
@@ -153,9 +174,19 @@ func TestReportOnlyMissAndOwnerReservation(t *testing.T) {
 
 // A delivery to the folder for another title must not start a new cycle here.
 func TestReportOnlyMissKeepsItsDeliveryReceipt(t *testing.T) {
+	for _, edited := range []bool{false, true} {
+		t.Run(fmt.Sprintf("edited libraries %t", edited), func(t *testing.T) { missKeepsDeliveryReceipt(t, edited) })
+	}
+}
+
+func missKeepsDeliveryReceipt(t *testing.T, edited bool) {
+	t.Helper()
 	f := newSentFixture(t)
 	f.advance(t, store.ConfirmationConfirmed)
 	f.reportOnly(t, true)
+	if edited {
+		f.editLibraries(t, append(slices.Clone(f.server.Libraries), store.Library{ID: "extra", Paths: []string{"/extra"}}), f.server.SelectedLibraries...)
+	}
 	f.lose(t, time.Hour)
 	missed := f.only(t)
 	require.Equal(t, store.ConfirmationMismatch, missed.State)
@@ -182,6 +213,20 @@ func TestReportOnlyMissSurvivesPausedArr(t *testing.T) {
 	require.Equal(t, missed, f.only(t))
 	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, f.firstFiles, nil, false, f.at.Add(3*time.Hour), nil, ""))
 	require.Equal(t, confirmed, f.only(t))
+}
+
+func TestReportOnlyMissReturnsInAnotherLibrary(t *testing.T) {
+	f := newSentFixture(t)
+	f.advance(t, store.ConfirmationConfirmed)
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	f.editLibraries(t, []store.Library{{ID: "new", Type: "movies", Paths: []string{"/media/Movies"}}}, "new")
+	f.find(t, "new", 2*time.Hour)
+	row := f.only(t)
+	require.Equal(t, store.ConfirmationConfirmed, row.State)
+	require.Equal(t, f.server.Revision, row.ServerRevision)
+	require.Equal(t, "new", row.LibraryID)
+	require.NotEmpty(t, row.TargetRevision)
 }
 
 // The title left the arr, so nothing proves that its file came back.

@@ -260,7 +260,7 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 			if original, ok := data.historical[receiptOf(folder)]; ok {
 				receipt = original
 			}
-			for version, event := range receipt.History() {
+			for version, event := range data.runtime.RecordHistory(receipt) {
 				if version > 0 {
 					event.State = connections.RecordedState(server, event)
 				}

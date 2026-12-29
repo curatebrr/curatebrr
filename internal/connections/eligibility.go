@@ -46,30 +46,12 @@ func EligiblePath(c store.Connection, arrPath string) (string, bool) {
 
 // VideoLibrary returns the most specific covering library only if selected for video.
 func VideoLibrary(server store.Connection, name string) string {
-	name = path.Clean(name)
-	var best store.Library
-	match := 0
-	for _, library := range server.Libraries {
-		for _, root := range library.Paths {
-			root = path.Clean(root)
-			if path.IsAbs(root) && strings.HasPrefix(name, strings.TrimRight(root, "/")+"/") && len(root) > match {
-				best, match = library, len(root)
-			}
-		}
-	}
-	if !SelectedVideoLibrary(server, best) {
-		return ""
-	}
-	return best.ID
+	return server.VideoLibrary(name)
 }
 
 // SelectedVideoLibrary accepts video and mixed libraries selected on this server.
 func SelectedVideoLibrary(server store.Connection, library store.Library) bool {
-	switch library.Type {
-	case "", "movie", "show", "movies", "series", "mixed":
-		return slices.Contains(server.SelectedLibraries, library.ID)
-	}
-	return false
+	return server.SelectedVideoLibrary(library)
 }
 
 // RefreshPath maps an arr path. Jellyfin and Emby verify collection coverage through their APIs.
