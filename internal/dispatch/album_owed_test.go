@@ -3,6 +3,7 @@
 package dispatch_test
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
@@ -26,6 +27,7 @@ type owedFixture struct {
 	pause  func(bool)
 	albums map[string][]string
 	down   bool
+	failed bool
 	sends  int
 	reads  []string
 	onSend func()
@@ -83,11 +85,14 @@ func (f *owedFixture) restart(t *testing.T) {
 func (f *owedFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodPost {
 		if r.URL.Host == "silo.invalid" {
-			f.sends++
 			if during := f.onSend; during != nil {
 				f.onSend = nil
 				during()
 			}
+			if f.failed {
+				return recoveryResponse(http.StatusServiceUnavailable, ""), nil
+			}
+			f.sends++
 		}
 		return recoveryResponse(http.StatusAccepted, ""), nil
 	}
@@ -376,4 +381,121 @@ func TestUpgradeKeepsAlbumWithoutDetail(t *testing.T) {
 			f.settled(t)
 		})
 	}
+}
+
+// Before 0056 a hold named no source at all. v0.2.3 carried such rows along.
+func TestUpgradeKeepsHoldWithoutSource(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		older   bool
+		second  string
+		removed []string
+		want    int
+	}{
+		{name: "same Lidarr", older: true, second: "music", removed: []string{"b"}, want: 1},
+		{name: "second Lidarr", older: true, second: "other", removed: []string{"b"}, want: 1},
+		{name: "every album removed", older: true, second: "music", removed: []string{"a", "b"}},
+		{name: "current hold without albums", second: "music", removed: []string{"b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwedFixture(t)
+			second := f.music
+			if tc.second != "music" {
+				second = f.lidarr(t, tc.second)
+			}
+			f.album(t, f.music, "a")
+			require.NoError(t, f.dispatch(t))
+			servers, err := f.db.Connections(t.Context())
+			require.NoError(t, err)
+			for _, server := range servers {
+				if server.URL == "http://silo.invalid" {
+					require.NoError(t, f.db.HoldRefresh(t.Context(), server, f.title().Path, f.now))
+				}
+			}
+			if tc.older {
+				require.NoError(t, f.db.Close())
+				storetest.DowngradeTo57(t, f.dbPath)
+				f.db, err = storetest.Open(t.Context(), f.dbPath, store.WithClock(func() time.Time { return f.now }))
+				require.NoError(t, err)
+			}
+			f.album(t, second, "b")
+			f.setPaused(true)
+			require.NoError(t, f.dispatch(t))
+			for _, id := range tc.removed {
+				f.remove(f.music, id)
+				f.remove(second, id)
+			}
+			f.restart(t)
+			f.setPaused(false)
+			for range 2 {
+				require.NoError(t, f.dispatch(t))
+			}
+			require.Equal(t, 1+tc.want, f.sends)
+			f.settled(t)
+		})
+	}
+}
+
+func TestFailedSendKeepsAlbumWhenAnotherSourceImports(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		removed []string
+		want    int
+	}{
+		{"second album removed", []string{"b"}, 1},
+		{"both removed", []string{"a", "b"}, 0},
+		{"both present", nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwedFixture(t)
+			other := f.lidarr(t, "other")
+			f.album(t, f.music, "a")
+			f.failed = true
+			f.onSend = func() { f.album(t, other, "b") }
+			require.Error(t, f.dispatch(t))
+			f.failed = false
+			f.setPaused(true)
+			for _, id := range tc.removed {
+				f.remove(f.music, id)
+				f.remove(other, id)
+			}
+			f.restart(t)
+			f.setPaused(false)
+			for range 3 {
+				require.NoError(t, f.dispatch(t))
+			}
+			require.Equal(t, tc.want, f.sends)
+			f.settled(t)
+		})
+	}
+}
+
+// movingLidarr changes a connection between reading its albums and its address.
+type movingLidarr struct {
+	*store.Store
+	id   string
+	move func()
+}
+
+func (s *movingLidarr) ConnectionWithCredential(ctx context.Context, id string) (store.Connection, string, error) {
+	if move := s.move; id == s.id && move != nil {
+		s.move = nil
+		move()
+	}
+	return s.Store.ConnectionWithCredential(ctx, id)
+}
+
+func TestLidarrReplacedDuringRecheckIsNotAsked(t *testing.T) {
+	f := newOwedFixture(t)
+	f.album(t, f.music, "a")
+	f.setPaused(true)
+	require.NoError(t, f.dispatch(t))
+	f.setPaused(false)
+	db := &movingLidarr{Store: f.db, id: f.music.ID, move: func() { f.replace(t, "replacement") }}
+	f.now = f.now.Add(time.Hour)
+	require.NoError(t, newDispatcher(t, db, 0, zerolog.Nop(), f).Dispatch(t.Context(), f.now))
+	require.Nil(t, db.move)
+	require.Empty(t, f.reads)
+	require.Equal(t, 1, f.sends)
+	f.settled(t)
 }

@@ -148,6 +148,7 @@ func migrateLidarrAlbumEvents(ctx context.Context, tx *sql.Tx) error {
 // LidarrActivity is one Lidarr event to recheck before refreshing its folder.
 type LidarrActivity struct {
 	ConnectionID, Kind, Album, Artist string
+	Generation                        int64
 	At                                time.Time
 	key                               string
 }
@@ -167,12 +168,11 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 	var events []LidarrActivity
 	for rows.Next() {
 		var e LidarrActivity
-		var generation int64
 		var date, payload string
-		if err := rows.Scan(&e.ConnectionID, &generation, &e.key, &e.Kind, &date, &payload); err != nil {
+		if err := rows.Scan(&e.ConnectionID, &e.Generation, &e.key, &e.Kind, &date, &payload); err != nil {
 			return nil, false, err
 		}
-		if len(owed) > 0 && !owed[e.ConnectionID].covers(e.key) {
+		if len(owed) > 0 && !owed.covers(e.ConnectionID, e.key) {
 			continue
 		}
 		var imp lidarrImport
@@ -180,7 +180,7 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 			return nil, false, err
 		}
 		e.Album, e.Artist = imp.Album.MBId, imp.Artist.MBId
-		if lidarrEventKey(generation, e.Kind, folder, e.Album) != e.key {
+		if lidarrEventKey(e.Generation, e.Kind, folder, e.Album) != e.key {
 			return nil, false, nil
 		}
 		e.At, err = time.Parse(time.RFC3339Nano, date)
@@ -195,7 +195,7 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 	for source, keys := range owed {
 		for key := range keys {
 			if !slices.ContainsFunc(events, func(e LidarrActivity) bool {
-				return e.ConnectionID == source && (key == unknownAlbums || key == e.key)
+				return (source == unknownSource || source == e.ConnectionID) && (key == unknownAlbums || key == e.key)
 			}) {
 				return nil, false, nil
 			}

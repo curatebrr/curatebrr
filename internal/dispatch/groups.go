@@ -120,6 +120,11 @@ func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server 
 		if err != nil {
 			return false, err
 		}
+		// The connection moved after the events were read. The new
+		// installation cannot answer for this album.
+		if source.ArrGeneration != event.Generation {
+			return true, nil
+		}
 		due, err := arr.MusicStillDue(rt.PinRefresh(ctx), source, key, event, s.refreshTransport(server, ""), s.log)
 		if err != nil || due {
 			return due, err

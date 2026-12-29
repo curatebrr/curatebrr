@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -66,14 +67,9 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 	if len(pending) == 0 {
 		return nil
 	}
-	folder, activity := pending[0].Folder, pending[0].ActivityAt
-	for _, row := range pending {
-		if row.Folder != folder {
-			return errors.New("held activity must share one folder")
-		}
-		if row.ActivityAt.After(activity) {
-			activity = row.ActivityAt
-		}
+	folder := pending[0].Folder
+	if slices.ContainsFunc(pending, func(p PendingRefresh) bool { return p.Folder != folder }) {
+		return errors.New("held activity must share one folder")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -83,10 +79,13 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 	if err := currentConnection(ctx, tx, c); err != nil {
 		return err
 	}
-	matches, err := s.matchesPending(ctx, tx, folder, pending)
-	if err != nil || !matches {
+	// Completion deletes the captured rows still in the queue, even when
+	// another source has added its own. Hold exactly those.
+	pending, err = currentPending(ctx, tx, folder, pending)
+	if err != nil || len(pending) == 0 {
 		return err
 	}
+	activity := slices.MaxFunc(pending, func(a, b PendingRefresh) int { return a.ActivityAt.Compare(b.ActivityAt) }).ActivityAt
 	var ordinaryHold int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = FALSE`, c.ID, folder).Scan(&ordinaryHold); err != nil {
 		return err
@@ -174,10 +173,17 @@ func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, 
 	if err != nil {
 		return err
 	}
+	unnamed := priorAlbums == unrecordedAlbums && len(work) == 0
+	if unnamed && len(albums) > 0 {
+		work[unknownSource] = albumEvents{unknownAlbums: ""}
+	}
 	work.add(albums)
 	sources, owed, err := work.encode()
 	if err != nil {
 		return err
+	}
+	if unnamed && len(work) == 0 {
+		owed = unrecordedAlbums
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_held WHERE server_id = ? AND folder = ?", serverID, folder); err != nil {
 		return err

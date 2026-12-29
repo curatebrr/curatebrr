@@ -18,6 +18,13 @@ type albumEvents map[string]string
 // Rows written before 0058 have no more detail than that.
 const unknownAlbums = ""
 
+// unknownSource stands for a hold from before 0056, which names no source.
+const unknownSource = ""
+
+// unrecordedAlbums is the refresh_held.music_albums default. Rows written
+// before 0058 keep it, so an unnamed debt differs from "{}", which is no debt.
+const unrecordedAlbums = ""
+
 func (a albumEvents) covers(key string) bool {
 	_, unknown := a[unknownAlbums]
 	_, listed := a[key]
@@ -26,6 +33,10 @@ func (a albumEvents) covers(key string) bool {
 
 // AlbumWork lists the album events owed to one media server by Lidarr connection.
 type AlbumWork map[string]albumEvents
+
+func (w AlbumWork) covers(source, key string) bool {
+	return w[unknownSource].covers(key) || w[source].covers(key)
+}
 
 func (p PendingRefresh) owedAlbums(server string) albumEvents {
 	if owed := p.albums[server]; len(owed) > 0 {
@@ -58,8 +69,10 @@ func decodeAlbumWork(sources, albums string) (AlbumWork, error) {
 		return nil, err
 	}
 	work := make(AlbumWork)
-	if err := json.Unmarshal([]byte(albums), &work); err != nil {
-		return nil, err
+	if albums != unrecordedAlbums {
+		if err := json.Unmarshal([]byte(albums), &work); err != nil {
+			return nil, err
+		}
 	}
 	for _, id := range ids {
 		if len(work[id]) == 0 {

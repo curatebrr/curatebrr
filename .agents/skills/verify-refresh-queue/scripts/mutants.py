@@ -97,7 +97,7 @@ MUTANTS = [
      "/\\ IF wheld[w][v] # None"),
     ("transient-failure-not-held", "Safety", "NoLostRefresh",
      "refreshServer stops calling HoldPendingRefresh after a transient failure",
-     'wpc[w][v] = "failhold"\n    /\\ HoldIfObserved(v, wrows[w])',
+     'wpc[w][v] = "failhold"\n    /\\ HoldCurrent(v, wrows[w])',
      'wpc[w][v] = "failhold"\n    /\\ UNCHANGED <<held, hgen, hretry>>'),
     ("no-covered-check", "Safety", "NoDuplicateDispatch",
      "schedule no longer skips groups whose revisions are all in flight",

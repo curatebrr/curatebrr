@@ -378,7 +378,7 @@ func (s *Store) queueArrEvent(ctx context.Context, tx *sql.Tx, rt RuntimeHistory
 	return nil
 }
 
-// matchesPending checks the same active subset for target capture and holds.
+// matchesPending checks the active subset for target capture.
 // An observed source paused in flight still owns its revision. Ignore a paused
 // neighbor that the scheduler never reserved. Held delivery requires an empty
 // folder so it cannot retire another source's obligation.
@@ -406,4 +406,22 @@ func (s *Store) matchesPending(ctx context.Context, tx *sql.Tx, folder string, p
 		return nil
 	}, folder)
 	return valid && (len(pending) == 0 || count > 0), err
+}
+
+// currentPending returns the captured rows that no newer activity replaced.
+func currentPending(ctx context.Context, tx *sql.Tx, folder string, pending []PendingRefresh) ([]PendingRefresh, error) {
+	var current []PendingRefresh
+	err := groupRows(ctx, tx, "SELECT connection_id, revision FROM refresh_pending WHERE folder = ?", func(rows *sql.Rows) error {
+		var id, revision string
+		if err := rows.Scan(&id, &revision); err != nil {
+			return err
+		}
+		for _, p := range pending {
+			if p.ConnectionID == id && p.Revision == revision {
+				current = append(current, p)
+			}
+		}
+		return nil
+	}, folder)
+	return current, err
 }

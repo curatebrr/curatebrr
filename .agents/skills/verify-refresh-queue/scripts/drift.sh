@@ -68,6 +68,7 @@ internal/store/confirmation.go AdvanceConfirmation: UPDATE refresh_held
 internal/store/confirmation.go AdvanceConfirmation: calls mergeHeldRefresh
 internal/store/confirmation.go RecordRetrySent: calls retireHold
 internal/store/connections.go resetReplacedArr: DELETE FROM refresh_pending
+internal/store/delivery.go record: calls creditAlbums
 internal/store/groups.go writeGroups: calls cancelCompareReservations
 internal/store/held.go ClaimHeldRefresh: UPDATE refresh_held
 internal/store/held.go ClaimHeldRefresh: calls retireHold
@@ -103,7 +104,7 @@ scan() {
       $op =~ s/\s+/ /g;
       push @out, [$at, "$op $table"];
     }
-    while (/\b(retireHold|mergeHeldRefresh|queueFolder|HoldPendingRefresh|CompleteRefresh|CompleteHeldRefresh|ClaimHeldRefresh|RecordRetrySent|AdvanceConfirmation|cancelCompareReservations)\(([^\n]*)/g) {
+    while (/\b(retireHold|mergeHeldRefresh|queueFolder|HoldPendingRefresh|CompleteRefresh|CompleteHeldRefresh|ClaimHeldRefresh|RecordRetrySent|AdvanceConfirmation|cancelCompareReservations|creditAlbums)\(([^\n]*)/g) {
       my ($name, $args, $at) = ($1, $2, $-[0]);
       my $from = rindex($_, "\n", $at) + 1;
       next if substr($_, $from, $at - $from) =~ /^func (?:\([^)]*\) )?$/ || $args =~ /context\.Context/;
