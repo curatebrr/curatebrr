@@ -306,17 +306,17 @@ function monitoring(record: RequestRecord) {
 }
 
 function ArtistRequestBlock({
-  connections,
+  registry,
   record,
   records,
   foreignArtistId,
 }: {
-  connections: Connection[] | undefined
+  registry: ReturnType<typeof useTitleConnections>
   record: RequestRecord
   records: RequestRecord[]
   foreignArtistId: string
 }) {
-  const connection = connections?.find(item => item.id === record.connectionId)
+  const connection = registry?.data?.find(item => item.id === record.connectionId)
   return (
     <section className="detail-section" aria-labelledby="request-heading">
       <div className="section-heading">
@@ -347,7 +347,7 @@ function ArtistRequestBlock({
       )}
       <RequestSteps record={record} />
       <p className="small muted">{monitoring(record)}</p>
-      <RequestFacts record={record} connections={connections}>
+      <RequestFacts record={record} registry={registry}>
         {record.kind === "release" && (
           <>
             <dt>Release</dt>
@@ -471,7 +471,7 @@ export function ArtistPage() {
             <QueryStatus pending={false} error={list.error} retry={list.refetch} />
             {record && (
               <ArtistRequestBlock
-                connections={registry?.data}
+                registry={registry}
                 record={record}
                 records={records}
                 foreignArtistId={foreignArtistId}

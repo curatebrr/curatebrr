@@ -98,11 +98,11 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   const knownName = info?.title || status.data?.title || data?.title || record?.title || listed?.title
   const loading =
     !knownName &&
-    (registry?.isLoading ||
-      (!connection && status.isLoading) ||
-      lookup.isLoading ||
-      details.isLoading ||
-      list.isLoading)
+    !record &&
+    (details.isLoading ||
+      list.isLoading ||
+      (registry?.isLoading && !registry.isFetched) ||
+      (!connection && status.isLoading))
   const name = knownName || (loading ? "Loading title…" : `${kind === "movie" ? "Movie" : "TV"} · ${source} ${id}`)
   useEffect(() => {
     document.title = `${name} · curatebrr`
@@ -213,7 +213,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
               <span>In {connection.name}</span>
             </span>
           )}
-          {connection && (
+          {connection && !lookup.isLoading && (
             <button
               type="button"
               className={record || managed ? "btn" : "btn primary"}
@@ -283,7 +283,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
             <QueryStatus pending={false} error={list.error} retry={list.refetch} />
             {record && (
               <RequestBlock
-                connections={registry?.data}
+                registry={registry}
                 lookupMissing={lookup.isSuccess && !title && record.connectionId === connection?.id}
                 record={record}
                 collection={info?.collection?.name}

@@ -412,10 +412,71 @@ test.each([
   fireEvent.click(screen.getByRole("button", button))
   await screen.findByText("Loading...")
   expect(screen.getByRole("heading", { name: "Moon" })).toBeTruthy()
-  if (record) expect(screen.getByText("Connection unavailable")).toBeTruthy()
+  if (record) expect(screen.getByText("Loading connection details...")).toBeTruthy()
   retry.resolve(Response.json(connections))
   if (record) await screen.findByText(record.connectionId)
   else await screen.findByRole("button", { name: "Request" })
   expect(screen.queryByRole("button", button)).toBeNull()
   expect(attempts()).toBe(5)
+})
+
+test.each([
+  { page: "saved", records: [{ ...saved, title: "Moon" }], name: "Moon" },
+  { page: "failed", records: [{ ...saved, movie: null, state: "failed", title: "" }], name: "Movie · TMDB 42" },
+  { page: "unsaved", records: [], name: "Movie · TMDB 42" },
+])("$page movie keeps its evidence during a Connections retry without TMDB", async ({ records, name }) => {
+  const retry = deferred<Response>()
+  let recovering = false
+  open(
+    "/movie/42",
+    {
+      requests,
+      playback: { state: "ready", connections: { server: true }, options: { recording: "ready" } },
+    },
+    {
+      get "/api/connections"() {
+        return recovering ? retry.promise : Response.json({}, { status: 503 })
+      },
+      "/api/requests": records,
+      "/api/requests/saved": records[0],
+      "/api/requests/search": [],
+      "/api/requests/title": {},
+      "/api/titles/movie/42/watch": watch,
+    }
+  )
+  await screen.findByText("No plays yet.")
+  recovering = true
+  fireEvent.click(await screen.findByRole("button", { name: "Try again" }))
+  await screen.findByText("Loading...")
+  expect(screen.getByRole("heading", { name })).toBeTruthy()
+  expect(screen.getByText("No plays yet.")).toBeTruthy()
+  if (records.length) expect(screen.getByText("Request details")).toBeTruthy()
+  retry.resolve(Response.json(connections))
+  await screen.findByRole("button", { name: records.length ? "Request options" : "Request" })
+})
+
+test("A recovered Connections read waits for Radarr before offering the movie request action", async () => {
+  const lookup = deferred<unknown[]>()
+  let recovering = false
+  open(
+    "/movie/42",
+    { requests },
+    {
+      get "/api/connections"() {
+        return recovering ? connections : Response.json({}, { status: 503 })
+      },
+      "/api/requests": [],
+      "/api/requests/details": { status: "available", title: "Moon", tmdbId: 42, genres: [] },
+      "/api/requests/search": lookup.promise,
+      "/api/requests/title": { title: "Moon", arrStatus: "imported" },
+    },
+    { sources: { tmdbApi: "ready" } }
+  )
+  const retry = await screen.findByRole("button", { name: "Try again" })
+  recovering = true
+  fireEvent.click(retry)
+  await screen.findByText("Imported")
+  expect(screen.queryByRole("button", { name: "Request" })).toBeNull()
+  lookup.resolve([{ ...movie, id: 9 }])
+  await screen.findByRole("button", { name: "Request options" })
 })
