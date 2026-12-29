@@ -310,6 +310,41 @@ func TestReplacedConfirmationFollowsItsOption(t *testing.T) {
 	}
 }
 
+// An older Plex confirmation can lack sizes, so it never proved a match.
+func TestReplacedUnmeasuredConfirmationIsUnknownInBothLogs(t *testing.T) {
+	f := confirmed(t, "plex")
+	rows, err := f.db.RefreshConfirmations(t.Context())
+	require.NoError(t, err)
+	unmeasured := rows[0]
+	unmeasured.Seen = []store.ArrFile{{Path: confirmedOne}, {Path: confirmedTwo}}
+	event := store.ArrEvent{Type: "downloadFolderImported", Date: f.at, TitleID: 1, TitleKey: f.title.Key, HistoryID: 2, Payload: []byte(`{"data":{"importedPath":"/Media/Test/one.mkv"}}`)}
+	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, f.at, []store.ArrEvent{event}, []store.ArrTitle{f.title}, false))
+	pending, err := f.db.PendingRefreshFolder(t.Context(), f.title.Path)
+	require.NoError(t, err)
+	targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	unmeasured.TargetRevision = targets[0].TargetRevision
+	require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, []store.RefreshConfirmation{unmeasured}, f.at, false))
+	require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+	f.reportOnly(t, true)
+	f.editLibraries(t)
+	f.compare(t, 10*time.Minute)
+	settings, err := f.db.GroupSettings(t.Context())
+	require.NoError(t, err)
+	settings.Settings.Groups[groups.Refreshes].Options[groups.Comparison] = false
+	require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+	var list activity
+	f.get(t, "/ui/activity", &list)
+	require.NotEmpty(t, list.Items)
+	for _, route := range []string{"/activity/" + list.Items[0].ID + "/events", "/titles/movie/42/refresh"} {
+		var log struct{ Events []struct{ State string } }
+		f.get(t, route, &log)
+		require.Contains(t, log.Events, struct{ State string }{"Unknown"}, route)
+		require.NotContains(t, log.Events, struct{ State string }{"Confirmed"}, route)
+	}
+}
+
 func TestReportOnlyMissKeepsNormalRepair(t *testing.T) {
 	for _, name := range []string{"normal mode", "report only turned off", "library edit", "renewed confirmation"} {
 		t.Run(name, func(t *testing.T) {
