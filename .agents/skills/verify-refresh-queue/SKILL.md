@@ -85,7 +85,7 @@ Each model action is one indivisible step in the code: one SQLite transaction, o
 
 ### Writers of the queue tables
 
-`scripts/drift.sh` keeps both lists. It scans every Go and SQL file under `internal`, tracked or untracked, except tests, for `INSERT`, `REPLACE`, `DELETE` or `UPDATE` on either table, in any case and across line breaks, and for every call to `queueFolder`, `mergeHeldRefresh`, `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh`, `ClaimHeldRefresh`, `RecordRetrySent` `AdvanceConfirmation` or `retireHold`. It cannot see a table name built at run time; do not write one. A new store function that writes either table belongs in the scanner's call list. A new writer, or a writer that moved, must be added to the model or to "Not verified" below, and to the script's `expected_writers`. After changing the scanner, run `bash $Q/scripts/test-drift.sh`.
+`scripts/drift.sh` keeps both lists. It scans every Go and SQL file under `internal`, tracked or untracked, except tests, for `INSERT`, `REPLACE`, `DELETE` or `UPDATE` on either table, in any case and across line breaks, and for every call to `queueFolder`, `mergeHeldRefresh`, `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh`, `ClaimHeldRefresh`, `RecordRetrySent`, `AdvanceConfirmation`, `cancelCompareReservations` or `retireHold`. It cannot see a table name built at run time; do not write one. A new store function that writes either table belongs in the scanner's call list. A new writer, or a writer that moved, must be added to the model or to "Not verified" below, and to the script's `expected_writers`. After changing the scanner, run `bash $Q/scripts/test-drift.sh`.
 
 SQL writers:
 
@@ -107,7 +107,8 @@ Callers of the write helpers:
 | --- | --- | --- |
 | `ClaimHeldRefresh`, `CompleteHeldRefresh`, `RecordRetrySent` | `retireHold` | `ClaimHeld`, `HeldRecordSent`, `RecordSent` |
 | `RestoreManualMismatch` | `retireHold` | not modelled |
-| `cancelCompareReservations` (Report only turned on) | `retireHold` (compare-only) | not modelled |
+| `cancelCompareReservations` | `retireHold` (compare-only) | not modelled |
+| `writeGroups` (Report only turned on) | `cancelCompareReservations` | not modelled |
 | `queueArrEvent`, `SaveLidarrWebhook` | `queueFolder` | `ArrActivity` |
 | `refreshFolder` | `CompleteRefresh` | `CompleteFolder` |
 | `passFolder` | `AdvanceConfirmation` | `AdvanceRetry` |
@@ -195,7 +196,7 @@ The models include pauses before a send, during an outstanding call and across a
 
 Sync commit: `root`
 
-Sync fingerprint: 16e5617197591b69763a92d3bbc0028a6e1e41f66e8589ad6213ce9662b418d4
+Sync fingerprint: 664a566f6914f93e7a21b70721f024375cbf0c9cee5f2cefbbd16be7a68ae49d
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 
