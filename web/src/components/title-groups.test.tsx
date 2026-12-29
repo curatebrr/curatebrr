@@ -83,8 +83,11 @@ function open(
   vi.stubGlobal("fetch", async (path: string) => {
     reads.push(path)
     const api = path.split("?")[0]
+    if (api in replies) {
+      const reply = await replies[api]
+      return reply instanceof Response ? reply : Response.json(reply)
+    }
     if (api === "/api/connections") return Response.json(connections)
-    if (api in replies) return Response.json(await replies[api])
     return Response.json({}, { status: 404 })
   })
   const root = createRootRoute()
@@ -339,4 +342,80 @@ test.each([
   expect(screen.queryByRole("alert")).toBeNull()
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull()
   expect(reads).toEqual([])
+})
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(done => {
+    resolve = done
+  })
+  return { promise, resolve }
+}
+
+const savedSeries = {
+  ...saved,
+  connectionId: "series",
+  movie: undefined,
+  tmdbId: undefined,
+  tvdbId: 7,
+  series: null,
+  seasons: [1],
+  allSeasons: false,
+  progress: { total: 1, current: 1, downloading: 0 },
+}
+const savedArtist = {
+  ...saved,
+  connectionId: "albums",
+  movie: undefined,
+  tmdbId: undefined,
+  kind: "artist",
+  artistMbid: "abc",
+  title: "Moon",
+}
+
+test.each([
+  { page: "saved movie", path: "/movie/42", record: saved },
+  { page: "unsaved movie", path: "/movie/42", record: undefined },
+  { page: "saved series", path: "/tv/7", record: savedSeries },
+  { page: "late artist request", path: "/artist/abc", record: savedArtist },
+])("$page keeps title details and retries Connections only on demand after three retries", async ({ path, record }) => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  client.setQueryDefaults(connectionOptions.queryKey, { retry: 3, retryDelay: 0 })
+  const list = deferred<unknown[]>()
+  const retry = deferred<Response>()
+  let recovering = false
+  const reads = open(
+    path,
+    { requests: { ...requests, connections: { movies: true, series: true, albums: true } } },
+    {
+      get "/api/connections"() {
+        return recovering ? retry.promise : Response.json({}, { status: 503 })
+      },
+      "/api/requests": record === savedArtist ? list.promise : record ? [record] : [],
+      "/api/requests/saved": record,
+      "/api/requests/details": { status: "available", title: "Moon", tmdbId: 42, genres: [] },
+      "/api/requests/search": record === savedArtist ? { artists: [] } : [],
+      "/api/requests/title": {},
+    },
+    { sources: { tmdbApi: "ready" } },
+    client
+  )
+  const button = { name: "Try again" }
+  await screen.findByRole("button", button)
+  if (record) {
+    list.resolve([record])
+    await screen.findByText("Connection unavailable")
+  }
+  const attempts = () => reads.filter(path => path === "/api/connections").length
+  expect(attempts()).toBe(4)
+  recovering = true
+  fireEvent.click(screen.getByRole("button", button))
+  await screen.findByText("Loading...")
+  expect(screen.getByRole("heading", { name: "Moon" })).toBeTruthy()
+  if (record) expect(screen.getByText("Connection unavailable")).toBeTruthy()
+  retry.resolve(Response.json(connections))
+  if (record) await screen.findByText(record.connectionId)
+  else await screen.findByRole("button", { name: "Request" })
+  expect(screen.queryByRole("button", button)).toBeNull()
+  expect(attempts()).toBe(5)
 })
