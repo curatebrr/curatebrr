@@ -11,7 +11,9 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"path"
 	"slices"
+	"strings"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
 )
@@ -70,6 +72,34 @@ func (c Connection) MarshalJSON() ([]byte, error) {
 	return json.Marshal(public)
 }
 
+// VideoLibrary returns the most specific covering library only if selected for video.
+func (c Connection) VideoLibrary(name string) string {
+	name = path.Clean(name)
+	var best Library
+	match := 0
+	for _, library := range c.Libraries {
+		for _, root := range library.Paths {
+			root = path.Clean(root)
+			if path.IsAbs(root) && strings.HasPrefix(name, strings.TrimRight(root, "/")+"/") && len(root) > match {
+				best, match = library, len(root)
+			}
+		}
+	}
+	if !c.SelectedVideoLibrary(best) {
+		return ""
+	}
+	return best.ID
+}
+
+// SelectedVideoLibrary accepts video and mixed libraries selected on this server.
+func (c Connection) SelectedVideoLibrary(library Library) bool {
+	switch library.Type {
+	case "", "movie", "show", "movies", "series", "mixed":
+		return slices.Contains(c.SelectedLibraries, library.ID)
+	}
+	return false
+}
+
 // FileRefreshServer identifies servers refreshed by individual file path or item ID.
 func (c Connection) FileRefreshServer() bool {
 	return c.Kind == "jellyfin" || c.Kind == "emby"
@@ -92,6 +122,22 @@ func (c Connection) AcceptsSavedCredential(kind, address string) bool {
 type PathMapping struct {
 	From string `json:"from"`
 	To   string `json:"to"`
+}
+
+// Apply translates an arr path into the media server's paths.
+func (m PathMapping) Apply(name string) string {
+	name = path.Clean(name)
+	if m.From == "" || m.To == "" {
+		return name
+	}
+	from := path.Clean(m.From)
+	if name == from {
+		return path.Clean(m.To)
+	}
+	if strings.HasPrefix(name, strings.TrimRight(from, "/")+"/") {
+		return path.Join(m.To, strings.TrimPrefix(name, strings.TrimRight(from, "/")))
+	}
+	return name
 }
 
 // Library identifies a media-server library and its root paths.

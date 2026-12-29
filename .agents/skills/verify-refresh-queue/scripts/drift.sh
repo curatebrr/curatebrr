@@ -65,6 +65,7 @@ internal/store/confirmation.go AdvanceConfirmation: UPDATE refresh_held
 internal/store/confirmation.go AdvanceConfirmation: calls mergeHeldRefresh
 internal/store/confirmation.go RecordRetrySent: calls retireHold
 internal/store/connections.go resetReplacedArr: DELETE FROM refresh_pending
+internal/store/groups.go writeGroups: calls cancelCompareReservations
 internal/store/held.go ClaimHeldRefresh: UPDATE refresh_held
 internal/store/held.go ClaimHeldRefresh: calls retireHold
 internal/store/held.go CompleteHeldRefresh: calls retireHold
@@ -80,8 +81,10 @@ internal/store/refresh.go CompleteRefresh: DELETE FROM refresh_pending
 internal/store/refresh.go queueArrEvent: calls queueFolder
 internal/store/refresh.go queueFolder: DELETE FROM refresh_pending
 internal/store/refresh.go queueFolder: INSERT INTO refresh_pending
+internal/store/ui.go ResetMismatch: UPDATE refresh_held
 internal/store/ui.go ResetMismatch: calls mergeHeldRefresh
-internal/store/ui.go RestoreManualMismatch: calls retireHold'
+internal/store/ui.go RestoreManualMismatch: calls retireHold
+internal/store/ui.go cancelCompareReservations: calls retireHold'
 
 # scan FILE... prints "file function: statement" for every SQL write to the
 # two queue tables, and "file function: calls NAME" for every call to a store
@@ -97,7 +100,7 @@ scan() {
       $op =~ s/\s+/ /g;
       push @out, [$at, "$op $table"];
     }
-    while (/\b(retireHold|mergeHeldRefresh|queueFolder|HoldPendingRefresh|CompleteRefresh|CompleteHeldRefresh|ClaimHeldRefresh|RecordRetrySent|AdvanceConfirmation)\(([^\n]*)/g) {
+    while (/\b(retireHold|mergeHeldRefresh|queueFolder|HoldPendingRefresh|CompleteRefresh|CompleteHeldRefresh|ClaimHeldRefresh|RecordRetrySent|AdvanceConfirmation|cancelCompareReservations)\(([^\n]*)/g) {
       my ($name, $args, $at) = ($1, $2, $-[0]);
       my $from = rindex($_, "\n", $at) + 1;
       next if substr($_, $from, $at - $from) =~ /^func (?:\([^)]*\) )?$/ || $args =~ /context\.Context/;

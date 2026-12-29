@@ -4,6 +4,7 @@ package dispatch_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -88,6 +89,115 @@ func TestRefreshNowFirstCompareFatalRejectionRestoresOriginalMismatch(t *testing
 			require.Empty(t, held)
 		})
 	}
+}
+
+func TestReportOnlyCancelsReservedCompareRefresh(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		for _, ordinary := range []bool{false, true} {
+			t.Run(fmt.Sprintf("unknown to arr %t, ordinary refresh owed %t", unknown, ordinary), func(t *testing.T) {
+				f, row, _ := firstCompareMismatch(t, unknown)
+				server, err := f.db.Connection(t.Context(), row.ServerID)
+				require.NoError(t, err)
+				if ordinary {
+					require.NoError(t, f.db.HoldRefresh(t.Context(), server, row.Folder, f.now))
+				}
+				_, err = f.db.ResetMismatch(t.Context(), row, time.Time{})
+				require.NoError(t, err)
+				calls := 0
+				transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+				})
+				f.now = f.now.Add(5 * time.Minute)
+				f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport,
+					dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(func() time.Time { return f.now }))
+				settings, err := f.db.GroupSettings(t.Context())
+				require.NoError(t, err)
+				settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+				require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+				require.NoError(t, f.service.Dispatch(t.Context(), f.now))
+				require.NoError(t, f.service.SendHeldNow(t.Context(), row.ServerID))
+				want := 0
+				if ordinary {
+					want = 1
+				}
+				require.Equal(t, want, calls, "Report only stops the reserved repair, not a refresh the folder already owed")
+				held, err := f.db.HeldRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Empty(t, held)
+				assertPeerMismatch(t, f.db, row)
+			})
+		}
+	}
+}
+
+func TestReservedCompareRefreshStartsItsPass(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		for _, during := range []string{"library edit before sending", "report only turned on while sending"} {
+			t.Run(fmt.Sprintf("%s, unknown to arr %t", during, unknown), func(t *testing.T) {
+				f, row, peer := firstCompareMismatch(t, unknown)
+				_, err := f.db.ResetMismatch(t.Context(), row, time.Time{})
+				require.NoError(t, err)
+				edit := during == "library edit before sending"
+				if edit {
+					server, err := f.db.Connection(t.Context(), row.ServerID)
+					require.NoError(t, err)
+					server.Libraries = append(server.Libraries, store.Library{ID: "extra", Paths: []string{"/extra"}})
+					_, err = f.db.UpdateConnection(t.Context(), server, nil)
+					require.NoError(t, err)
+				}
+				calls := 0
+				transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					if !edit {
+						settings, err := f.db.GroupSettings(t.Context())
+						require.NoError(t, err)
+						settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+						require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+					}
+					return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+				})
+				f.now = f.now.Add(5 * time.Minute)
+				f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport,
+					dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(func() time.Time { return f.now }))
+				require.NoError(t, f.service.SendHeldNow(t.Context(), row.ServerID))
+				require.Equal(t, 1, calls)
+				passes, err := f.db.PendingConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, passes, 1)
+				require.Equal(t, row.ServerID, passes[0].ServerID)
+				require.Equal(t, f.now, passes[0].FirstSentAt)
+				held, err := f.db.HeldRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Empty(t, held)
+				assertPeerMismatch(t, f.db, peer)
+			})
+		}
+	}
+}
+
+func TestReservedCompareRefreshSkipsDeselectedLibrary(t *testing.T) {
+	f, row, peer := firstCompareMismatch(t, true)
+	_, err := f.db.ResetMismatch(t.Context(), row, time.Time{})
+	require.NoError(t, err)
+	server, err := f.db.Connection(t.Context(), row.ServerID)
+	require.NoError(t, err)
+	server.Libraries = append(server.Libraries, store.Library{ID: "everything", Paths: []string{"/"}})
+	server.SelectedLibraries = []string{"everything"}
+	_, err = f.db.UpdateConnection(t.Context(), server, nil)
+	require.NoError(t, err)
+	transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("refreshed a library the owner deselected")
+		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+	})
+	f.now = f.now.Add(5 * time.Minute)
+	f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport,
+		dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(func() time.Time { return f.now }))
+	require.NoError(t, f.service.SendHeldNow(t.Context(), row.ServerID))
+	passes, err := f.db.PendingConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, passes)
+	assertPeerMismatch(t, f.db, peer)
 }
 
 func firstCompareMismatch(t *testing.T, unknown bool) (*passFixture, store.RefreshConfirmation, store.RefreshConfirmation) {

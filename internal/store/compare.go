@@ -11,8 +11,10 @@ import (
 	"path"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/curatebrr/curatebrr/internal/evidence"
 	"github.com/curatebrr/curatebrr/internal/groups"
 )
 
@@ -307,7 +309,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	}
 	// Retain open mismatches until they disappear from a fresh catalog. Replacing
 	// them here would turn the owner's backlog into new automatic refresh work.
-	previous, err := compareConfirmations(ctx, tx, server, unavailableSources, observations, first)
+	previous, err := compareConfirmations(ctx, tx, server, sources, unavailableSources, files, observations, first, at)
 	if err != nil {
 		return err
 	}
@@ -459,6 +461,10 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			r.TargetRevision = "compare"
 		}
 		r.carryConfirmedFiles(old)
+		replaces, err := r.replaceConfirmation(ctx, tx, server, old)
+		if err != nil {
+			return err
+		}
 		data, err := json.Marshal(r)
 		if err != nil {
 			return err
@@ -469,10 +475,10 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 		 VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(server_id,connection_id,folder,title_id) DO UPDATE SET
 		 target_revision=excluded.target_revision, server_revision=excluded.server_revision,
 		 record=excluded.record, state=excluded.state, origin=excluded.origin
-		 WHERE refresh_confirmations.target_revision = '' OR EXISTS (
+		 WHERE ? OR refresh_confirmations.target_revision = '' OR EXISTS (
 		  SELECT 1 FROM refresh_targets t WHERE t.connection_id = refresh_confirmations.connection_id
 		  AND t.folder = refresh_confirmations.folder AND t.title_id = refresh_confirmations.title_id
-		  AND t.revision <> refresh_confirmations.target_revision)`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare"); err != nil {
+		  AND t.revision <> refresh_confirmations.target_revision)`, server.ID, r.ConnectionID, r.Folder, r.TitleID, r.TargetRevision, server.Revision, string(data), r.State, "compare", replaces); err != nil {
 			return err
 		}
 	}
@@ -516,7 +522,7 @@ func compareDifferenceCovered(expected []ArrFile, absent []string, r RefreshConf
 
 // Only catalog-owned observations can be retired here. Dispatched observations
 // retain their transition rules, including terminal notification identity.
-func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, sources []CompareSource, observations []RefreshConfirmation, first bool) (map[compareKey]RefreshConfirmation, error) {
+func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, compared, sources []CompareSource, files []LibraryFile, observations []RefreshConfirmation, first bool, at time.Time) (map[compareKey]RefreshConfirmation, error) {
 	current := make(map[compareKey]bool, len(observations))
 	for _, r := range observations {
 		current[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = true
@@ -529,10 +535,17 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	}
 	previous := map[compareKey]RefreshConfirmation{}
 	var obsolete, retired []compareKey
+	var returned []RefreshConfirmation
+	catalog := sync.OnceValue(func() ConfirmationCatalog { return comparedCatalog(compared, files) })
 	retireComparison := func(key compareKey, r RefreshConfirmation) {
-		if len(r.FileConfirmedAt) != 0 {
+		switch {
+		case r.Earlier != nil:
+			if settled, read := r.settleConfirmation(server, catalog(), at); read {
+				returned = append(returned, settled)
+			}
+		case len(r.FileConfirmedAt) != 0:
 			retired = append(retired, key)
-		} else {
+		default:
 			obsolete = append(obsolete, key)
 		}
 	}
@@ -556,7 +569,8 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 		r.Superseded = files.Valid && !unchangedMismatch(r, files)
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
 		if revision == "" || r.ServerRevision != server.Revision {
-			if revision != "" && r.Origin == "compare" {
+			// The hold still owes a reserved refresh after an edit.
+			if revision != "" && r.Origin == "compare" && state == ConfirmationMismatch {
 				retireComparison(key, r)
 			}
 			// An edited server cannot supply current proof. A state-only
@@ -570,6 +584,26 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 		}
 		if r.Origin == "compare" {
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+				if r.Earlier != nil && state != ConfirmationMismatch && state != ConfirmationConfirmed {
+					continue
+				}
+				if r.Earlier != nil && state == ConfirmationConfirmed {
+					// A comparison supplied this proof, so it ends with the files.
+					renewed, earlier := r, r
+					renewed.Earlier = &earlier
+					if strings.HasPrefix(r.TargetRevision, "compare:") {
+						renewed.TargetRevision, earlier.TargetRevision = "compare", ""
+					}
+					settled, read := renewed.settleConfirmation(server, catalog(), at)
+					switch {
+					case !read:
+					case settled.Difference == OldPathPresent && settled.State == ConfirmationMismatch:
+						returned = append(returned, settled)
+					case settled.State == ConfirmationConfirmed && settled.TargetRevision == "":
+						retired = append(retired, key)
+					}
+					continue
+				}
 				expected, seen := unresolvedFiles(sources, r)
 				if len(expected) == 0 {
 					retireComparison(key, r)
@@ -580,6 +614,15 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 				}
 				continue
 			}
+			// Report only shows this difference without repairing it, so the
+			// first normal comparison still has to queue the repair.
+			if !first && current[key] && r.Earlier != nil && state == ConfirmationMismatch {
+				returned = append(returned, *r.Earlier)
+				if r.Earlier.ServerRevision != server.Revision {
+					continue
+				}
+				r = *r.Earlier
+			}
 		}
 		previous[key] = r
 	}
@@ -588,6 +631,11 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 	}
 	for _, r := range narrowed {
 		if err := updateComparison(ctx, tx, r); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range returned {
+		if err := returnConfirmation(ctx, tx, r); err != nil {
 			return nil, err
 		}
 	}
@@ -603,6 +651,172 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, so
 		}
 	}
 	return previous, nil
+}
+
+func (r *RefreshConfirmation) replaceConfirmation(ctx context.Context, tx *sql.Tx, server Connection, old RefreshConfirmation) (bool, error) {
+	if old.Earlier != nil && old.State == ConfirmationMismatch {
+		r.Earlier = old.Earlier
+		if old.Earlier.TargetRevision != "" {
+			r.TargetRevision = old.Earlier.TargetRevision
+		}
+		return true, nil
+	}
+	// After a library edit the pass that found a miss no longer shows it.
+	stale := old.State == ConfirmationMismatch && old.Origin == "" && old.ServerRevision != server.Revision
+	// An unmeasured Plex receipt is Unknown, so newer catalogs already answer it.
+	if old.State != ConfirmationConfirmed && !stale || old.TargetRevision != "" && old.ServerRevision == server.Revision && server.Kind == "plex" && !old.Measured() {
+		return false, nil
+	}
+	r.Earlier = &old
+	err := tx.QueryRowContext(ctx, `SELECT r.target_revision FROM refresh_confirmations r
+	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
+	 WHERE r.server_id = ? AND r.connection_id = ? AND r.folder = ? AND r.title_id = ?`,
+		server.ID, r.ConnectionID, r.Folder, r.TitleID).Scan(&old.TargetRevision)
+	if errors.Is(err, sql.ErrNoRows) {
+		// Newer work owns the target. This record must not claim its delivery.
+		old.TargetRevision = ""
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	// The target revision also records this title's delivery, so another
+	// title's refresh in the folder does not start a new cycle.
+	r.TargetRevision = old.TargetRevision
+	return true, nil
+}
+
+// settleConfirmation decides what follows a difference that this comparison no
+// longer reports. It returns false when the comparison did not read the title.
+func (r RefreshConfirmation) settleConfirmation(server Connection, catalog ConfirmationCatalog, at time.Time) (RefreshConfirmation, bool) {
+	earlier := *r.Earlier
+	current, read := catalog.Current[CatalogTitle{r.ConnectionID, r.TitleID}]
+	if !read {
+		return earlier, false
+	}
+	result := evidence.Match
+	if len(earlier.Expected) == 0 {
+		result = evidence.Missing
+	}
+	// A newer import can want more files than the earlier receipt did.
+	var added []ArrFile
+	for name, size := range current {
+		known := slices.ContainsFunc(earlier.Expected, func(f ArrFile) bool { return path.Clean(f.Path) == name })
+		if !known && withinFolder(name, r.Folder) && server.VideoLibrary(server.Mapping.Apply(name)) != "" {
+			added = append(added, ArrFile{Path: name, Size: size})
+		}
+	}
+	slices.SortFunc(added, func(a, b ArrFile) int { return strings.Compare(a.Path, b.Path) })
+	expected := slices.Concat(earlier.Expected, added)
+	var library string
+	seen := make([]ArrFile, 0, len(expected))
+	for i, file := range expected {
+		wanted, assigned := current[path.Clean(file.Path)]
+		name := server.Mapping.Apply(file.Path)
+		library = server.VideoLibrary(name)
+		size, exists := catalog.Sizes[CatalogPath{LibraryID: library, Path: name}]
+		if i < len(earlier.Expected) && file.Size <= 0 {
+			result = evidence.Missing
+		}
+		found := evidence.Compare(file.Size, size, exists).Combine(evidence.Compare(file.Size, wanted, assigned))
+		result = result.Combine(found)
+		if found == evidence.Unknown {
+			size = 0
+		}
+		seen = append(seen, ArrFile{Path: name, Size: size})
+	}
+	remaining, covered := catalog.remaining(server, earlier.Absent, seen)
+	if !covered {
+		result = evidence.Missing
+	}
+	switch {
+	case result != evidence.Missing && len(remaining) > 0:
+		// The files are here, but the server still lists what they replaced.
+		r.State, r.ServerRevision, r.LibraryID = ConfirmationMismatch, server.Revision, library
+		r.Expected, r.Absent, r.Seen, r.Difference = expected, earlier.Absent, slices.Concat(seen, remaining), OldPathPresent
+		r.FinishedAt = at.UTC()
+		return r, true
+	case result == evidence.Unknown:
+		r.ServerRevision, r.LibraryID = server.Revision, library
+		r.Expected, r.Absent, r.Seen, r.Difference = expected, nil, seen, "size differs"
+		return r, true
+	case result != evidence.Match:
+		earlier.TargetRevision = ""
+	case earlier.ServerRevision != server.Revision || earlier.TargetRevision == "":
+		if earlier.TargetRevision == "" {
+			earlier.TargetRevision = "compare"
+		}
+		earlier.Earlier = r.Earlier
+		earlier.carryConfirmedFiles(*r.Earlier)
+		earlier.Origin = "compare"
+		earlier.Expected, earlier.Title.Files = expected, slices.Concat(earlier.Title.Files, added)
+		earlier.ServerRevision, earlier.LibraryID, earlier.Seen = server.Revision, library, seen
+		earlier.FirstSentAt, earlier.RetryAt, earlier.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}
+		earlier.MarkConfirmed(at.UTC())
+	}
+	return earlier, true
+}
+
+// remaining returns the files still listed at or under the old paths, apart
+// from the files that replaced them. It returns false when the selected
+// libraries do not cover an old path, so its absence cannot be proven.
+func (c ConfirmationCatalog) remaining(server Connection, absent []string, current []ArrFile) (files []ArrFile, covered bool) {
+	for _, old := range absent {
+		name := server.Mapping.Apply(old)
+		if server.VideoLibrary(name) == "" {
+			return nil, false
+		}
+		for listed, size := range c.Sizes {
+			if withinFolder(listed.Path, name) && !slices.ContainsFunc(current, func(f ArrFile) bool { return path.Clean(f.Path) == listed.Path }) {
+				files = append(files, ArrFile{Path: listed.Path, Size: size})
+			}
+		}
+	}
+	slices.SortFunc(files, func(a, b ArrFile) int { return strings.Compare(a.Path, b.Path) })
+	return files, true
+}
+
+func comparedCatalog(sources []CompareSource, files []LibraryFile) ConfirmationCatalog {
+	catalog := ConfirmationCatalog{Sizes: make(map[CatalogPath]int64, len(files)), Current: map[CatalogTitle]map[string]int64{}}
+	for _, file := range files {
+		catalog.Sizes[CatalogPath{LibraryID: file.LibraryID, Path: path.Clean(file.Path)}] = file.Size
+	}
+	for _, source := range sources {
+		for _, title := range source.Before {
+			catalog.Current[CatalogTitle{source.Connection.ID, title.ID}] = nil
+		}
+		for _, title := range source.Titles {
+			key := CatalogTitle{source.Connection.ID, title.ID}
+			if title.FilesUnavailable {
+				delete(catalog.Current, key)
+			} else if !title.Removed {
+				catalog.Current[key] = currentFileSizes(title.Files)
+			}
+		}
+	}
+	return catalog
+}
+
+func returnConfirmation(ctx context.Context, tx *sql.Tx, r RefreshConfirmation) error {
+	if r.State == ConfirmationConfirmed && r.TargetRevision == "compare" {
+		// Name the target this comparison answered without claiming its delivery.
+		var target string
+		err := tx.QueryRowContext(ctx, `SELECT revision FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`,
+			r.ConnectionID, r.Folder, r.TitleID).Scan(&target)
+		if err == nil {
+			r.TargetRevision += ":" + target
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
+	data, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE refresh_confirmations SET record = ?, state = ?, origin = ?, target_revision = ?, server_revision = ?
+	 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`,
+		string(data), r.State, r.Origin, r.TargetRevision, r.ServerRevision, r.ServerID, r.ConnectionID, r.Folder, r.TitleID)
+	return err
 }
 
 func updateComparison(ctx context.Context, tx *sql.Tx, r RefreshConfirmation) error {
@@ -640,9 +854,13 @@ func unresolvedFiles(sources []CompareSource, r RefreshConfirmation) (expected, 
 			}
 			if ok {
 				expected = append(expected, file)
-				// An older comparison could omit a matching sibling. The
-				// current read proves presence, but no prior size means Unknown.
-				seen = append(seen, ArrFile{Path: name, Size: sizes[name]})
+				// The current read proves presence. Without a prior size that
+				// differs, the file is Unknown.
+				size := sizes[name]
+				if size == file.Size {
+					size = 0
+				}
+				seen = append(seen, ArrFile{Path: name, Size: size})
 			}
 		}
 		break

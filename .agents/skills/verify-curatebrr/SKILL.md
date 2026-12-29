@@ -197,6 +197,7 @@ If an earlier `start` or instance died (crash, killed terminal, interrupted seed
 - `journeys/setup-and-session.mjs` checks incomplete, disabled and unavailable pages, and the return path after a session expires, at three widths on a fresh seed.
 - `journeys/runtime.mjs` checks group and option gates, per-connection choices and a clean restart after a mid-call pause.
 - `journeys/mismatches-refresh.mjs`: rejected refresh, one targeted Silo scan, read-only Check now.
+- `journeys/report-only-miss.mjs`: a confirmed file that disappears and returns in Report only, with no refresh sent; run `fixture digest-native-links` first on a fresh seed.
 - `journeys/libraries.mjs` checks selected library counts, Retry, Unknown, cache reuse and an empty selection. Run `fixture libraries` first on a fresh seed. It connects Plex music and TV beside Silo movies and TV. The stub answers Plex section totals only for the matching type, start 0 and size 0. Silo catalog totals require the matching library and type, `limit=1` and `skip_total=false`.
 - `journeys/held-refresh.mjs`: Media servers held send; run `fixture quiet-held` first.
 - `journeys/title-page.mjs`: Search to a managed movie's title page; run `fixture managed-title` first.

@@ -260,7 +260,12 @@ func (s *Service) videoRefresh(ctx context.Context, data snapshot, source store.
 			if original, ok := data.historical[receiptOf(folder)]; ok {
 				receipt = original
 			}
-			result.Events = append(result.Events, confirmationEvents(receipt, server.Name)...)
+			for version, event := range data.runtime.RecordHistory(receipt) {
+				if version > 0 || event.Origin != receipt.Origin {
+					event.State = connections.RecordedState(server, event)
+				}
+				result.Events = append(result.Events, confirmationEvents(event, server.Name, version)...)
+			}
 			state, note := confirmationState(folder)
 			if data.fallback[receiptOf(folder)] && (folder.State == store.ConfirmationPending || folder.State == store.ConfirmationRetry) {
 				state, note = "Sent to new location", "Old folder missing. New folder refreshed."
@@ -310,17 +315,18 @@ func titleConfirmations(data snapshot, source string, title int64, server store.
 	return rows
 }
 
-func confirmationEvents(c store.RefreshConfirmation, server string) []timelineEvent {
+func confirmationEvents(c store.RefreshConfirmation, server string, version int) []timelineEvent {
 	var events []timelineEvent
+	key := c.ServerID + receiptVersion(c.Folder, version)
 	if !c.FirstSentAt.IsZero() {
-		events = append(events, timelineEvent{"sent:" + c.ServerID + c.Folder, c.FirstSentAt, server, "Refresh sent", "Targeted refresh recorded."})
+		events = append(events, timelineEvent{"sent:" + key, c.FirstSentAt, server, "Refresh sent", "Targeted refresh recorded."})
 	}
 	if !c.RetryAt.IsZero() {
-		events = append(events, timelineEvent{"retry:" + c.ServerID + c.Folder, c.RetryAt, server, "Retry sent", "One targeted retry recorded."})
+		events = append(events, timelineEvent{"retry:" + key, c.RetryAt, server, "Retry sent", "One targeted retry recorded."})
 	}
 	if !c.FinishedAt.IsZero() {
 		state, note := confirmationState(c)
-		events = append(events, timelineEvent{"finished:" + c.ServerID + c.Folder, c.FinishedAt, server, state, note})
+		events = append(events, timelineEvent{"finished:" + key, c.FinishedAt, server, state, note})
 	}
 	return events
 }

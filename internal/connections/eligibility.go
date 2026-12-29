@@ -17,18 +17,7 @@ import (
 
 // MappedPath translates an arr path into the configured server namespace.
 func MappedPath(mapping store.PathMapping, name string) string {
-	name = path.Clean(name)
-	if mapping.From == "" || mapping.To == "" {
-		return name
-	}
-	from := path.Clean(mapping.From)
-	if name == from {
-		return path.Clean(mapping.To)
-	}
-	if strings.HasPrefix(name, strings.TrimRight(from, "/")+"/") {
-		return path.Join(mapping.To, strings.TrimPrefix(name, strings.TrimRight(from, "/")))
-	}
-	return name
+	return mapping.Apply(name)
 }
 
 // EligiblePath is the selection gate for future dispatch and comparison callers.
@@ -57,30 +46,12 @@ func EligiblePath(c store.Connection, arrPath string) (string, bool) {
 
 // VideoLibrary returns the most specific covering library only if selected for video.
 func VideoLibrary(server store.Connection, name string) string {
-	name = path.Clean(name)
-	var best store.Library
-	match := 0
-	for _, library := range server.Libraries {
-		for _, root := range library.Paths {
-			root = path.Clean(root)
-			if path.IsAbs(root) && strings.HasPrefix(name, strings.TrimRight(root, "/")+"/") && len(root) > match {
-				best, match = library, len(root)
-			}
-		}
-	}
-	if !SelectedVideoLibrary(server, best) {
-		return ""
-	}
-	return best.ID
+	return server.VideoLibrary(name)
 }
 
 // SelectedVideoLibrary accepts video and mixed libraries selected on this server.
 func SelectedVideoLibrary(server store.Connection, library store.Library) bool {
-	switch library.Type {
-	case "", "movie", "show", "movies", "series", "mixed":
-		return slices.Contains(server.SelectedLibraries, library.ID)
-	}
-	return false
+	return server.SelectedVideoLibrary(library)
 }
 
 // RefreshPath maps an arr path. Jellyfin and Emby verify collection coverage through their APIs.
@@ -142,14 +113,8 @@ func RecordedState(server store.Connection, r store.RefreshConfirmation) store.C
 	case store.ConfirmationConfirmed:
 		// The old mapping is unavailable. Keep the recorded path verdict and
 		// check only that positive measurements supported it.
-		sizes := map[int64]bool{}
-		for _, seen := range r.Seen {
-			sizes[seen.Size] = true
-		}
-		for _, file := range r.Expected {
-			if file.Size <= 0 || !sizes[file.Size] {
-				return "unknown"
-			}
+		if !r.Measured() {
+			return "unknown"
 		}
 	case store.ConfirmationMismatch:
 		if r.Difference == store.ProvenMissing || len(r.Seen) == 0 {
@@ -277,7 +242,7 @@ func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, cur
 	}
 	switch result {
 	case evidence.StillPresent:
-		row.State, row.Difference = store.ConfirmationMismatch, "old path still present"
+		row.State, row.Difference = store.ConfirmationMismatch, store.OldPathPresent
 	case evidence.Match:
 		row.State = store.ConfirmationConfirmed
 	case evidence.Missing:

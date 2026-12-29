@@ -85,7 +85,7 @@ Each model action is one indivisible step in the code: one SQLite transaction, o
 
 ### Writers of the queue tables
 
-`scripts/drift.sh` keeps both lists. It scans every Go and SQL file under `internal`, tracked or untracked, except tests, for `INSERT`, `REPLACE`, `DELETE` or `UPDATE` on either table, in any case and across line breaks, and for every call to `queueFolder`, `mergeHeldRefresh`, `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh`, `ClaimHeldRefresh`, `RecordRetrySent` `AdvanceConfirmation` or `retireHold`. It cannot see a table name built at run time; do not write one. A new store function that writes either table belongs in the scanner's call list. A new writer, or a writer that moved, must be added to the model or to "Not verified" below, and to the script's `expected_writers`. After changing the scanner, run `bash $Q/scripts/test-drift.sh`.
+`scripts/drift.sh` keeps both lists. It scans every Go and SQL file under `internal`, tracked or untracked, except tests, for `INSERT`, `REPLACE`, `DELETE` or `UPDATE` on either table, in any case and across line breaks, and for every call to `queueFolder`, `mergeHeldRefresh`, `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh`, `ClaimHeldRefresh`, `RecordRetrySent`, `AdvanceConfirmation`, `cancelCompareReservations` or `retireHold`. It cannot see a table name built at run time; do not write one. A new store function that writes either table belongs in the scanner's call list. A new writer, or a writer that moved, must be added to the model or to "Not verified" below, and to the script's `expected_writers`. After changing the scanner, run `bash $Q/scripts/test-drift.sh`.
 
 SQL writers:
 
@@ -98,6 +98,7 @@ SQL writers:
 | `retireHold` | DELETE the revision-matched hold and release its file receipts when no pending activity remains | `ClaimHeld`, `RecordSent`, `HeldRecordSent` |
 | `AdvanceConfirmation` | merge then UPDATE `retry = TRUE` only for a missing or already-retry hold | `AdvanceRetry` |
 | `SaveLibraryCompare` | compare-only UPDATE `refresh_pending`, UPDATE and DELETE `refresh_held` | not modelled |
+| `ResetMismatch` | compare-only UPDATE `refresh_held` for a comparison miss | not modelled |
 | `resetReplacedArr` | DELETE an arr's `refresh_pending` | not modelled |
 
 Callers of the write helpers:
@@ -106,6 +107,8 @@ Callers of the write helpers:
 | --- | --- | --- |
 | `ClaimHeldRefresh`, `CompleteHeldRefresh`, `RecordRetrySent` | `retireHold` | `ClaimHeld`, `HeldRecordSent`, `RecordSent` |
 | `RestoreManualMismatch` | `retireHold` | not modelled |
+| `cancelCompareReservations` | `retireHold` (compare-only) | not modelled |
+| `writeGroups` (Report only turned on) | `cancelCompareReservations` | not modelled |
 | `queueArrEvent`, `SaveLidarrWebhook` | `queueFolder` | `ArrActivity` |
 | `refreshFolder` | `CompleteRefresh` | `CompleteFolder` |
 | `passFolder` | `AdvanceConfirmation` | `AdvanceRetry` |
@@ -176,7 +179,7 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 - Individual files within a batch, receipts and scoped API decisions. `queueFiles` and `requeueFiles` persist paths in the same transactions as activity and retry. `RecordFileDelivery` marks individual accepted revisions. Folder workers serialize file batches and ordinary deliveries per server and folder. The model allows more overlap and treats each batch as a single attempt. Go tests cover partial delivery, held restart and permission errors.
 
-- Retry HTTP details (`retryRefresh`, fallback folders, and retry receipt timestamps), compare-only holds (`SaveLibraryCompare`), the initial manual selection (`RefreshNow`) and the receipt contents restored by `RestoreManualMismatch`. Destinations checks which reserved attempts still require a send. Go tests cover the catalog date, library, source, paths, sizes and exact restoration across restart. They also check mapped automatic retry receipts and exact stored-record checks when a replacement keeps the shared target revision. Clearing a superseded receipt’s target revision makes the observation inactive for the existing revision checks. A superseded owner reservation reverts to its terminal receipt before the revision changes. The receipt supplies history and unchanged files’ confirmation dates until fresh evidence replaces it. A new owner attempt can reserve a different revision only while the same files still support a mismatch. An accepted owner retry uses the current files captured before delivery. First and report-only comparisons carry forward dates for unchanged files separately from their current differences. Go tests cover rejection, retirement, renamed paths and sibling files. The model treats the superseded observation as inactive. It does not follow a replacement pass on the same title. Go tests cover the retry option. The shared retry flag rule is modelled. The compare-only flag and its send eligibility are not.
+- Retry HTTP details (`retryRefresh`, fallback folders, and retry receipt timestamps), compare-only holds (`SaveLibraryCompare`, `ResetMismatch` and `cancelCompareReservations`), the initial manual selection (`RefreshNow`) and the receipt contents restored by `RestoreManualMismatch`. Destinations checks which reserved attempts still require a send. Go tests cover the catalog date, library, source, paths, sizes and exact restoration across restart. They also check mapped automatic retry receipts and exact stored-record checks when a replacement keeps the shared target revision. Clearing a superseded receipt’s target revision makes the observation inactive for the existing revision checks. A superseded owner reservation reverts to its terminal receipt before the revision changes. The receipt supplies history and unchanged files’ confirmation dates until fresh evidence replaces it. A new owner attempt can reserve a different revision only while the same files still support a mismatch. An accepted owner retry uses the current files captured before delivery. First and report-only comparisons carry forward dates for unchanged files separately from their current differences. When one disproves a confirmation, it stores the earlier receipt with the difference and keeps the target revision that recorded the delivery, so no queue step sees new work. A match leaves an owner reservation in place. Go tests cover rejection, retirement, renamed paths and sibling files. The model treats the superseded observation as inactive. It does not follow a replacement pass on the same title. Go tests cover the retry option. The shared retry flag rule is modelled. The compare-only flag and its send eligibility are not.
 - Individual stale-send and quiet-period guards are not negative controls: the `ClaimHeldRefresh` revision and pending-row fences, the stale activity result that keeps `CompleteRefresh` from running on its own, and the observed-activity checks (`FirstCheck`, `SecondCheck`, `HoldIfObserved`). The atomic `CompleteRefresh` connection fence is a negative control through `complete-ignores-connection-fence`, which drops pending work after an old-credential rejection. That mutant removes both stale activity and connection fencing together; it does not isolate the stale-activity guard. The atomic `CompleteHeldRefresh` connection fence has its own `held-complete-ignores-connection-fence` negative control. In particular, the model reads the retry flag from the revision-matched row instead of retaining a separate flag snapshot in the held worker. That abstraction is valid with the revision fence present; it cannot establish what happens if that fence is removed.
 - Which failures count as transient. The model chooses failure or acceptance freely; `transientRefreshFailure` and `refreshRetryGuard` (`internal/dispatch/rate_limit.go`) decide it in the code. A change that makes a transient failure count as accepted loses the refresh and still passes.
 - Current-credential rejections that are not transient. The code consumes them by policy; their queue transitions match acceptance, so the model treats them as accepted. Old-credential rejections instead use `RefreshRejected` or `HeldRejected`, which cover no activity and rely on the atomic completion fences.
@@ -189,11 +192,11 @@ When a property fails, decide whether it is a real bug or a modelling error:
 
 ## Sync
 
-The models include pauses before a send, during an outstanding call and across a second import to the same folder. A settings save never consumes a pending or held obligation.
+The models include pauses before a send, during an outstanding call and across a second import to the same folder. A settings save never consumes a modelled pending or held obligation. Turning on Report only cancels only compare-only holds that the owner reserved, and returns each title to its miss.
 
 Sync commit: `root`
 
-Sync fingerprint: 4fedeaec1de18189f2d49c1731c96b4cb011867da8719ba09fe7fdb97724da93
+Sync fingerprint: c83e0891759b7ad32220c7daa5cbb0411a843c219f429017bb4ef3bdf172d3aa
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 
