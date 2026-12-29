@@ -176,6 +176,30 @@ func TestReservedCompareRefreshStartsItsPass(t *testing.T) {
 	}
 }
 
+func TestReservedCompareRefreshSkipsDeselectedLibrary(t *testing.T) {
+	f, row, peer := firstCompareMismatch(t, true)
+	_, err := f.db.ResetMismatch(t.Context(), row, time.Time{})
+	require.NoError(t, err)
+	server, err := f.db.Connection(t.Context(), row.ServerID)
+	require.NoError(t, err)
+	server.Libraries = append(server.Libraries, store.Library{ID: "everything", Paths: []string{"/"}})
+	server.SelectedLibraries = []string{"everything"}
+	_, err = f.db.UpdateConnection(t.Context(), server, nil)
+	require.NoError(t, err)
+	transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+		t.Error("refreshed a library the owner deselected")
+		return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+	})
+	f.now = f.now.Add(5 * time.Minute)
+	f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport,
+		dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(func() time.Time { return f.now }))
+	require.NoError(t, f.service.SendHeldNow(t.Context(), row.ServerID))
+	passes, err := f.db.PendingConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, passes)
+	assertPeerMismatch(t, f.db, peer)
+}
+
 func firstCompareMismatch(t *testing.T, unknown bool) (*passFixture, store.RefreshConfirmation, store.RefreshConfirmation) {
 	t.Helper()
 	f := newPassFixture(t)

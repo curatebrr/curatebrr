@@ -638,26 +638,32 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 
 func (r *RefreshConfirmation) replaceConfirmation(ctx context.Context, tx *sql.Tx, server Connection, old RefreshConfirmation) (bool, error) {
 	if old.Earlier != nil && old.State == ConfirmationMismatch {
-		r.Earlier, r.TargetRevision = old.Earlier, old.Earlier.TargetRevision
+		r.Earlier = old.Earlier
+		if old.Earlier.TargetRevision != "" {
+			r.TargetRevision = old.Earlier.TargetRevision
+		}
 		return true, nil
 	}
 	// An unmeasured Plex receipt is Unknown, so newer catalogs already answer it.
-	if old.State != ConfirmationConfirmed || old.ServerRevision == server.Revision && server.Kind == "plex" && !old.Measured() {
+	if old.State != ConfirmationConfirmed || old.TargetRevision != "" && old.ServerRevision == server.Revision && server.Kind == "plex" && !old.Measured() {
 		return false, nil
 	}
+	r.Earlier = &old
 	err := tx.QueryRowContext(ctx, `SELECT r.target_revision FROM refresh_confirmations r
 	 JOIN refresh_targets t ON t.connection_id = r.connection_id AND t.folder = r.folder AND t.title_id = r.title_id AND t.revision = r.target_revision
 	 WHERE r.server_id = ? AND r.connection_id = ? AND r.folder = ? AND r.title_id = ?`,
 		server.ID, r.ConnectionID, r.Folder, r.TitleID).Scan(&old.TargetRevision)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		// Newer work owns the target. This record must not claim its delivery.
+		old.TargetRevision = ""
+		return true, nil
 	}
 	if err != nil {
 		return false, err
 	}
 	// The target revision also records this title's delivery, so another
 	// title's refresh in the folder does not start a new cycle.
-	r.Earlier, r.TargetRevision = &old, old.TargetRevision
+	r.TargetRevision = old.TargetRevision
 	return true, nil
 }
 
@@ -697,7 +703,10 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		return r, true
 	case result != evidence.Match:
 		earlier.TargetRevision = ""
-	case earlier.ServerRevision != server.Revision:
+	case earlier.ServerRevision != server.Revision || earlier.TargetRevision == "":
+		if earlier.TargetRevision == "" {
+			earlier.TargetRevision = "compare"
+		}
 		earlier.Earlier = r.Earlier
 		earlier.carryConfirmedFiles(*r.Earlier)
 		earlier.Origin = "compare"

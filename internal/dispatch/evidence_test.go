@@ -1143,7 +1143,9 @@ func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 					compare()
 					snapshot, err := f.db.RefreshConfirmationSnapshot(ctx)
 					require.NoError(t, err)
-					require.Empty(t, snapshot)
+					require.Len(t, snapshot, 1)
+					require.Equal(t, first.FinishedAt, snapshot[0].FinishedAt)
+					require.True(t, snapshot[0].Superseded, "the earlier confirmation is history, not current proof")
 					if mode == "resolved" {
 						missing()
 					}

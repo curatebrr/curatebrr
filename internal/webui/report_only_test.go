@@ -382,3 +382,58 @@ func TestReportOnlyMissKeepsNormalRepair(t *testing.T) {
 		})
 	}
 }
+
+// Report only hides a waiting repair, so only a comparison can answer for the title.
+func TestReportOnlyTurnedOnWhileRepairWaits(t *testing.T) {
+	for _, kind := range []string{"plex", "silo"} {
+		for _, renewed := range []bool{false, true} {
+			t.Run(kind+map[bool]string{true: "/renewed confirmation"}[renewed], func(t *testing.T) {
+				f := confirmed(t, kind)
+				if renewed {
+					f.reportOnly(t, true)
+					f.editLibraries(t)
+					f.compare(t, 10*time.Minute, confirmedOne)
+					f.compare(t, 15*time.Minute, confirmedOne, confirmedTwo)
+					f.reportOnly(t, false)
+				}
+				f.compare(t, 20*time.Minute, confirmedOne)
+				f.shows(t, "Waiting")
+				f.reportOnly(t, true)
+				f.shows(t, "Unknown")
+				f.logs(t, true)
+				for i := range 2 {
+					f.compare(t, time.Duration(25+i)*time.Minute, confirmedOne)
+					f.shows(t, "Mismatch")
+					f.logs(t, true)
+				}
+				f.compare(t, 30*time.Minute, confirmedOne, confirmedTwo)
+				f.shows(t, "Confirmed")
+				f.logs(t, true)
+				f.compare(t, 35*time.Minute, confirmedOne)
+				f.shows(t, "Mismatch")
+				// The title page lists only its five latest events.
+				f.logs(t, !renewed)
+
+				f.reportOnly(t, false)
+				pending, err := f.db.PendingRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Len(t, pending, 1)
+				require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+				f.shows(t, "Mismatch")
+				f.compare(t, 40*time.Minute, confirmedOne)
+				f.shows(t, "Waiting")
+				f.logs(t, !renewed)
+				pending, err = f.db.PendingRefreshes(t.Context())
+				require.NoError(t, err)
+				targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+				require.NoError(t, err)
+				require.Len(t, targets, 1)
+				require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.at.Add(45*time.Minute), false))
+				require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+				passes, err := f.db.PendingConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, passes, 1)
+			})
+		}
+	}
+}

@@ -374,7 +374,7 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
-		if r.ServerRevision != server.Revision && !reserved {
+		if r.ServerRevision != server.Revision && (!reserved || !slices.Contains(server.SelectedLibraries, r.LibraryID)) {
 			continue
 		}
 		r.ServerRevision, r.TargetRevision, r.State = server.Revision, revision, ConfirmationPending
@@ -605,7 +605,7 @@ func (r RefreshConfirmation) matchesInventory(current []ArrFile) bool {
 // Share the same revision and file check between the owner view and the
 // comparison that decides whether an existing miss covers fresh evidence.
 const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '') FROM refresh_targets t
-	  WHERE r.origin = '' AND t.connection_id = r.connection_id AND t.folder = r.folder
+	  WHERE (r.origin = '' OR r.target_revision = '') AND t.connection_id = r.connection_id AND t.folder = r.folder
 	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)`
 
 // RefreshConfirmationSnapshot returns receipts across all server revisions.
