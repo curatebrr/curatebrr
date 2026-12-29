@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/curatebrr/curatebrr/internal/groups"
+	"github.com/curatebrr/curatebrr/internal/health"
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
@@ -78,9 +79,9 @@ func (s stopAfterReceipt) RecordRefreshSent(ctx context.Context, server store.Co
 
 func TestInterruptedDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name                                           string
-		video, music, hold, pending, newMusic, newHold bool
-		want                                           int
+		name                                                     string
+		video, music, hold, pending, newMusic, newHold, replaced bool
+		want                                                     int
 	}{
 		{name: "album", music: true, pending: true, want: 1},
 		{name: "album and movie", music: true, video: true, pending: true, want: 1},
@@ -90,6 +91,8 @@ func TestInterruptedDelivery(t *testing.T) {
 		{name: "held album and movie", video: true, music: true, hold: true, want: 1},
 		{name: "pending also covers hold", video: true, music: true, hold: true, pending: true, want: 1},
 		{name: "same clock new hold", video: true, hold: true, newHold: true, want: 2},
+		{name: "album on a replaced server", music: true, pending: true, replaced: true, want: 2},
+		{name: "held album on a replaced server", music: true, hold: true, replaced: true, want: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -116,9 +119,10 @@ func TestInterruptedDelivery(t *testing.T) {
 					require.NoError(t, f.db.CompleteRefresh(ctx, rows, []store.Connection{server}))
 				}
 			}
-			calls := 0
-			transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+			calls, host := 0, ""
+			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
 				calls++
+				host = r.URL.Host
 				if calls == 1 && tc.newMusic {
 					if err := save(); err != nil {
 						return nil, err
@@ -132,6 +136,17 @@ func TestInterruptedDelivery(t *testing.T) {
 			if tc.newHold {
 				require.NoError(t, f.db.HoldRefresh(ctx, server, f.title().Path, f.now))
 			}
+			require.NoError(t, health.New(f.db, "", zerolog.Nop(), nil).Observe(ctx, server, context.DeadlineExceeded))
+			failures, wantHost := 1, "silo.invalid"
+			if tc.replaced {
+				wantHost = "replacement.invalid"
+				server.URL = "http://" + wantHost
+				_, err = f.db.UpdateConnection(ctx, server, nil)
+				require.NoError(t, err)
+			}
+			if tc.want > 1 {
+				failures = 0
+			}
 			// A pending delivery can also have a hold. The scheduler won't
 			// claim that hold until the pending row has been retired.
 			for range 2 {
@@ -141,6 +156,10 @@ func TestInterruptedDelivery(t *testing.T) {
 				resumed := newDispatcher(t, f.db, 0, zerolog.Nop(), transport)
 				require.NoError(t, resumed.Dispatch(ctx, f.now))
 				require.Equal(t, tc.want, calls)
+				require.Equal(t, wantHost, host)
+				status, err := f.db.ServerHealth(ctx, server.ID)
+				require.NoError(t, err)
+				require.Equal(t, failures, status.Failures, "only a new answer from the server clears its earlier failure")
 			}
 			rows, err := f.db.PendingRefreshes(ctx)
 			require.NoError(t, err)
@@ -154,6 +173,53 @@ func TestInterruptedDelivery(t *testing.T) {
 				require.Len(t, receipts, 1)
 			}
 		})
+	}
+}
+
+func TestUpgradeKeepsReservedRetry(t *testing.T) {
+	ctx := t.Context()
+	f := newAcceptanceFixture(t, "silo", time.Hour)
+	remote := &retryRecoveryTransport{}
+	f.service = newRecoveryService(f, f.db, remote)
+	title := f.title()
+	f.save(t, 1, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
+	f.dispatch(t)
+	f.now = f.now.Add(time.Hour)
+	remote.fail = true
+	require.Error(t, f.service.Pass(ctx, f.now))
+	remote.fail = false
+	require.Equal(t, store.ConfirmationRetry, f.records(t)[0].State)
+
+	other := title
+	other.ID, other.Files = 8, []store.ArrFile{{Path: title.Path + "/other.mkv", Size: 456}}
+	f.save(t, 2, "downloadFolderImported", other, map[string]any{"data": map[string]string{"importedPath": other.Files[0].Path}})
+	pending, err := f.db.PendingRefreshFolder(ctx, title.Path)
+	require.NoError(t, err)
+	server, err := f.db.Connection(ctx, f.records(t)[0].ServerID)
+	require.NoError(t, err)
+	targets, err := f.db.RefreshTargets(ctx, server, title.Path, pending)
+	require.NoError(t, err)
+	require.Len(t, targets, 2)
+	imported := f.now
+	require.NoError(t, f.db.RecordRefreshSent(ctx, server, targets, imported, false))
+
+	f.now = f.now.Add(2 * time.Minute)
+	recovered := f.now
+	for range 2 {
+		require.NoError(t, f.db.Close())
+		f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+		require.NoError(t, err)
+		f.service = newRecoveryService(f, f.db, remote)
+		require.NoError(t, f.service.Dispatch(ctx, f.now))
+		require.Equal(t, 2, remote.accepted, "an import accepted before queue receipts existed cannot pay for the reserved retry")
+		for _, row := range f.records(t) {
+			if row.TitleID == title.ID {
+				require.Equal(t, recovered, row.RetryAt)
+			} else {
+				require.Equal(t, imported, row.FirstSentAt)
+			}
+		}
+		f.now = f.now.Add(time.Minute)
 	}
 }
 

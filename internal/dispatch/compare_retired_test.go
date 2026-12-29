@@ -9,7 +9,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/curatebrr/curatebrr/internal/groups"
 	"github.com/curatebrr/curatebrr/internal/store"
+	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
 func TestCompareReopensPreviouslyConfirmedFile(t *testing.T) {
@@ -72,6 +74,43 @@ func TestCompareReopensPreviouslyConfirmedFile(t *testing.T) {
 			f.dispatch(t)
 			require.Equal(t, 3, f.refreshCount(), "an open mismatch must stop repeated automatic refreshes")
 		})
+	}
+}
+
+func TestCompareRepairsWithConfirmationOff(t *testing.T) {
+	ctx := t.Context()
+	f := newAcceptanceFixture(t, "silo", time.Hour)
+	settings, err := f.db.GroupSettings(ctx)
+	require.NoError(t, err)
+	settings.Settings.Groups[groups.Refreshes].Options[groups.Confirmation] = false
+	require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
+	title := f.title()
+	f.save(t, 1, "downloadFolderImported", title, map[string]any{"data": map[string]string{"importedPath": title.Files[0].Path}})
+	f.dispatch(t)
+	sent := f.records(t)[0]
+	require.Equal(t, store.ConfirmationSent, sent.State)
+
+	f.now = f.now.Add(24 * time.Hour)
+	server, err := f.db.Connection(ctx, sent.ServerID)
+	require.NoError(t, err)
+	before, err := f.db.ArrTitles(ctx, f.source.ID)
+	require.NoError(t, err)
+	missing := store.RefreshConfirmation{
+		Origin: "compare", ServerID: server.ID, ServerRevision: server.Revision,
+		ConnectionID: f.source.ID, SourceKind: "radarr", TitleID: title.ID,
+		Title: title, Folder: title.Path, Expected: title.Files,
+		State: store.ConfirmationMismatch, Difference: store.ProvenMissing, TargetRevision: "compare",
+	}
+	require.NoError(t, f.db.SaveLibraryCompare(ctx, server,
+		[]store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}},
+		nil, []store.RefreshConfirmation{missing}, false, f.now, f.now.Format(time.DateOnly), nil, ""))
+	for range 2 {
+		require.NoError(t, f.db.Close())
+		f.db, err = storetest.Open(ctx, f.database, store.WithClock(func() time.Time { return f.now }))
+		require.NoError(t, err)
+		f.newService()
+		f.dispatch(t)
+		require.Equal(t, 2, f.refreshCount(), "the import's receipt cannot pay for the repair")
 	}
 }
 
