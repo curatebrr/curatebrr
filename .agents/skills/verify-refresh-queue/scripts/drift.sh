@@ -32,8 +32,10 @@ covered=(
   internal/store/refresh.go
   internal/store/health.go
   internal/store/held.go
+  internal/store/album_work.go
   internal/store/delivery.go
   internal/store/migrations/0056_refresh_delivery_receipts.sql
+  internal/store/migrations/0058_owed_albums.sql
   internal/store/confirmation.go
 )
 
@@ -56,6 +58,7 @@ internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls RecordRetrySent
 internal/dispatch/manual.go retireUnsentHeld: calls CompleteHeldRefresh
 internal/dispatch/passes.go passFolder: calls AdvanceConfirmation
+internal/store/album_work.go creditAlbums: UPDATE refresh_pending
 internal/store/compare.go SaveLibraryCompare: DELETE FROM refresh_held
 internal/store/compare.go SaveLibraryCompare: UPDATE refresh_held
 internal/store/compare.go SaveLibraryCompare: UPDATE refresh_pending
@@ -65,6 +68,7 @@ internal/store/confirmation.go AdvanceConfirmation: UPDATE refresh_held
 internal/store/confirmation.go AdvanceConfirmation: calls mergeHeldRefresh
 internal/store/confirmation.go RecordRetrySent: calls retireHold
 internal/store/connections.go resetReplacedArr: DELETE FROM refresh_pending
+internal/store/delivery.go record: calls creditAlbums
 internal/store/groups.go writeGroups: calls cancelCompareReservations
 internal/store/held.go ClaimHeldRefresh: UPDATE refresh_held
 internal/store/held.go ClaimHeldRefresh: calls retireHold
@@ -100,7 +104,7 @@ scan() {
       $op =~ s/\s+/ /g;
       push @out, [$at, "$op $table"];
     }
-    while (/\b(retireHold|mergeHeldRefresh|queueFolder|HoldPendingRefresh|CompleteRefresh|CompleteHeldRefresh|ClaimHeldRefresh|RecordRetrySent|AdvanceConfirmation|cancelCompareReservations)\(([^\n]*)/g) {
+    while (/\b(retireHold|mergeHeldRefresh|queueFolder|HoldPendingRefresh|CompleteRefresh|CompleteHeldRefresh|ClaimHeldRefresh|RecordRetrySent|AdvanceConfirmation|cancelCompareReservations|creditAlbums)\(([^\n]*)/g) {
       my ($name, $args, $at) = ($1, $2, $-[0]);
       my $from = rindex($_, "\n", $at) + 1;
       next if substr($_, $from, $at - $from) =~ /^func (?:\([^)]*\) )?$/ || $args =~ /context\.Context/;

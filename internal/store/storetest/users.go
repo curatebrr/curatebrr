@@ -35,3 +35,12 @@ func seed(t testing.TB, file, statement string) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, rows)
 }
+
+// DowngradeTo57 returns a closed database to the schema v0.2.3 wrote, before
+// the queue recorded which albums it owes.
+func DowngradeTo57(t testing.TB, file string) {
+	t.Helper()
+	seed(t, file, `ALTER TABLE refresh_pending DROP COLUMN destination_albums;
+		ALTER TABLE refresh_held DROP COLUMN music_albums;
+		DELETE FROM schema_migrations WHERE version > 57`)
+}

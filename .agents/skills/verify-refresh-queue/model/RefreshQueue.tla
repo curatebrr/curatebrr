@@ -75,8 +75,7 @@ vars     == <<retryState, pending, held, hgen, hretry, avail, wstate, wrows, wpc
 \* The folder's refresh_pending rows, as <<ConnectionID, Revision>> pairs.
 CurrentRows == {<<s, pending[s]>> : s \in {x \in Sources : pending[x] # None}}
 
-\* The observed-vector check in store.RefreshTargets and the matching loop in
-\* store.HoldPendingRefresh: rows exist, and every current row is one we observed.
+\* The observed-vector check in store.RefreshTargets: rows exist, and every current row is one we observed.
 \* Rows may have shrunk; new or changed activity is never "observed".
 Observed(obs) == CurrentRows # {} /\ CurrentRows \subseteq obs
 
@@ -165,10 +164,11 @@ Restart ==
 SetPc(w, v, step) == wpc' = [wpc EXCEPT ![w][v] = step]
 
 \* store.HoldPendingRefresh: one transaction that merges a new held revision
-\* only while the folder's pending rows are still the ones this attempt observed.
+\* while any row this attempt observed is still current. CompleteFolder deletes
+\* those rows even when another source has added newer activity.
 \* mergeHeldRefresh DELETEs and INSERTs, clearing retry even on a retry hold.
-HoldIfObserved(v, obs) ==
-    IF Observed(obs)
+HoldCurrent(v, obs) ==
+    IF obs \cap CurrentRows # {}
     THEN /\ held' = [held EXCEPT ![v] = hgen[v] + 1]
          /\ hretry' = [hretry EXCEPT ![v] = FALSE]
          /\ hgen' = [hgen EXCEPT ![v] = hgen[v] + 1]
@@ -204,7 +204,7 @@ GateCheck(w, v) ==
 \* refreshServer, unavailable: HoldPendingRefresh, then serverResult{}.
 HoldUnavailable(w, v) ==
     /\ wstate[w] = "busy" /\ wpc[w][v] = "hold"
-    /\ HoldIfObserved(v, wrows[w])
+    /\ HoldCurrent(v, wrows[w])
     /\ SetPc(w, v, "done")
     /\ UNCHANGED <<retryState, pending, avail, wrows, wstate, wstale, wheld, wsnap, heldW, covered, budgets>>
 
@@ -268,7 +268,7 @@ RecordSent(w, v) ==
 \* After a transient failure: HoldPendingRefresh(connection, group.rows).
 HoldFailed(w, v) ==
     /\ wstate[w] = "busy" /\ wpc[w][v] = "failhold"
-    /\ HoldIfObserved(v, wrows[w])
+    /\ HoldCurrent(v, wrows[w])
     /\ SetPc(w, v, "done")
     /\ UNCHANGED <<retryState, pending, avail, wrows, wstate, wstale, wheld, wsnap, heldW, covered, budgets>>
 

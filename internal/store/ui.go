@@ -152,7 +152,7 @@ func (s *Store) ResetMismatch(ctx context.Context, previous RefreshConfirmation,
 			return nil, err
 		}
 	}
-	if err := mergeHeldRefresh(ctx, tx, previous.ServerID, previous.Folder, previous.FirstSentAt); err != nil {
+	if err := mergeHeldRefresh(ctx, tx, previous.ServerID, previous.Folder, previous.FirstSentAt, nil); err != nil {
 		return nil, err
 	}
 	if h.CompareOnly {

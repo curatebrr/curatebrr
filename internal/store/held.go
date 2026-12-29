@@ -22,7 +22,7 @@ type HeldRefresh struct {
 	Retry       bool
 	CompareOnly bool
 	// Loaded on claim so a video recheck cannot discard an unpaid album.
-	MusicSources []string `json:"-"`
+	Albums AlbumWork `json:"-"`
 	// Captured for a shared delivery only. Never persisted with the hold.
 	Receipt      *RefreshReceipt `json:"-"`
 	MappedFolder string          `json:"-"`
@@ -50,7 +50,7 @@ func (s *Store) HoldRefresh(ctx context.Context, c Connection, folder string, ac
 	if err := currentConnection(ctx, tx, c); err != nil {
 		return err
 	}
-	if err := mergeHeldRefresh(ctx, tx, c.ID, folder, activity); err != nil {
+	if err := mergeHeldRefresh(ctx, tx, c.ID, folder, activity, nil); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -67,14 +67,9 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 	if len(pending) == 0 {
 		return nil
 	}
-	folder, activity := pending[0].Folder, pending[0].ActivityAt
-	for _, row := range pending {
-		if row.Folder != folder {
-			return errors.New("held activity must share one folder")
-		}
-		if row.ActivityAt.After(activity) {
-			activity = row.ActivityAt
-		}
+	folder := pending[0].Folder
+	if slices.ContainsFunc(pending, func(p PendingRefresh) bool { return p.Folder != folder }) {
+		return errors.New("held activity must share one folder")
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -84,19 +79,22 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 	if err := currentConnection(ctx, tx, c); err != nil {
 		return err
 	}
-	matches, err := s.matchesPending(ctx, tx, folder, pending)
-	if err != nil || !matches {
+	// Completion deletes the captured rows still in the queue, even when
+	// another source has added its own. Hold those this server still owes.
+	pending, err = unpaidPending(ctx, tx, c, folder, pending)
+	if err != nil || len(pending) == 0 {
 		return err
 	}
+	activity := slices.MaxFunc(pending, func(a, b PendingRefresh) int { return a.ActivityAt.Compare(b.ActivityAt) }).ActivityAt
 	var ordinaryHold int
 	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = FALSE`, c.ID, folder).Scan(&ordinaryHold); err != nil {
 		return err
 	}
-	music, err := pendingMusicSources(ctx, tx, c, pending)
+	albums, err := pendingAlbums(ctx, tx, c, pending)
 	if err != nil {
 		return err
 	}
-	if err := mergeHeldRefresh(ctx, tx, c.ID, folder, activity, music...); err != nil {
+	if err := mergeHeldRefresh(ctx, tx, c.ID, folder, activity, albums); err != nil {
 		return err
 	}
 	compareOnly := ordinaryHold == 0
@@ -111,17 +109,17 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 	return tx.Commit()
 }
 
-// PendingMusicSources identifies unpaid album work even when rechecking
-// the same folder removes every video target.
-func (s *Store) PendingMusicSources(ctx context.Context, server Connection, pending []PendingRefresh) ([]string, error) {
-	return pendingMusicSources(ctx, s.db, server, pending)
+// PendingAlbums identifies unpaid album work even when rechecking the same
+// folder removes every video target.
+func (s *Store) PendingAlbums(ctx context.Context, server Connection, pending []PendingRefresh) (AlbumWork, error) {
+	return pendingAlbums(ctx, s.db, server, pending)
 }
 
-func pendingMusicSources(ctx context.Context, q queryer, server Connection, pending []PendingRefresh) ([]string, error) {
+func pendingAlbums(ctx context.Context, q queryer, server Connection, pending []PendingRefresh) (AlbumWork, error) {
 	if len(pending) == 0 || server.FileRefreshServer() {
 		return nil, nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT p.connection_id, p.revision FROM refresh_pending p
+	rows, err := q.QueryContext(ctx, `SELECT p.connection_id, p.revision, p.destination_albums FROM refresh_pending p
         JOIN connections c ON c.id=p.connection_id AND c.kind='lidarr'
         LEFT JOIN pending_delivery_receipts r ON r.connection_id=p.connection_id AND r.folder=p.folder
           AND r.server_id=? AND r.server_revision=?
@@ -130,27 +128,35 @@ func pendingMusicSources(ctx context.Context, q queryer, server Connection, pend
 		return nil, err
 	}
 	defer rows.Close()
-	var sources []string
+	work := make(AlbumWork)
 	for rows.Next() {
-		var id, revision string
-		if err := rows.Scan(&id, &revision); err != nil {
+		var id, revision, albums string
+		if err := rows.Scan(&id, &revision, &albums); err != nil {
 			return nil, err
 		}
 		for _, p := range pending {
-			if p.ConnectionID == id && p.Revision == revision && p.destinationRevision(server.ID) != "" {
-				sources = append(sources, id)
+			if p.ConnectionID != id || p.Revision != revision || p.destinationRevision(server.ID) == "" {
+				continue
 			}
+			// An answer can pay for some albums after this row was observed.
+			p.albums = nil
+			if err := json.Unmarshal([]byte(albums), &p.albums); err != nil {
+				return nil, err
+			}
+			work[id] = p.owedAlbums(server.ID)
 		}
 	}
-	return sources, rows.Err()
+	return work, rows.Err()
 }
 
-func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, activity time.Time, music ...string) error {
-	var previous, prior string
-	err := tx.QueryRowContext(ctx, `SELECT h.activity_at, CASE WHEN r.server_id IS NULL THEN h.music_sources ELSE '[]' END
+func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, activity time.Time, albums AlbumWork) error {
+	var previous string
+	priorSources, priorAlbums := "[]", "{}"
+	err := tx.QueryRowContext(ctx, `SELECT h.activity_at, CASE WHEN r.server_id IS NULL THEN h.music_sources ELSE '[]' END,
+        CASE WHEN r.server_id IS NOT NULL OR h.music_albums = '' AND (h.retry OR h.compare_only) THEN '{}' ELSE h.music_albums END
         FROM refresh_held h JOIN connections c ON h.server_id=c.id
         LEFT JOIN held_delivery_receipts r ON h.server_id=r.server_id AND h.folder=r.folder AND r.server_revision=c.revision
-        WHERE h.server_id = ? AND h.folder = ?`, serverID, folder).Scan(&previous, &prior)
+        WHERE h.server_id = ? AND h.folder = ?`, serverID, folder).Scan(&previous, &priorSources, &priorAlbums)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -163,23 +169,20 @@ func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, 
 			activity = date
 		}
 	}
-	sources := make([]string, 0, len(music))
-	if prior != "" {
-		if err := json.Unmarshal([]byte(prior), &sources); err != nil {
-			return err
-		}
+	work, err := heldAlbums(ctx, tx, folder, priorSources, priorAlbums)
+	if err != nil {
+		return err
 	}
-	sources = append(sources, music...)
-	slices.Sort(sources)
-	data, err := json.Marshal(slices.Compact(sources))
+	work.add(albums)
+	sources, owed, err := work.encode()
 	if err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_held WHERE server_id = ? AND folder = ?", serverID, folder); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO refresh_held (server_id, folder, activity_at, revision, music_sources) VALUES (?, ?, ?, ?, ?)",
-		serverID, folder, activity.UTC().Format(time.RFC3339Nano), rand.Text(), string(data)); err != nil {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO refresh_held (server_id, folder, activity_at, revision, music_sources, music_albums) VALUES (?, ?, ?, ?, ?, ?)",
+		serverID, folder, activity.UTC().Format(time.RFC3339Nano), rand.Text(), sources, owed); err != nil {
 		return err
 	}
 	return nil
@@ -263,11 +266,12 @@ func (s *Store) ClaimHeldRefresh(ctx context.Context, h HeldRefresh) (_ *HeldRef
 	var revision string
 	var sent sql.NullString
 	var gone sql.NullBool
-	var music string
-	err = tx.QueryRowContext(ctx, `SELECT h.revision, r.sent_at, r.gone, h.music_sources FROM refresh_held h
+	var sources, albums string
+	err = tx.QueryRowContext(ctx, `SELECT h.revision, r.sent_at, r.gone, h.music_sources,
+        CASE WHEN h.music_albums = '' AND (h.retry OR h.compare_only) THEN '{}' ELSE h.music_albums END FROM refresh_held h
         JOIN connections c ON c.id = h.server_id
         LEFT JOIN held_delivery_receipts r ON r.server_id = h.server_id AND r.folder = h.folder AND r.server_revision = c.revision
-        WHERE h.server_id = ? AND h.folder = ?`, h.ServerID, h.Folder).Scan(&revision, &sent, &gone, &music)
+        WHERE h.server_id = ? AND h.folder = ?`, h.ServerID, h.Folder).Scan(&revision, &sent, &gone, &sources, &albums)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -301,7 +305,8 @@ func (s *Store) ClaimHeldRefresh(ctx context.Context, h HeldRefresh) (_ *HeldRef
 	}
 	// A claim rotates the fence in place. Only replacement work deletes the
 	// row and its receipt, so a second interruption can resume settlement too.
-	if err := json.Unmarshal([]byte(music), &h.MusicSources); err != nil {
+	h.Albums, err = heldAlbums(ctx, tx, h.Folder, sources, albums)
+	if err != nil {
 		return nil, err
 	}
 	h.Receipt = nil

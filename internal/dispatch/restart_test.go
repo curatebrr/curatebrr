@@ -302,7 +302,7 @@ func TestPausedAlbumAfterReceipt(t *testing.T) {
 			var a, b atomic.Int32
 			transport := dispatchTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodPost {
-					return recoveryResponse(http.StatusOK, `[{"foreignAlbumId":"one"},{"foreignAlbumId":"two"},{"foreignAlbumId":"three"}]`), nil
+					return recoveryResponse(http.StatusOK, `[{"foreignAlbumId":"one"},{"foreignAlbumId":"before"},{"foreignAlbumId":"two"},{"foreignAlbumId":"three"}]`), nil
 				}
 				if r.URL.Host == "silo.invalid" {
 					a.Add(1)
