@@ -19,7 +19,8 @@
 .title-record .source-overview h2 {font-size:16px;margin:0 0 4px;}
 .title-record .service-row {grid-template-columns:minmax(80px,1fr) minmax(0,1.3fr) auto;overflow-wrap:anywhere;padding:5px 0;}
 .title-record .service-row:last-child {border:0;}
-.title-record .title-body>.status-loading {min-height:45vh;}
+.title-record .title-body>.status-loading {min-height:0;}
+.title-record .title-body>.skel.status-loading {min-height:45vh;}
 .title-record .request-record {display:grid;gap:16px;align-items:start;margin-top:14px;padding-top:14px;}
 .request-record h2,.request-record h3 {margin-bottom:10px;font-size:18px;font-weight:650;letter-spacing:-.02em;}
 .request-summary,.request-history,.request-settings {min-width:0;}

@@ -96,12 +96,16 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
   const managed = !!data && data.id > 0
   const arrHref = managed && connection ? arrTitleHref(connection.url, kind, data.titleSlug) : undefined
   const knownName = info?.title || status.data?.title || data?.title || record?.title || listed?.title
+  const [initialConnectionErrors] = useState(registry?.errorUpdateCount ?? 0)
+  const recovering = registry && registry.errorUpdateCount > initialConnectionErrors
   const loading =
-    registry?.isLoading ||
-    (!connection && status.isLoading) ||
-    lookup.isLoading ||
-    details.isLoading ||
-    (!knownName && list.isLoading)
+    !knownName &&
+    !recovering &&
+    (registry?.isLoading ||
+      (!connection && status.isLoading) ||
+      lookup.isLoading ||
+      details.isLoading ||
+      list.isLoading)
   const name = knownName || (loading ? "Loading title…" : `${kind === "movie" ? "Movie" : "TV"} · ${source} ${id}`)
   useEffect(() => {
     document.title = `${name} · curatebrr`
@@ -212,7 +216,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
               <span>In {connection.name}</span>
             </span>
           )}
-          {connection && (
+          {connection && !lookup.isLoading && (
             <button
               type="button"
               className={record || managed ? "btn" : "btn primary"}
@@ -282,6 +286,7 @@ function TitlePage({ kind }: { kind: CatalogTitle["kind"] }) {
             <QueryStatus pending={false} error={list.error} retry={list.refetch} />
             {record && (
               <RequestBlock
+                registry={registry}
                 lookupMissing={lookup.isSuccess && !title && record.connectionId === connection?.id}
                 record={record}
                 collection={info?.collection?.name}
