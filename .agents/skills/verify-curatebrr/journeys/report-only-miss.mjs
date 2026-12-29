@@ -108,6 +108,8 @@ export default async function ({ page, capture, navigate, api, upstream, assert,
   await shows("Confirmed", "A matching comparison returns the title to Confirmed")
   await capture("confirmed-again-1440", "Existing movie is Confirmed again")
 
-  const writes = upstream.requests().filter(r => r.method !== "GET" || r.path.endsWith("/refresh"))
-  assert.deepEqual(writes, [], "Report only sends nothing")
+  // Discord gets one summary per server after its first comparison, with or without Report only.
+  const summary = r => r.path.startsWith("/discord/") && r.body.includes("First-run summary")
+  const writes = upstream.requests().filter(r => (r.method !== "GET" || r.path.endsWith("/refresh")) && !summary(r))
+  assert.deepEqual(writes, [], "Report only sends no refresh")
 }

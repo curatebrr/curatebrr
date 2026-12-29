@@ -29,7 +29,7 @@ Preconditions:
 - **Rejected refresh.** `upstream.route("POST /silo/api/v2/scan", 403, {...})`, click the card's `Refresh now`, then the dialog's `Refresh now`. `POST /api/mismatches/<id>/refresh` answers 502, the dialog shows one `alert`, and `GET /api/mismatches` still lists the title.
 - **Refresh.** `upstream.clearRoutes()`, click the dialog's `Refresh now` again. The response is 202, the dialog hides, and the stub records exactly one more `POST /silo/api/v2/scan` with body `{"path":"/server/library/Movies/Dune Part Two"}`.
 - **Check now.** Click button `Check now`. `POST /api/compare` answers 202, the stub records `GET /silo/api/v2/catalog`, `GET /api/mismatches` returns a non-null `lastCompare`, and no new scan appears.
-- **Report only.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive report-only-miss`. It ends `PASSED report-only-miss` with six captures. Existing movie goes from Confirmed to Mismatch and back on Silo and Plex Video, stays Confirmed through a 503 from both catalogs, and the stub records only GET requests.
+- **Report only.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive report-only-miss`. It ends `PASSED report-only-miss` with six captures. Existing movie goes from Confirmed to Mismatch and back on Silo and Plex Video, stays Confirmed through a 503 from both catalogs, and the stub records no write to a media server or arr. Discord receives only the first-run summaries.
 - **Proof.** The drive's `report.json` lists the two scans (403 then 202) and the catalog reads in `upstreamRequests`.
 
 ## Gotchas
