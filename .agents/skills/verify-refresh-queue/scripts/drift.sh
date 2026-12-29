@@ -32,8 +32,10 @@ covered=(
   internal/store/refresh.go
   internal/store/health.go
   internal/store/held.go
+  internal/store/album_work.go
   internal/store/delivery.go
   internal/store/migrations/0056_refresh_delivery_receipts.sql
+  internal/store/migrations/0058_owed_albums.sql
   internal/store/confirmation.go
 )
 
@@ -56,6 +58,7 @@ internal/dispatch/dispatch.go refreshServer: calls HoldPendingRefresh
 internal/dispatch/dispatch.go refreshServer: calls RecordRetrySent
 internal/dispatch/manual.go retireUnsentHeld: calls CompleteHeldRefresh
 internal/dispatch/passes.go passFolder: calls AdvanceConfirmation
+internal/store/album_work.go creditAlbums: UPDATE refresh_pending
 internal/store/compare.go SaveLibraryCompare: DELETE FROM refresh_held
 internal/store/compare.go SaveLibraryCompare: UPDATE refresh_held
 internal/store/compare.go SaveLibraryCompare: UPDATE refresh_pending

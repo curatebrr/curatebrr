@@ -34,7 +34,14 @@ func (w RefreshWork) record(ctx context.Context, tx *sql.Tx, server Connection, 
 		if err != nil {
 			return err
 		}
-		if rev := current.destinationRevision(server.ID); rev == "" || rev != row.destinationRevision(server.ID) {
+		rev := current.destinationRevision(server.ID)
+		if rev == "" {
+			continue
+		}
+		if rev != row.destinationRevision(server.ID) {
+			if err := current.creditAlbums(ctx, tx, server.ID, row); err != nil {
+				return err
+			}
 			continue
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_delivery_receipts

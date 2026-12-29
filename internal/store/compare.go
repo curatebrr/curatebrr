@@ -404,7 +404,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND compare_only = FALSE`, server.ID, r.Folder).Scan(&sharedHold); err != nil {
 				return err
 			}
-			if err := mergeHeldRefresh(ctx, tx, server.ID, r.Folder, s.now()); err != nil {
+			if err := mergeHeldRefresh(ctx, tx, server.ID, r.Folder, s.now(), nil); err != nil {
 				return err
 			}
 			if sharedHold == 0 {
@@ -445,7 +445,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM refresh_pending WHERE connection_id = ? AND folder = ? AND compare_only = FALSE`, r.ConnectionID, r.Folder).Scan(&ordinary); err != nil {
 				return err
 			}
-			if err := s.queueFolder(ctx, tx, rt, r.ConnectionID, r.Folder, at); err != nil {
+			if err := s.queueFolder(ctx, tx, rt, r.ConnectionID, r.Folder, "", at); err != nil {
 				return err
 			}
 			if ordinary == 0 {

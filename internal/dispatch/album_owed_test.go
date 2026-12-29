@@ -28,6 +28,7 @@ type owedFixture struct {
 	down   bool
 	sends  int
 	reads  []string
+	onSend func()
 }
 
 func newOwedFixture(t *testing.T) *owedFixture {
@@ -83,6 +84,10 @@ func (f *owedFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	if r.Method == http.MethodPost {
 		if r.URL.Host == "silo.invalid" {
 			f.sends++
+			if during := f.onSend; during != nil {
+				f.onSend = nil
+				during()
+			}
 		}
 		return recoveryResponse(http.StatusAccepted, ""), nil
 	}
@@ -212,5 +217,163 @@ func TestPausedAlbumChecksOnlyWhatIsOwed(t *testing.T) {
 				})
 			}
 		}
+	}
+}
+
+func TestReplacedLidarrDropsPendingAlbum(t *testing.T) {
+	f := newOwedFixture(t)
+	f.album(t, f.music, "b1")
+	f.setPaused(true)
+	f.replace(t, "replacement")
+	f.album(t, f.music, "b2")
+	f.setPaused(false)
+	for range 2 {
+		require.NoError(t, f.dispatch(t))
+	}
+	require.Zero(t, f.sends, "work never held by the server ends with its installation")
+	require.Empty(t, f.reads)
+	f.settled(t)
+}
+
+func TestOwedAlbumInSharedFolder(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		for _, tc := range []struct {
+			name  string
+			setup func(*testing.T, *owedFixture)
+			reads []string
+			want  int
+		}{
+			{"paid album from another Lidarr", func(t *testing.T, f *owedFixture) {
+				f.album(t, f.lidarr(t, "other"), "a")
+				require.NoError(t, f.dispatch(t))
+				f.album(t, f.music, "b")
+				f.remove(f.music, "b")
+			}, []string{"music/b"}, 1},
+			{"same album owed by both and one remains", func(t *testing.T, f *owedFixture) {
+				other := f.lidarr(t, "other")
+				f.album(t, f.music, "b")
+				f.album(t, other, "b")
+				f.remove(f.music, "b")
+			}, nil, 1},
+			{"video still current", func(t *testing.T, f *owedFixture) {
+				f.importTitle(t)
+				f.album(t, f.music, "b")
+				f.remove(f.music, "b")
+			}, []string{}, 1},
+		} {
+			name := "pending/" + tc.name
+			if held {
+				name = "held/" + tc.name
+			}
+			t.Run(name, func(t *testing.T) {
+				f := newOwedFixture(t)
+				tc.setup(t, f)
+				f.setPaused(true)
+				if held {
+					require.NoError(t, f.dispatch(t))
+				}
+				f.setPaused(false)
+				for range 2 {
+					require.NoError(t, f.dispatch(t))
+				}
+				require.Equal(t, tc.want, f.sends)
+				if tc.reads != nil {
+					require.ElementsMatch(t, tc.reads, f.reads)
+				}
+				f.settled(t)
+			})
+		}
+	}
+}
+
+// An import can replace the queue row while the server is still answering for
+// the album before it. The answer pays for that album and not for the new one.
+func TestAnswerPaysOnlyForAlbumsItCovered(t *testing.T) {
+	for _, tc := range []struct {
+		name, during, remove string
+		want                 int
+	}{
+		{"new album removed", "b", "b", 1},
+		{"new album present", "b", "", 2},
+		{"same album imported again", "a", "", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwedFixture(t)
+			f.album(t, f.music, "a")
+			f.onSend = func() { f.album(t, f.music, tc.during) }
+			require.NoError(t, f.dispatch(t))
+			require.Equal(t, 1, f.sends)
+			f.setPaused(true)
+			f.remove(f.music, tc.remove)
+			f.setPaused(false)
+			for range 2 {
+				require.NoError(t, f.dispatch(t))
+			}
+			require.Equal(t, tc.want, f.sends)
+			require.Equal(t, []string{"music/" + tc.during}, f.reads)
+			f.settled(t)
+		})
+	}
+}
+
+// v0.2.3 stopped at schema 57. Its rows name the source but not the albums.
+func TestUpgradeKeepsAlbumWithoutDetail(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		held, replaced bool
+		removed        []string
+		importedAfter  string
+		removedAfter   string
+		unavailable    bool
+		want           int
+	}{
+		{name: "held album present", held: true, want: 1},
+		{name: "pending album present", want: 1},
+		{name: "held albums all removed", held: true, removed: []string{"a", "b"}},
+		{name: "pending albums all removed", removed: []string{"a", "b"}},
+		{name: "held album unavailable", held: true, unavailable: true, want: 1},
+		{name: "held for a replaced Lidarr", held: true, replaced: true, removed: []string{"b2"}, want: 1},
+		{name: "pending gains an album that is removed", importedAfter: "c", removedAfter: "c", want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOwedFixture(t)
+			f.album(t, f.music, "a")
+			require.NoError(t, f.dispatch(t))
+			f.album(t, f.music, "b")
+			f.setPaused(true)
+			if tc.held {
+				require.NoError(t, f.dispatch(t))
+			}
+			if tc.replaced {
+				f.replace(t, "replacement")
+				f.album(t, f.music, "b2")
+			}
+			require.NoError(t, f.db.Close())
+			storetest.DowngradeTo57(t, f.dbPath)
+			var err error
+			f.db, err = storetest.Open(t.Context(), f.dbPath, store.WithClock(func() time.Time { return f.now }))
+			require.NoError(t, err)
+			for _, id := range tc.removed {
+				f.remove(f.music, id)
+			}
+			f.setPaused(false)
+			if tc.importedAfter != "" {
+				f.album(t, f.music, tc.importedAfter)
+				f.setPaused(true)
+				f.remove(f.music, tc.removedAfter)
+				f.setPaused(false)
+			}
+			if tc.unavailable {
+				f.down = true
+				require.Error(t, f.dispatch(t))
+				require.Equal(t, 1, f.sends)
+				f.down = false
+			}
+			for range 2 {
+				require.NoError(t, f.dispatch(t))
+			}
+			require.Equal(t, 1+tc.want, f.sends)
+			f.settled(t)
+		})
 	}
 }

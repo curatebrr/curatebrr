@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -79,7 +80,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 			if err := writeArrEvent(ctx, tx, source.ID, event.Key, event); err != nil {
 				return err
 			}
-			if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Date); err != nil {
+			if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Key, event.Date); err != nil {
 				return err
 			}
 			continue
@@ -101,7 +102,7 @@ func (s *Store) SaveLidarrWebhook(ctx context.Context, source Connection, event 
 			event.Date.UTC().Format(time.RFC3339Nano), string(event.Payload), source.ID, event.Key); err != nil {
 			return err
 		}
-		if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Date); err != nil {
+		if err := s.queueFolder(ctx, tx, rt, source.ID, folder, event.Key, event.Date); err != nil {
 			return err
 		}
 	}
@@ -144,43 +145,61 @@ func migrateLidarrAlbumEvents(ctx context.Context, tx *sql.Tx) error {
 	return nil
 }
 
-// LidarrActivity identifies the current source of an album folder, including
-// old holds created before per-connection feature settings existed.
+// LidarrActivity is one Lidarr event to recheck before refreshing its folder.
 type LidarrActivity struct {
 	ConnectionID, Kind, Album, Artist string
 	At                                time.Time
+	key                               string
 }
 
-// LidarrActivities reads only the current installation's folder events.
-func (s *Store) LidarrActivities(ctx context.Context, folder string) ([]LidarrActivity, error) {
+// OwedAlbums reads the events behind owed work in a folder. It returns false
+// when the refresh stays due without a recheck. That happens once a source is
+// removed or replaced, because no current Lidarr can answer for its albums.
+// Work that names no source falls back to every event in the folder.
+func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) ([]LidarrActivity, bool, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT c.id,c.arr_generation,e.event_key,e.event_type,e.occurred_at,e.payload
  FROM connections c CROSS JOIN arr_events e
  WHERE c.kind='lidarr' AND e.connection_id=c.id AND e.title_key=?`, folder)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer rows.Close()
 	var events []LidarrActivity
 	for rows.Next() {
 		var e LidarrActivity
 		var generation int64
-		var key, date, payload string
-		if err := rows.Scan(&e.ConnectionID, &generation, &key, &e.Kind, &date, &payload); err != nil {
-			return nil, err
+		var date, payload string
+		if err := rows.Scan(&e.ConnectionID, &generation, &e.key, &e.Kind, &date, &payload); err != nil {
+			return nil, false, err
+		}
+		if len(owed) > 0 && !owed[e.ConnectionID].covers(e.key) {
+			continue
 		}
 		var imp lidarrImport
 		if err := json.Unmarshal([]byte(payload), &imp); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		e.Album, e.Artist = imp.Album.MBId, imp.Artist.MBId
-		if lidarrEventKey(generation, e.Kind, folder, e.Album) != key {
-			continue
+		if lidarrEventKey(generation, e.Kind, folder, e.Album) != e.key {
+			return nil, false, nil
 		}
 		e.At, err = time.Parse(time.RFC3339Nano, date)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		events = append(events, e)
 	}
-	return events, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	for source, keys := range owed {
+		for key := range keys {
+			if !slices.ContainsFunc(events, func(e LidarrActivity) bool {
+				return e.ConnectionID == source && (key == unknownAlbums || key == e.key)
+			}) {
+				return nil, false, nil
+			}
+		}
+	}
+	return events, len(events) > 0, nil
 }

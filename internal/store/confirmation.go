@@ -781,7 +781,7 @@ func (s *Store) AdvanceConfirmation(ctx context.Context, previous, next RefreshC
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM refresh_held WHERE server_id = ? AND folder = ? AND retry = FALSE", next.ServerID, next.Folder).Scan(&ordinaryHold); err != nil {
 			return false, err
 		}
-		if err := mergeHeldRefresh(ctx, tx, next.ServerID, next.Folder, next.RetryAt); err != nil {
+		if err := mergeHeldRefresh(ctx, tx, next.ServerID, next.Folder, next.RetryAt, nil); err != nil {
 			return false, err
 		}
 		if ordinaryHold == 0 {

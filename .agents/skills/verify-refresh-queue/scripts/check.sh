@@ -31,7 +31,7 @@ fi
 # tlc DIR CFG prints TLC's output for the model under DIR/CFG.
 tlc() {
   local dir=$1 cfg=$2 module=RefreshQueue
-  if [[ $cfg == Destinations.cfg ]]; then module=Destinations; fi
+  if [[ $cfg == Destinations.cfg || $cfg == Albums.cfg ]]; then module=${cfg%.cfg}; fi
   local opts=(-XX:+UseParallelGC tlc2.TLC -workers auto -cleanup -config "$cfg" "$module.tla")
   if command -v java >/dev/null && java -version 2>&1 | grep -qE 'version "(1[1-9]|[2-9][0-9])'; then
     local states
@@ -65,7 +65,7 @@ fi
 
 status=0
 names=("$@")
-[ ${#names[@]} -eq 0 ] && names=(Destinations Pause Safety TwoServers Liveness)
+[ ${#names[@]} -eq 0 ] && names=(Albums Destinations Pause Safety TwoServers Liveness)
 for name in "${names[@]}"; do
   check "$model" "$name" || status=1
 done

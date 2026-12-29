@@ -13,6 +13,22 @@ CHECK = HERE / "scripts" / "check.sh"
 
 # name, config, property TLC must report, code break, model text, replacement
 MUTANTS = [
+    ("newest-album-only", "Albums", "NoLostAlbum",
+     "a new import forgets the unpaid albums already queued for the folder",
+     r"/\ pending' = Merge(pending, new)", r"/\ pending' = new"),
+    ("replacement-answers-for-old-album", "Albums", "NoLostAlbum",
+     "a replacement Lidarr is asked about the earlier installation's album",
+     "Verifiable(d) == d[1] = gen", "Verifiable(d) == TRUE"),
+    ("replacement-drops-hold", "Albums", "NoLostAlbum",
+     "replacing Lidarr discards work a media server already holds",
+     "/\\ UNCHANGED <<paused, imports, present, held, flight, paid, gap, pauses, restarted>>",
+     "/\\ held' = {} /\\ UNCHANGED <<paused, imports, present, flight, paid, gap, pauses, restarted>>"),
+    ("replacement-revives-pending", "Albums", "NoRevivedAlbum",
+     "replacing Lidarr keeps pending work from the earlier installation",
+     "/\\ gen = 1 /\\ gen' = 2\n    /\\ pending' = {}", "/\\ gen = 1 /\\ gen' = 2\n    /\\ pending' = pending"),
+    ("keep-paid-album", "Albums", "NoPaidAlbum",
+     "an import during a request keeps the albums its answer covered",
+     r"pending' = pending \ flight", r"pending' = IF pending \subseteq flight THEN {} ELSE pending"),
     ("rehold-after-fallback", "Destinations", "KeepReceipt",
      "a deferred rename fallback erases the accepted old folder receipt",
      "delivered' = delivered", "delivered' = IF defer THEN [delivered EXCEPT ![\"A\"] = 0] ELSE delivered"),
@@ -99,7 +115,7 @@ def main() -> int:
     for name, config, prop, code_break, old, new in MUTANTS:
         if only and name not in only:
             continue
-        module = "Destinations.tla" if config == "Destinations" else "RefreshQueue.tla"
+        module = f"{config}.tla" if config in ("Albums", "Destinations") else "RefreshQueue.tla"
         source = (MODEL / module).read_text()
         if source.count(old) != 1:
             print(f"MUTANT {name}: its model text is gone; update it to the current model")

@@ -104,23 +104,12 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 	return valid, nil
 }
 
-func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string, sources []string) (bool, error) {
-	events, err := s.db.LidarrActivities(ctx, folder)
-	if err != nil || len(events) == 0 {
+func (s *Service) musicDue(ctx context.Context, rt store.RuntimeHistory, server store.Connection, folder string, owed store.AlbumWork) (bool, error) {
+	events, known, err := s.db.OwedAlbums(ctx, folder, owed)
+	if err != nil || !known {
 		return true, err
 	}
-	// A held refresh belongs to the media server. Removing or replacing
-	// Lidarr leaves no current album to recheck for that source, even
-	// when another installation still reports events in the same folder.
-	for _, id := range sources {
-		if !slices.ContainsFunc(events, func(e store.LidarrActivity) bool { return e.ConnectionID == id }) {
-			return true, nil
-		}
-	}
 	for _, event := range events {
-		if len(sources) > 0 && !slices.Contains(sources, event.ConnectionID) {
-			continue
-		}
 		if !rt.Allows(groups.Refreshes, event.ConnectionID) {
 			return false, store.ErrPaused
 		}

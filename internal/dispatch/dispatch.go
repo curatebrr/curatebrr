@@ -28,8 +28,8 @@ type Store interface {
 	RuntimeHistory(context.Context) (store.RuntimeHistory, error)
 	health.Store
 	RecordPlexGUIDs(context.Context, string, []store.PlexGUID, time.Time) error
-	LidarrActivities(context.Context, string) ([]store.LidarrActivity, error)
-	PendingMusicSources(context.Context, store.Connection, []store.PendingRefresh) ([]string, error)
+	OwedAlbums(context.Context, string, store.AlbumWork) ([]store.LidarrActivity, bool, error)
+	PendingAlbums(context.Context, store.Connection, []store.PendingRefresh) (store.AlbumWork, error)
 	PendingReceipt(context.Context, store.Connection, []store.PendingRefresh) (*store.RefreshReceipt, error)
 	RecordUIRefreshSent(context.Context, store.Connection, string, time.Time, bool) error
 	PendingRefreshes(context.Context) ([]store.PendingRefresh, error)
@@ -448,14 +448,14 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	if len(targets) == 0 {
-		sources, err := s.db.PendingMusicSources(ctx, connection, owed)
+		albums, err := s.db.PendingAlbums(ctx, connection, owed)
 		if err != nil {
 			return serverResult{storageErr: err}
 		}
-		if before != 0 && len(sources) == 0 {
+		if before != 0 && len(albums) == 0 {
 			return serverResult{}
 		}
-		due, err := s.musicDue(ctx, rt, connection, group.folder, sources)
+		due, err := s.musicDue(ctx, rt, connection, group.folder, albums)
 		if err != nil {
 			return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 		}
@@ -637,10 +637,10 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 		return err, nil
 	}
 	if len(targets) == 0 {
-		if before != 0 && len(h.MusicSources) == 0 {
+		if before != 0 && len(h.Albums) == 0 {
 			return nil, s.retireUnsentHeld(ctx, c, h)
 		}
-		due, err := s.musicDue(ctx, rt, c, h.Folder, h.MusicSources)
+		due, err := s.musicDue(ctx, rt, c, h.Folder, h.Albums)
 		if errors.Is(err, store.ErrPaused) {
 			return nil, nil
 		}
