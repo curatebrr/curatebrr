@@ -9,6 +9,7 @@ Mismatches lists titles whose file on a media server still differs from the arr 
 - `mm-refresh-rejected` keeps the mismatch and shows one alert when the server rejects the refresh.
 - `mm-refresh` refreshes the folder on Silo and Plex or the changed files on Jellyfin and Emby. The dialog closes on success.
 - `mm-check-now` reads the server catalog through its API, stores the compare time and sends no refresh.
+- `mm-report-only` lists a confirmed file that later disappears from the server. The event log keeps the earlier Confirmed entry, an outage changes nothing, and the title returns to Confirmed once a comparison matches again. Report only sends no refresh at any point.
 
 ## How to get to it (user POV)
 
@@ -28,10 +29,12 @@ Preconditions:
 - **Rejected refresh.** `upstream.route("POST /silo/api/v2/scan", 403, {...})`, click the card's `Refresh now`, then the dialog's `Refresh now`. `POST /api/mismatches/<id>/refresh` answers 502, the dialog shows one `alert`, and `GET /api/mismatches` still lists the title.
 - **Refresh.** `upstream.clearRoutes()`, click the dialog's `Refresh now` again. The response is 202, the dialog hides, and the stub records exactly one more `POST /silo/api/v2/scan` with body `{"path":"/server/library/Movies/Dune Part Two"}`.
 - **Check now.** Click button `Check now`. `POST /api/compare` answers 202, the stub records `GET /silo/api/v2/catalog`, `GET /api/mismatches` returns a non-null `lastCompare`, and no new scan appears.
+- **Report only.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive report-only-miss`. It ends `PASSED report-only-miss` with six captures. Existing movie goes from Confirmed to Mismatch and back on Silo and Plex Video, stays Confirmed through a 503 from both catalogs, and the stub records only GET requests.
 - **Proof.** The drive's `report.json` lists the two scans (403 then 202) and the catalog reads in `upstreamRequests`.
 
 ## Gotchas
 
+- A media server added after the seed has no comparison yet, so the app compares it on its next minute tick. `fixture digest-native-links` adds Plex Video. Route a matching catalog before relying on its Confirmed state.
 - The first Check now on a fresh instance sends a Discord "First-run summary" per media server to the stub. That is expected, not a leak.
 - Check now compares against the stub's empty Silo catalog, so stored mismatch state can change after it; run refresh checks before it.
 - On a phone the card's `Refresh now` and the dialog's `Refresh now` share a name. Scope the second to `getByRole("dialog")`.
