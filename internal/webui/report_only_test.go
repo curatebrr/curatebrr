@@ -560,3 +560,54 @@ func TestReportOnlyShowsPassMissAfterLibraryEdit(t *testing.T) {
 		})
 	}
 }
+
+// A rename is confirmed only once the server drops the old path too.
+func TestRenamedFileIsNotConfirmedWhileOldPathRemains(t *testing.T) {
+	const renamed = "/Media/Test/three.mkv"
+	for _, kind := range []string{"plex", "silo"} {
+		t.Run(kind, func(t *testing.T) {
+			f := confirmed(t, kind)
+			f.title.Files = []store.ArrFile{{Path: renamed, Size: 12}, {Path: confirmedTwo, Size: 20}}
+			event := store.ArrEvent{Type: "movieFileRenamed", Date: f.at.Add(4 * time.Minute), TitleID: 1, TitleKey: f.title.Key, HistoryID: 2, Payload: []byte(`{"data":{"sourcePath":"/Media/Test/one.mkv","path":"/Media/Test/three.mkv"}}`)}
+			require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, event.Date, []store.ArrEvent{event}, []store.ArrTitle{f.title}, false))
+			pending, err := f.db.PendingRefreshes(t.Context())
+			require.NoError(t, err)
+			targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+			require.NoError(t, err)
+			require.Len(t, targets, 1)
+			require.Equal(t, []string{confirmedOne}, targets[0].Absent)
+			require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, event.Date, false))
+			require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+			passes, err := f.db.PendingConfirmations(t.Context())
+			require.NoError(t, err)
+			require.Len(t, passes, 1)
+			missed := passes[0]
+			missed.State, missed.FinishedAt, missed.Seen = store.ConfirmationMismatch, f.at.Add(7*time.Minute), []store.ArrFile{{Path: confirmedOne, Size: 12}, {Path: confirmedTwo, Size: 20}}
+			saved, err := f.db.AdvanceConfirmation(t.Context(), passes[0], missed)
+			require.NoError(t, err)
+			require.True(t, saved)
+
+			f.reportOnly(t, true)
+			f.editLibraries(t)
+			state := func() (states []string) {
+				var detail struct{ Rows []struct{ State string } }
+				f.get(t, "/titles/movie/42/refresh", &detail)
+				for _, row := range detail.Rows {
+					states = append(states, row.State)
+				}
+				return states
+			}
+			f.compare(t, 10*time.Minute, confirmedTwo)
+			require.Equal(t, []string{"Mismatch"}, state())
+			both := []store.LibraryFile{{LibraryID: "library", Path: renamed, Size: 12}, {LibraryID: "library", Path: confirmedTwo, Size: 20}, {LibraryID: "library", Path: confirmedOne, Size: 12}}
+			f.save(t, 15*time.Minute, store.CompareSource{Titles: []store.ArrTitle{f.title}}, both)
+			require.NotContains(t, state(), "Confirmed")
+			f.compare(t, 20*time.Minute, confirmedTwo)
+			require.Equal(t, []string{"Mismatch"}, state())
+			f.compare(t, 25*time.Minute, renamed, confirmedTwo)
+			require.Equal(t, []string{"Confirmed"}, state())
+			f.save(t, 30*time.Minute, store.CompareSource{Titles: []store.ArrTitle{f.title}}, both)
+			require.Equal(t, []string{"Unknown"}, state())
+		})
+	}
+}

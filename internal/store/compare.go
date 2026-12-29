@@ -704,6 +704,9 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		}
 		seen = append(seen, ArrFile{Path: name, Size: size})
 	}
+	if slices.ContainsFunc(earlier.Absent, func(old string) bool { return !catalog.gone(server, old, seen) }) {
+		result = evidence.Missing
+	}
 	switch {
 	case result == evidence.Unknown:
 		r.ServerRevision, r.LibraryID = server.Revision, library
@@ -723,6 +726,21 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		earlier.MarkConfirmed(at.UTC())
 	}
 	return earlier, true
+}
+
+// gone reports whether a selected library no longer lists old or anything under
+// it, apart from the files that replaced it.
+func (c ConfirmationCatalog) gone(server Connection, old string, current []ArrFile) bool {
+	name := server.Mapping.Apply(old)
+	if server.VideoLibrary(name) == "" {
+		return false
+	}
+	for listed := range c.Sizes {
+		if withinFolder(listed.Path, name) && !slices.ContainsFunc(current, func(f ArrFile) bool { return path.Clean(f.Path) == listed.Path }) {
+			return false
+		}
+	}
+	return true
 }
 
 func comparedCatalog(sources []CompareSource, files []LibraryFile) ConfirmationCatalog {
