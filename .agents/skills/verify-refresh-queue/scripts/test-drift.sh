@@ -50,13 +50,16 @@ type queue interface {
 func viaHelper() { _ = mergeHeldRefresh(ctx, tx, "silo", "/m/Film", now) }
 
 func viaPass() { _, _ = db.AdvanceConfirmation(ctx, previous, next) }
+
+func viaSettings() { _ = cancelCompareReservations(ctx, tx) }
 GO
 expect "one-line, split, lowercase and OR REPLACE writers, a helper call, no interface method" \
   "$tmp/writer.go oneLine: DELETE FROM refresh_pending
 $tmp/writer.go split: DELETE FROM refresh_held
 $tmp/writer.go lower: INSERT OR REPLACE INTO refresh_pending
 $tmp/writer.go viaHelper: calls mergeHeldRefresh
-$tmp/writer.go viaPass: calls AdvanceConfirmation" \
+$tmp/writer.go viaPass: calls AdvanceConfirmation
+$tmp/writer.go viaSettings: calls cancelCompareReservations" \
   "$(bash "$drift" --scan "$tmp/writer.go")"
 
 printf 'UPDATE refresh_held\n  SET retry = FALSE;\n' >"$tmp/0099_reset.sql"
