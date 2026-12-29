@@ -585,6 +585,12 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 		if r.Origin == "compare" {
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
 				if r.Earlier != nil && state != ConfirmationMismatch {
+					// A comparison supplied this proof, so it ends with the files.
+					renewed := r
+					renewed.Earlier = &r
+					if settled, read := renewed.settleConfirmation(server, catalog(), at); read && settled.TargetRevision == "" {
+						retired = append(retired, key)
+					}
 					continue
 				}
 				expected, seen := unresolvedFiles(sources, r)

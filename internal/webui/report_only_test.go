@@ -440,17 +440,36 @@ func TestReportOnlyTurnedOnWhileRepairWaits(t *testing.T) {
 
 // Once the arr drops the title, no comparison can vouch for its old files.
 func TestRenewedConfirmationIsHistoryAfterTitleRemoval(t *testing.T) {
-	for _, kind := range []string{"plex", "silo"} {
-		t.Run(kind, func(t *testing.T) {
-			f := confirmed(t, kind)
+	for _, tc := range []struct{ kind, gone string }{
+		{"plex", "missed first"}, {"plex", "title"}, {"plex", "files"},
+		{"silo", "missed first"}, {"silo", "title"}, {"silo", "files"},
+	} {
+		t.Run(tc.kind+"/"+tc.gone, func(t *testing.T) {
+			f := confirmed(t, tc.kind)
 			f.reportOnly(t, true)
 			f.editLibraries(t)
 			f.compare(t, 10*time.Minute, confirmedOne)
 			f.compare(t, 15*time.Minute, confirmedOne, confirmedTwo)
 			f.shows(t, "Confirmed")
-			f.compare(t, 20*time.Minute, confirmedOne)
-			f.shows(t, "Mismatch")
-			f.save(t, 25*time.Minute, store.CompareSource{}, nil)
+			// Another match keeps it current.
+			f.compare(t, 16*time.Minute, confirmedOne, confirmedTwo)
+			f.shows(t, "Confirmed")
+			unreadable := f.title
+			unreadable.Files, unreadable.FilesUnavailable = nil, true
+			f.save(t, 17*time.Minute, store.CompareSource{Titles: []store.ArrTitle{unreadable}}, nil)
+			f.shows(t, "Confirmed")
+			switch tc.gone {
+			case "files":
+				f.title.Files = nil
+				f.compare(t, 25*time.Minute)
+				f.shows(t, "Unknown")
+			case "missed first":
+				f.compare(t, 20*time.Minute, confirmedOne)
+				f.shows(t, "Mismatch")
+				f.save(t, 25*time.Minute, store.CompareSource{}, nil)
+			default:
+				f.save(t, 25*time.Minute, store.CompareSource{}, nil)
+			}
 			var list activity
 			f.get(t, "/ui/activity", &list)
 			require.Len(t, list.Items, 1)
