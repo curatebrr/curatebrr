@@ -667,11 +667,12 @@ func (s *Store) visibleConfirmations(ctx context.Context, rt Runtime, query stri
 	comparison, confirmation := rt.Option(groups.Refreshes, groups.Comparison), rt.Option(groups.Refreshes, groups.Confirmation)
 	rows, err := s.refreshConfirmations(ctx, query+`
  AND (r.origin <> 'compare' OR r.target_revision <> '' OR r.state = 'confirmed')
- AND (r.state='sent' OR CASE WHEN r.origin='compare' THEN ? OR (? AND json_extract(r.record,'$.Earlier') IS NOT NULL) ELSE ? END)
- ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`, append(args, comparison, confirmation, confirmation)...)
+ AND (r.state='sent' OR CASE WHEN r.origin='compare' THEN ? ELSE ? END)
+ ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`, append(args, comparison || confirmation, confirmation)...)
 	if err != nil || comparison {
 		return rows, err
 	}
+	rows = slices.DeleteFunc(rows, func(r RefreshConfirmation) bool { return r.Origin == "compare" && r.Earlier == nil })
 	// The title still has its earlier confirmation, but the option that
 	// explains its current state is off.
 	for i := range rows {
