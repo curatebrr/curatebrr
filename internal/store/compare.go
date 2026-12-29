@@ -570,10 +570,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 		key := compareKey{r.ConnectionID, r.Folder, r.TitleID}
 		if revision == "" || r.ServerRevision != server.Revision {
 			// The hold still owes a reserved refresh after an edit.
-			if state == ConfirmationPending && r.Origin == "compare" {
-				continue
-			}
-			if revision != "" && r.Origin == "compare" {
+			if revision != "" && r.Origin == "compare" && state == ConfirmationMismatch {
 				retireComparison(key, r)
 			}
 			// An edited server cannot supply current proof. A state-only
@@ -703,6 +700,7 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 	case earlier.ServerRevision != server.Revision:
 		earlier.Earlier = r.Earlier
 		earlier.carryConfirmedFiles(*r.Earlier)
+		earlier.Origin = "compare"
 		earlier.ServerRevision, earlier.LibraryID, earlier.Seen = server.Revision, library, seen
 		earlier.FirstSentAt, earlier.RetryAt, earlier.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}
 		earlier.MarkConfirmed(at.UTC())

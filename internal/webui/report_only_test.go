@@ -198,12 +198,21 @@ func TestReportOnlyShowsConfirmedFileThatDisappears(t *testing.T) {
 				require.NoError(t, err)
 				if edited {
 					require.Equal(t, f.server.Revision, restored[0].ServerRevision)
+					require.Equal(t, "compare", restored[0].Origin, "the comparison is the source of the new confirmation")
 					require.Equal(t, original[0].FinishedAt, restored[0].ConfirmedAt(f.title.Files[0]))
 				} else {
 					require.Equal(t, original, restored)
 				}
+				if edited {
+					f.compare(t, 35*time.Minute, confirmedOne, confirmedTwo)
+					f.shows(t, "Confirmed")
+					f.editLibraries(t)
+				}
 				f.compare(t, 40*time.Minute, confirmedTwo)
 				f.shows(t, "Mismatch")
+				f.logs(t, true)
+				f.compare(t, 50*time.Minute, confirmedOne, confirmedTwo)
+				f.shows(t, "Confirmed")
 				f.logs(t, true)
 				f.idle(t)
 			})
