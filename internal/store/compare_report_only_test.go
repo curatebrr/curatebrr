@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package store_test
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/groups"
+	"github.com/curatebrr/curatebrr/internal/store"
+)
+
+// sentFixture is one import delivered to Silo, before any confirmation pass.
+type sentFixture struct {
+	compareFixture
+	sent store.RefreshConfirmation
+}
+
+func newSentFixture(t *testing.T) sentFixture {
+	t.Helper()
+	f := sentFixture{compareFixture: newCompareFixture(t)}
+	f.at = f.db.RequestTime()
+	f.deliver(t, 1)
+	rows, err := f.db.PendingConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	f.sent = rows[0]
+	return f
+}
+
+func (f sentFixture) importFile(t *testing.T, id int64) {
+	t.Helper()
+	event := store.ArrEvent{Type: "downloadFolderImported", Date: f.at, TitleID: 1, TitleKey: f.title.Key, HistoryID: id, Payload: []byte(`{"data":{"importedPath":"/media/Movies/One/one.mkv"}}`)}
+	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, f.at, []store.ArrEvent{event}, []store.ArrTitle{f.title}, false))
+}
+
+func (f sentFixture) deliver(t *testing.T, id int64) {
+	t.Helper()
+	f.importFile(t, id)
+	pending, err := f.db.PendingRefreshFolder(t.Context(), f.title.Path)
+	require.NoError(t, err)
+	targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.at, false))
+	require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+}
+
+func (f sentFixture) advance(t *testing.T, state store.ConfirmationState) store.RefreshConfirmation {
+	t.Helper()
+	next := f.sent
+	switch state {
+	case store.ConfirmationConfirmed:
+		next.Seen = next.Expected
+		next.MarkConfirmed(f.at.Add(time.Minute).UTC())
+	case store.ConfirmationRetry:
+		next.State, next.RetryAt = state, f.at.Add(time.Minute).UTC()
+	default:
+		next.State, next.FinishedAt = state, f.at.Add(time.Minute).UTC()
+	}
+	changed, err := f.db.AdvanceConfirmation(t.Context(), f.sent, next)
+	require.NoError(t, err)
+	require.True(t, changed)
+	return next
+}
+
+func (f sentFixture) reportOnly(t *testing.T, enabled bool) {
+	t.Helper()
+	settings, err := f.db.GroupSettings(t.Context())
+	require.NoError(t, err)
+	settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = enabled
+	require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+}
+
+func (f sentFixture) miss() store.RefreshConfirmation {
+	return store.RefreshConfirmation{Origin: "compare", LibraryID: "movies", Difference: store.ProvenMissing, ServerID: f.server.ID, ServerRevision: f.server.Revision,
+		ConnectionID: f.source.ID, SourceKind: "radarr", TitleID: f.title.ID, Title: f.title, Folder: f.title.Path, Expected: f.title.Files, State: store.ConfirmationMismatch, TargetRevision: "compare"}
+}
+
+func (f sentFixture) lose(t *testing.T, after time.Duration) {
+	t.Helper()
+	miss := f.miss()
+	miss.FinishedAt = f.at.Add(after).UTC()
+	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, nil, []store.RefreshConfirmation{miss}, false, f.at.Add(after), nil, ""))
+}
+
+func (f sentFixture) only(t *testing.T) store.RefreshConfirmation {
+	t.Helper()
+	rows, err := f.db.RefreshConfirmations(t.Context())
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	return rows[0]
+}
+
+func (f sentFixture) held(t *testing.T) []store.HeldRefresh {
+	t.Helper()
+	held, err := f.db.HeldRefreshes(t.Context())
+	require.NoError(t, err)
+	return held
+}
+
+func TestReportOnlyMissPreservesPassInProgress(t *testing.T) {
+	for _, state := range []store.ConfirmationState{store.ConfirmationPending, store.ConfirmationRetry} {
+		t.Run(string(state), func(t *testing.T) {
+			f := newSentFixture(t)
+			if state == store.ConfirmationRetry {
+				f.advance(t, state)
+			}
+			before, held := f.only(t), f.held(t)
+			f.reportOnly(t, true)
+			f.lose(t, time.Hour)
+			require.Equal(t, before, f.only(t))
+			require.Equal(t, held, f.held(t))
+		})
+	}
+}
+
+func TestReportOnlyMissAndOwnerReservation(t *testing.T) {
+	f := newSentFixture(t)
+	confirmed := f.advance(t, store.ConfirmationConfirmed)
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	id := store.UIRefreshTitleID(confirmed)
+	missed, err := f.db.ManualRefreshTarget(t.Context(), f.server.ID, id)
+	require.NoError(t, err)
+	require.Equal(t, store.ConfirmationMismatch, missed.State)
+	_, err = f.db.ResetMismatch(t.Context(), missed, time.Time{})
+	require.ErrorIs(t, err, store.ErrNotMismatch, "Report only accepts no owner refresh")
+	require.Empty(t, f.held(t))
+
+	f.reportOnly(t, false)
+	_, err = f.db.ResetMismatch(t.Context(), missed, time.Time{})
+	require.NoError(t, err)
+	reserved, held := f.only(t), f.held(t)
+	require.Equal(t, store.ConfirmationPending, reserved.State)
+	require.Len(t, held, 1)
+	for i, enabled := range []bool{true, false} {
+		f.reportOnly(t, enabled)
+		f.lose(t, time.Duration(2+i)*time.Hour)
+		require.Equal(t, reserved, f.only(t))
+		require.Equal(t, held, f.held(t))
+	}
+	pending, err := f.db.PendingRefreshes(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, pending)
+	restored, err := f.db.RestoreManualMismatch(t.Context(), f.server, held[0])
+	require.NoError(t, err)
+	require.True(t, restored)
+	require.Equal(t, missed, f.only(t), "a rejected refresh restores the reported miss")
+}
+
+// A delivery to the folder for another title must not start a new cycle here.
+func TestReportOnlyMissKeepsItsDeliveryReceipt(t *testing.T) {
+	f := newSentFixture(t)
+	f.advance(t, store.ConfirmationConfirmed)
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	missed := f.only(t)
+	require.Equal(t, store.ConfirmationMismatch, missed.State)
+	require.NoError(t, f.db.HoldRefresh(t.Context(), f.server, f.title.Path, f.at))
+	targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, nil)
+	require.NoError(t, err)
+	require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.at.Add(2*time.Hour), false))
+	require.Equal(t, missed, f.only(t))
+
+	f.deliver(t, 2)
+	require.Equal(t, store.ConfirmationPending, f.only(t).State, "a new import still starts its own cycle")
+}
+
+// A comparison that did not read the arr says nothing about its titles.
+func TestReportOnlyMissSurvivesPausedArr(t *testing.T) {
+	f := newSentFixture(t)
+	confirmed := f.advance(t, store.ConfirmationConfirmed)
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	missed := f.only(t)
+	require.Equal(t, store.ConfirmationMismatch, missed.State)
+	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), f.server, nil, nil, nil, false, f.at.Add(2*time.Hour), "", nil, ""))
+	require.Equal(t, missed, f.only(t))
+	require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.title}, f.firstFiles, nil, false, f.at.Add(3*time.Hour), nil, ""))
+	require.Equal(t, confirmed, f.only(t))
+}
+
+// The title left the arr, so nothing proves that its file came back.
+func TestReportOnlyMissWithoutProofOfReturnIsNotConfirmed(t *testing.T) {
+	f := newSentFixture(t)
+	f.advance(t, store.ConfirmationConfirmed)
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	require.NoError(t, f.save(t, f.server, nil, nil, nil, false, f.at.Add(2*time.Hour), nil, ""))
+	rt, err := f.db.Runtime(t.Context())
+	require.NoError(t, err)
+	rows, err := f.db.CurrentRefreshes(t.Context(), rt, store.QueueScope{}, false)
+	require.NoError(t, err)
+	for _, row := range rows {
+		require.True(t, row.Superseded || row.State != store.ConfirmationConfirmed, "%+v", row)
+	}
+	history, err := f.db.RefreshHistory(t.Context(), rt, f.source.ID, f.server.ID, f.title.Key)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	require.Equal(t, store.ConfirmationConfirmed, history[0].State)
+}
