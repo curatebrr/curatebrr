@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
 import type { GroupResponse } from "@/lib/groups"
 import { createAppRouter } from "@/router"
@@ -29,17 +29,19 @@ const responses: Record<string, unknown> = {
 function open(start: string, change: Change = () => undefined) {
   const groups = ownerGroups()
   change(groups.resolved)
-  const session = { active: true, groupsStatus: 200 }
+  const session = { active: true, groupsStatus: 200, status: Promise.resolve() }
   const reads: string[] = []
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0]
     reads.push(path)
-    if (path === "/auth/status")
+    if (path === "/auth/status") {
+      await session.status
       return Response.json({
         setupRequired: false,
         authenticated: session.active,
         groups: session.active ? groups : undefined,
       })
+    }
     if (path === "/auth/sign-in") {
       session.active = true
       return Response.json({ username: "owner" })
@@ -76,24 +78,32 @@ const missing =
     groups[group].options[option] = "needsSetup"
   }
 
-test.each<[string, Change, RegExp]>([
-  ["/activity", incomplete("refreshes", "confirmation", "comparison"), /^Choose Refreshes on an Arr/],
-  ["/mismatches", incomplete("refreshes", "confirmation", "comparison"), /^Choose Refreshes on an Arr/],
-  ["/requests?requestId=saved", incomplete("requests", "discover"), /^Choose Requests on a Radarr/],
-  ["/watching", incomplete("playback", "recording"), /^Choose Playback on a media server/],
-  ["/stats", incomplete("playback", "recording"), /^Choose Playback on a media server/],
-  ["/discover", missing("requests", "discover"), /^Use the TMDB API/],
-  [
-    "/servers",
-    ({ groups, ...resolved }) => {
-      groups.playback.state = groups.refreshes.state = "off"
-      groups.requests.options.availability = "needsSetup"
-      for (const id in resolved.recentlyAdded) delete resolved.recentlyAdded[id]
-      for (const { options } of Object.values(groups)) options.recentlyAdded = "off"
-    },
-    /^Select libraries on a media server used for Requests/,
-  ],
-])("%s names the missing setup of a selected group and starts none of its reads", async (path, change, hint) => {
+const recentlyAddedOnly: Change = ({ groups, recentlyAdded }) => {
+  groups.requests.state = groups.playback.state = "off"
+  groups.refreshes.state = "needsSetup"
+  for (const id in recentlyAdded) delete recentlyAdded[id]
+  for (const { options } of Object.values(groups)) options.recentlyAdded = "off"
+  groups.requests.options.discover = groups.requests.options.availability = "off"
+  groups.refreshes.options.recentlyAdded = "needsSetup"
+}
+const availabilityOnly: Change = resolved => {
+  recentlyAddedOnly(resolved)
+  const { requests, refreshes } = resolved.groups
+  requests.state = "ready"
+  requests.options.availability = "needsSetup"
+  refreshes.state = refreshes.options.recentlyAdded = "off"
+}
+
+test.each<[string, Change, RegExp, string]>([
+  ["/activity", incomplete("refreshes", "confirmation"), /^Choose Refreshes on an Arr/, "/api/ui/activity"],
+  ["/mismatches", incomplete("refreshes", "confirmation"), /^Choose Refreshes on an Arr/, "/api/mismatches"],
+  ["/requests?requestId=saved", incomplete("requests"), /^Choose Requests on a Radarr/, "/api/requests"],
+  ["/watching", incomplete("playback"), /^Choose Playback on a media server/, "/api/streams"],
+  ["/stats", incomplete("playback", "recording"), /^Choose Playback on a media server/, "/api/stats"],
+  ["/discover", missing("requests", "discover"), /^Use the TMDB API/, "/api/discover"],
+  ["/servers", availabilityOnly, /^Select libraries on a media server used for Requests/, "/api/servers"],
+  ["/?added=all", recentlyAddedOnly, /^Select Recently added and libraries on Plex or Silo/, "/api/recently-added"],
+])("%s names the missing setup of a selected group and starts none of its reads", async (path, change, hint, own) => {
   const { reads, router } = open(path, change)
   await screen.findByRole("heading", { level: 1, name: "Needs setup" })
   expect(screen.getByText(hint)).toBeTruthy()
@@ -101,8 +111,7 @@ test.each<[string, Change, RegExp]>([
   const button = screen.getAllByRole("link", { name: "Connections" }).find(link => link.closest("main"))
   expect(button?.getAttribute("href")).toBe("/connections")
   expect(router.state.location.href).toBe(path)
-  const own = { activity: "/api/ui/activity", watching: "/api/streams" }[path.slice(1)] ?? `/api${path.split("?")[0]}`
-  expect(reads).not.toContain(own)
+  expect(reads.filter(read => read.startsWith(own))).toEqual([])
 })
 
 test.each<[string, Change]>([
@@ -144,12 +153,52 @@ test("returning to a tab with an expired session signs in and comes back to the 
   expect(router.state.location.href).toBe(bookmark)
 })
 
-test("another read that finds the expired session first keeps the same return path", async () => {
+test("a slow session check hides the page without reporting a settings outage", async () => {
+  const feeds: { onerror?: () => void }[] = []
+  vi.stubGlobal(
+    "EventSource",
+    class extends EventTarget {
+      onerror?: () => void
+      close = () => undefined
+      constructor() {
+        super()
+        feeds.push(this)
+      }
+    }
+  )
+  const { router, session } = open(bookmark)
+  await screen.findByRole("heading", { name: "Activity" })
+  let release: () => void = () => undefined
+  session.status = new Promise(resolve => {
+    release = resolve
+  })
+  session.active = false
+  returnToTab()
+  await waitFor(() => expect(router.latestLocation.pathname).toBe("/sign-in"))
+  act(() => feeds[0].onerror?.())
+  expect(screen.queryByRole("button", { name: /Settings unavailable/ })).toBeNull()
+  await waitFor(() => expect(screen.queryByRole("heading", { name: "Activity" })).toBeNull())
+  release()
+  await screen.findByRole("heading", { name: "Sign in" })
+  expect(router.state.location.search).toEqual({ returnTo: bookmark })
+})
+
+test("a session that is still valid returns to the page", async () => {
+  const { client, router, session } = open(bookmark)
+  await screen.findByRole("heading", { name: "Activity" })
+  session.groupsStatus = 401
+  returnToTab()
+  await waitFor(() => expect(client.getQueryData(["ui", "servers"])).toBeUndefined())
+  session.groupsStatus = 200
+  await screen.findByRole("heading", { name: "Activity" })
+  expect(router.state.location.href).toBe(bookmark)
+})
+
+test("a page read that finds the expired session keeps the return path", async () => {
   const { client, router, session } = open(bookmark)
   await screen.findByRole("heading", { name: "Activity" })
   session.active = false
   void client.invalidateQueries({ queryKey: ["ui"] })
-  returnToTab()
   await screen.findByRole("heading", { name: "Sign in" })
   expect(router.state.location.search).toEqual({ returnTo: bookmark })
 })

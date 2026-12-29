@@ -17,6 +17,7 @@ import {
   Outlet,
   useMatches,
   useRouter,
+  useRouterState,
   createRouter,
   redirect,
   type RouterHistory,
@@ -96,11 +97,14 @@ const householdRoute = createRoute({
 const SignIn = lazy(async () => ({ default: (await import("@/components/sign-in")).SignIn }))
 const Household = lazy(async () => ({ default: (await import("@/components/household")).Household }))
 
+const closingSession = createElement("div", { className: "boot", role: "status" }, "Closing session…")
+
 function SignedInView({ children }: { children?: ReactNode }) {
   const [leaving, setLeaving] = useState(false)
+  const signingIn = useRouterState({ select: state => state.location.pathname === "/sign-in" })
   // Disconnect the feed and query observers before a local or cross-tab session change clears the cache.
   useLayoutEffect(() => onSessionChange(() => flushSync(() => setLeaving(true))), [])
-  return leaving ? createElement("div", { className: "boot", role: "status" }, "Closing session…") : children
+  return leaving || signingIn ? closingSession : children
 }
 
 function HouseholdPage() {
@@ -153,25 +157,27 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
       }
       return result
     } catch (error) {
+      setFailed(!isUnauthorized(error))
       if (isUnauthorized(error)) expire()
-      else setFailed(true)
     }
   }, [client, router, expire])
   const updates = useOwnerUpdates(!failed && !!data && !data.setupPending && features(data).shared, screen, sync)
   return createElement(
     GroupContext.Provider,
     { value: data },
-    failed || !data
+    failed
       ? createElement(SettingsUnavailable)
-      : data.setupPending
-        ? createElement(Suspense, null, createElement(GroupChooser))
-        : createElement(
-            Workspace,
-            { screen, ...updates },
-            screen === "home"
-              ? undefined
-              : createElement(Outlet, { key: screen === "connections" ? screen : readinessKey(data) })
-          )
+      : !data
+        ? closingSession
+        : data.setupPending
+          ? createElement(Suspense, null, createElement(GroupChooser))
+          : createElement(
+              Workspace,
+              { screen, ...updates },
+              screen === "home"
+                ? undefined
+                : createElement(Outlet, { key: screen === "connections" ? screen : readinessKey(data) })
+            )
   )
 }
 function AppLayout() {

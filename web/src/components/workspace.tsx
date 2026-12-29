@@ -177,7 +177,7 @@ export function Workspace({
   const f = useFeatures()
   const groups = useGroups()
   const missing = missingSetup(groups, screen)
-  const needsSetup = missing.groups.length + missing.options.length > 0
+  const needsSetup = missing.length > 0
   const pages = destinations.filter(page =>
     page.path === "/"
       ? f.home && (f.landing === "/" || f.recentlyAdded)
@@ -534,7 +534,7 @@ export function Workspace({
                 <section className="search-intro">
                   <h1>{needsSetup ? "Needs setup" : "Turned off"}</h1>
                   {needsSetup ? (
-                    <MissingSetup {...missing} />
+                    <MissingSetup missing={missing} />
                   ) : (
                     <p>This page is unavailable with your current settings.</p>
                   )}

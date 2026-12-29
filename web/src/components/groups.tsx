@@ -4,7 +4,7 @@ import { useId, useState } from "react"
 import { Modal } from "@/components/ui-common"
 import { appBase } from "@/lib/app-path"
 import { isUnauthorized } from "@/lib/auth-error"
-import { saveGroups, useGroups, type Group, type GroupResponse, type missingSetup, type Settings } from "@/lib/groups"
+import { saveGroups, useGroups, type Group, type GroupResponse, type Settings } from "@/lib/groups"
 import { groupKeys as groups, groupNames as names } from "@/lib/connections"
 import { useSessionGuard } from "@/lib/ui-hooks"
 import "./groups.css"
@@ -329,8 +329,8 @@ export function SetupHints() {
   )
 }
 
-export function MissingSetup({ groups, options: keys }: ReturnType<typeof missingSetup>) {
-  const features = [...Object.values(options).flat(), ...shared]
-  const hints = [...groups.map(group => setupHints[group]), ...keys.map(key => features.find(o => o.key === key)?.hint)]
-  return hints.map(hint => <p key={hint}>{hint}</p>)
+export function MissingSetup({ missing }: { missing: string[] }) {
+  const hints: Record<string, string | undefined> = { ...setupHints }
+  for (const { key, hint } of [...Object.values(options).flat(), ...shared]) hints[key] = hint
+  return missing.map(key => <p key={key}>{hints[key]}</p>)
 }

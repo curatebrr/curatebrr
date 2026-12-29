@@ -162,15 +162,12 @@ const requirements: Partial<Record<WorkspaceScreen, Requirement[]>> = {
 }
 
 export function missingSetup({ resolved }: GroupResponse, screen: WorkspaceScreen) {
-  const groups = new Set<Group>()
-  const options = new Set<string>()
-  for (const [name, option] of requirements[screen] ?? []) {
-    const { state, options: states } = resolved.groups[name]
-    if ((option ? states[option] : state) !== "needsSetup") continue
-    if (state === "needsSetup") groups.add(name)
-    else if (option) options.add(option)
-  }
-  return { groups: [...groups], options: groups.size ? [] : [...options] }
+  const missing = (requirements[screen] ?? []).flatMap(([name, option]) => {
+    const { state, options } = resolved.groups[name]
+    if ((option ? options[option] : state) !== "needsSetup") return []
+    return !option || (state === "needsSetup" && option !== "recentlyAdded") ? name : option
+  })
+  return [...new Set(missing)]
 }
 
 export function liveQueries(data: GroupResponse, event: "message" | "streams") {
