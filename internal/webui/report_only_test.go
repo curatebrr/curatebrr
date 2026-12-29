@@ -437,3 +437,26 @@ func TestReportOnlyTurnedOnWhileRepairWaits(t *testing.T) {
 		}
 	}
 }
+
+// Once the arr drops the title, no comparison can vouch for its old files.
+func TestRenewedConfirmationIsHistoryAfterTitleRemoval(t *testing.T) {
+	for _, kind := range []string{"plex", "silo"} {
+		t.Run(kind, func(t *testing.T) {
+			f := confirmed(t, kind)
+			f.reportOnly(t, true)
+			f.editLibraries(t)
+			f.compare(t, 10*time.Minute, confirmedOne)
+			f.compare(t, 15*time.Minute, confirmedOne, confirmedTwo)
+			f.shows(t, "Confirmed")
+			f.compare(t, 20*time.Minute, confirmedOne)
+			f.shows(t, "Mismatch")
+			f.save(t, 25*time.Minute, store.CompareSource{}, nil)
+			var list activity
+			f.get(t, "/ui/activity", &list)
+			require.Len(t, list.Items, 1)
+			require.Equal(t, "Unknown", list.Items[0].State)
+			f.logs(t, false)
+			f.idle(t)
+		})
+	}
+}
