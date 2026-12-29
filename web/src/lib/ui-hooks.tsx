@@ -1,18 +1,26 @@
 import { type InvalidateQueryFilters, useQueryClient } from "@tanstack/react-query"
-import { useNavigate } from "@tanstack/react-router"
-import { useEffect, useRef, useState } from "react"
-import { AuthRequestError, isUnauthorized } from "@/lib/auth"
+import { useRouter } from "@tanstack/react-router"
+import { useCallback, useEffect, useRef, useState } from "react"
+import { signInReturnTo } from "@/lib/auth"
+import { AuthRequestError, isUnauthorized } from "@/lib/auth-error"
 import { APIRequestError } from "@/lib/ui-api"
 
-export function useSessionGuard(error: unknown) {
-  const navigate = useNavigate()
+export function useSessionExpired() {
+  const router = useRouter()
   const client = useQueryClient()
+  return useCallback(() => {
+    const { pathname, publicHref } = router.latestLocation
+    if (pathname === "/sign-in") return
+    client.clear()
+    void router.navigate({ to: "/sign-in", search: { returnTo: signInReturnTo(publicHref) }, replace: true })
+  }, [client, router])
+}
+
+export function useSessionGuard(error: unknown) {
+  const expire = useSessionExpired()
   useEffect(() => {
-    if (isUnauthorized(error)) {
-      client.clear()
-      void navigate({ to: "/sign-in", replace: true })
-    }
-  }, [error, navigate, client])
+    if (isUnauthorized(error)) expire()
+  }, [error, expire])
 }
 export function useAction(invalidate: InvalidateQueryFilters = { queryKey: ["ui"] }) {
   const [pending, setPending] = useState(false)

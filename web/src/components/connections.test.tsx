@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import { ConnectionsScreen } from "@/components/connections"
 import type { ProfileProvider } from "@/lib/profile-providers"
 
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn(), useSearch: () => ({}) }))
+vi.mock("@tanstack/react-router", () => ({ useRouter: () => ({}), useNavigate: () => vi.fn(), useSearch: () => ({}) }))
 
 afterEach(() => {
   cleanup()

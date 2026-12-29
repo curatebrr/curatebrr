@@ -2,7 +2,7 @@ import { fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
 import { appPath } from "@/lib/app-path"
-import { AuthRequestError } from "@/lib/auth"
+import { AuthRequestError } from "@/lib/auth-error"
 
 export const activityStates = [
   "Waiting",

@@ -3,8 +3,10 @@ import { Library, SlidersHorizontal } from "lucide-react"
 import { useId, useState } from "react"
 import { Modal } from "@/components/ui-common"
 import { appBase } from "@/lib/app-path"
-import { saveGroups, useGroups, type Group, type GroupResponse, type Settings } from "@/lib/groups"
+import { isUnauthorized } from "@/lib/auth-error"
+import { saveGroups, useGroups, type Group, type GroupResponse, type missingSetup, type Settings } from "@/lib/groups"
 import { groupKeys as groups, groupNames as names } from "@/lib/connections"
+import { useSessionGuard } from "@/lib/ui-hooks"
 import "./groups.css"
 
 const requirements = {
@@ -134,6 +136,7 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
       else window.location.replace(appBase)
     },
   })
+  useSessionGuard(save.error)
   function edit(update: (next: Settings) => void) {
     const next = structuredClone(draft)
     update(next)
@@ -180,7 +183,7 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
       hint={setup ? requirements[group] : undefined}
     />
   ))
-  const error = save.isError && (
+  const error = save.isError && !isUnauthorized(save.error) && (
     <div role="alert" className="notice status-error">
       {save.error.message}
       <button type="button" className="btn" onClick={() => window.location.reload()}>
@@ -324,4 +327,10 @@ export function SetupHints() {
       ))}
     </div>
   )
+}
+
+export function MissingSetup({ groups, options: keys }: ReturnType<typeof missingSetup>) {
+  const features = [...Object.values(options).flat(), ...shared]
+  const hints = [...groups.map(group => setupHints[group]), ...keys.map(key => features.find(o => o.key === key)?.hint)]
+  return hints.map(hint => <p key={hint}>{hint}</p>)
 }

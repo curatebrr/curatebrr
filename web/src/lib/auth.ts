@@ -3,6 +3,7 @@ import { fetchWithSources } from "@/lib/outside-sources"
 import { queryOptions } from "@tanstack/react-query"
 import { z } from "zod"
 import { appBase, appPath } from "@/lib/app-path"
+import { AuthRequestError } from "@/lib/auth-error"
 
 const statusSchema = z.object({
   groups: groupSchema.optional(),
@@ -32,19 +33,6 @@ export const credentialsSchema = z.object({
   username: z.string().trim().min(1, "Enter a username."),
   password: z.string().min(1, "Enter a password."),
 })
-
-export class AuthRequestError extends Error {
-  readonly status: number
-
-  constructor(status: number, message = "Sign-in request failed") {
-    super(message)
-    this.status = status
-  }
-}
-
-export function isUnauthorized(error: unknown) {
-  return error instanceof AuthRequestError && error.status === 401
-}
 
 async function request(path: string, init?: RequestInit, failureMessage?: string) {
   const response = await fetchWithSources(appPath(path), { credentials: "same-origin", cache: "no-store", ...init })

@@ -2,7 +2,7 @@ import { ExternalLink, LoaderCircle } from "lucide-react"
 import { useEffect, useEffectEvent, useRef, useState, type MouseEvent } from "react"
 import { appPath } from "@/lib/app-path"
 import { openApprovalWindow } from "@/lib/approval-window"
-import { isUnauthorized } from "@/lib/auth"
+import { isUnauthorized } from "@/lib/auth-error"
 import {
   cancelAccount,
   kindNames,

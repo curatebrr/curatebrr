@@ -36,6 +36,8 @@ import { useOwnerUpdates, watchOwnerGroups } from "@/lib/owner-updates"
 import { Workspace } from "@/components/workspace"
 import { AuthLayout } from "@/components/auth-layout"
 import { authStatusOptions, onSessionChange, signInReturnTo } from "@/lib/auth"
+import { isUnauthorized } from "@/lib/auth-error"
+import { useSessionExpired } from "@/lib/ui-hooks"
 import { appBase, appPath } from "@/lib/app-path"
 import { titleHref, type TitleSearch } from "@/components/title-link"
 import type { RequestRecord } from "@/lib/requests"
@@ -134,6 +136,7 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
   const data = useSyncExternalStore(groups.subscribe, () => client.getQueryData<GroupResponse>(groupKey))
   const [failed, setFailed] = useState(false)
   const router = useRouter()
+  const expire = useSessionExpired()
   const sync = useCallback(async () => {
     const before = client.getQueryData<GroupResponse>(groupKey)
     try {
@@ -149,10 +152,11 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
         void router.navigate({ to: "/search", replace: true })
       }
       return result
-    } catch {
-      setFailed(true)
+    } catch (error) {
+      if (isUnauthorized(error)) expire()
+      else setFailed(true)
     }
-  }, [client, router])
+  }, [client, router, expire])
   const updates = useOwnerUpdates(!failed && !!data && !data.setupPending && features(data).shared, screen, sync)
   return createElement(
     GroupContext.Provider,

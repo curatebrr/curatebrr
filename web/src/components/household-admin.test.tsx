@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest"
 import { ApprovalQueue, HouseholdAccounts } from "@/components/household-admin"
 import type { Approval, HouseholdSource, Requester } from "@/lib/approvals"
 
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn() }))
+vi.mock("@tanstack/react-router", () => ({ useRouter: () => ({}), useNavigate: () => vi.fn() }))
 
 afterEach(() => {
   cleanup()

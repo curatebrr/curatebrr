@@ -5,7 +5,7 @@ import { ConnectionsScreen } from "@/components/connections"
 import { GroupChooser, ManageGroups } from "@/components/groups"
 import { GroupContext, groupKey, type GroupResponse } from "@/lib/groups"
 
-vi.mock("@tanstack/react-router", () => ({ useNavigate: () => vi.fn(), useSearch: () => ({}) }))
+vi.mock("@tanstack/react-router", () => ({ useRouter: () => ({}), useNavigate: () => vi.fn(), useSearch: () => ({}) }))
 
 afterEach(() => {
   cleanup()

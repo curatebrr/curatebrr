@@ -13,6 +13,7 @@ type Change = (resolved: Resolved) => void
 const empty = { items: [] }
 const responses: Record<string, unknown> = {
   "/api/auth/me": { username: "owner" },
+  "/api/connections": [],
   "/api/servers": empty,
   "/api/streams": { ...empty, servers: [], count: 0 },
   "/api/mismatches": { ...empty, lastCompare: null },
@@ -82,6 +83,16 @@ test.each<[string, Change, RegExp]>([
   ["/watching", incomplete("playback", "recording"), /^Choose Playback on a media server/],
   ["/stats", incomplete("playback", "recording"), /^Choose Playback on a media server/],
   ["/discover", missing("requests", "discover"), /^Use the TMDB API/],
+  [
+    "/servers",
+    ({ groups, ...resolved }) => {
+      groups.playback.state = groups.refreshes.state = "off"
+      groups.requests.options.availability = "needsSetup"
+      for (const id in resolved.recentlyAdded) delete resolved.recentlyAdded[id]
+      for (const { options } of Object.values(groups)) options.recentlyAdded = "off"
+    },
+    /^Select libraries on a media server used for Requests/,
+  ],
 ])("%s names the missing setup of a selected group and starts none of its reads", async (path, change, hint) => {
   const { reads, router } = open(path, change)
   await screen.findByRole("heading", { level: 1, name: "Needs setup" })
@@ -141,6 +152,15 @@ test("another read that finds the expired session first keeps the same return pa
   returnToTab()
   await screen.findByRole("heading", { name: "Sign in" })
   expect(router.state.location.search).toEqual({ returnTo: bookmark })
+})
+
+test("saving groups with an expired session returns to Connections after sign-in", async () => {
+  const { router, session } = open("/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Manage groups" }))
+  session.active = false
+  fireEvent.click(screen.getByRole("button", { name: "Save changes" }))
+  await screen.findByRole("heading", { name: "Sign in" })
+  expect(router.state.location.search).toEqual({ returnTo: "/connections" })
 })
 
 test("a settings outage keeps the page address and its reload action", async () => {

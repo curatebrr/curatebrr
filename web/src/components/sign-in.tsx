@@ -7,7 +7,8 @@ import { Input } from "@/components/ui/input"
 import { ProfileSignIn } from "@/components/profile-links"
 import { AccountApproval } from "@/components/account-approval"
 import { kindNames, signInKinds, type AccountKind } from "@/lib/accounts"
-import { announceSessionChange, AuthRequestError, credentialsSchema, submitCredentials } from "@/lib/auth"
+import { announceSessionChange, credentialsSchema, submitCredentials } from "@/lib/auth"
+import { AuthRequestError } from "@/lib/auth-error"
 import { appBase } from "@/lib/app-path"
 
 export function SignIn({ mode }: { mode: "setup" | "sign-in" }) {

@@ -9,7 +9,8 @@ import { Badge, Heading } from "@/components/ui-common"
 import { APIKeyDialog } from "@/components/api-key-dialog"
 import { ProfileLinks } from "@/components/profile-links"
 import { LinkedAccounts } from "@/components/linked-accounts"
-import { AuthRequestError, isUnauthorized, ownerOptions, signOut } from "@/lib/auth"
+import { ownerOptions, signOut } from "@/lib/auth"
+import { AuthRequestError, isUnauthorized } from "@/lib/auth-error"
 
 export function AccountScreen() {
   const { household } = useFeatures()
