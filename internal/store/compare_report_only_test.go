@@ -229,6 +229,29 @@ func TestReportOnlyMissReturnsInAnotherLibrary(t *testing.T) {
 	require.NotEmpty(t, row.TargetRevision)
 }
 
+// A confirmed removal expects no files, so no read can confirm it again.
+func TestReportOnlyMissAfterConfirmedRemovalIsNotConfirmed(t *testing.T) {
+	f := newSentFixture(t)
+	removed := f.title
+	removed.Files = nil
+	event := store.ArrEvent{Type: "movieFileDeleted", Date: f.at.Add(time.Minute), TitleID: 1, TitleKey: f.title.Key, HistoryID: 2, Payload: []byte(`{"data":{"deletedPath":"/media/Movies/One/one.mkv"}}`)}
+	require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, event.Date, []store.ArrEvent{event}, []store.ArrTitle{removed}, false))
+	pending, err := f.db.PendingRefreshFolder(t.Context(), f.title.Path)
+	require.NoError(t, err)
+	targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+	require.NoError(t, err)
+	require.Len(t, targets, 1)
+	require.Empty(t, targets[0].Expected)
+	targets[0].MarkConfirmed(f.at.Add(2 * time.Minute).UTC())
+	require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, event.Date, false))
+	require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+	f.reportOnly(t, true)
+	f.lose(t, time.Hour)
+	require.NotNil(t, f.only(t).Earlier)
+	require.NoError(t, f.save(t, f.server, nil, f.firstFiles, nil, false, f.at.Add(2*time.Hour), nil, ""))
+	require.Empty(t, f.only(t).TargetRevision, "the removal is history only")
+}
+
 // The title left the arr, so nothing proves that its file came back.
 func TestReportOnlyMissWithoutProofOfReturnIsNotConfirmed(t *testing.T) {
 	f := newSentFixture(t)

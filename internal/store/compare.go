@@ -669,6 +669,9 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		return earlier, false
 	}
 	result := evidence.Match
+	if len(earlier.Expected) == 0 {
+		result = evidence.Missing
+	}
 	var library string
 	seen := make([]ArrFile, 0, len(earlier.Expected))
 	for _, file := range earlier.Expected {
