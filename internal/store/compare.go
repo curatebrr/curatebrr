@@ -650,8 +650,10 @@ func (r *RefreshConfirmation) replaceConfirmation(ctx context.Context, tx *sql.T
 		}
 		return true, nil
 	}
+	// After a library edit the pass that found a miss no longer shows it.
+	stale := old.State == ConfirmationMismatch && old.Origin == "" && old.ServerRevision != server.Revision
 	// An unmeasured Plex receipt is Unknown, so newer catalogs already answer it.
-	if old.State != ConfirmationConfirmed || old.TargetRevision != "" && old.ServerRevision == server.Revision && server.Kind == "plex" && !old.Measured() {
+	if old.State != ConfirmationConfirmed && !stale || old.TargetRevision != "" && old.ServerRevision == server.Revision && server.Kind == "plex" && !old.Measured() {
 		return false, nil
 	}
 	r.Earlier = &old
@@ -745,6 +747,17 @@ func comparedCatalog(sources []CompareSource, files []LibraryFile) ConfirmationC
 }
 
 func returnConfirmation(ctx context.Context, tx *sql.Tx, r RefreshConfirmation) error {
+	if r.State == ConfirmationConfirmed && r.TargetRevision == "compare" {
+		// Name the target this comparison answered without claiming its delivery.
+		var target string
+		err := tx.QueryRowContext(ctx, `SELECT revision FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`,
+			r.ConnectionID, r.Folder, r.TitleID).Scan(&target)
+		if err == nil {
+			r.TargetRevision += ":" + target
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
+	}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return err

@@ -479,3 +479,84 @@ func TestRenewedConfirmationIsHistoryAfterTitleRemoval(t *testing.T) {
 		})
 	}
 }
+
+// A newer import asks about other files, so an older renewal cannot answer it.
+func TestRenewedConfirmationIsHistoryAfterNewImport(t *testing.T) {
+	for _, kind := range []string{"plex", "silo"} {
+		for _, detached := range []bool{false, true} {
+			t.Run(kind+map[bool]string{true: "/while a repair waited", false: "/after library edit"}[detached], func(t *testing.T) {
+				f := confirmed(t, kind)
+				if detached {
+					f.compare(t, 5*time.Minute, confirmedOne)
+				}
+				f.reportOnly(t, true)
+				if !detached {
+					f.editLibraries(t)
+				}
+				f.compare(t, 10*time.Minute, confirmedOne)
+				f.compare(t, 15*time.Minute, confirmedOne, confirmedTwo)
+				f.shows(t, "Confirmed")
+				current := func() bool {
+					rows, err := f.db.RefreshConfirmationSnapshot(t.Context())
+					require.NoError(t, err)
+					require.Len(t, rows, 1)
+					require.Equal(t, "compare", rows[0].Origin)
+					return !rows[0].Superseded
+				}
+				require.True(t, current())
+				f.title.Files = []store.ArrFile{{Path: confirmedOne, Size: 12}, {Path: "/Media/Test/three.mkv", Size: 30}}
+				event := store.ArrEvent{Type: "downloadFolderImported", Date: f.at.Add(20 * time.Minute), TitleID: 1, TitleKey: f.title.Key, HistoryID: 2, Payload: []byte(`{"data":{"importedPath":"/Media/Test/three.mkv"}}`)}
+				require.NoError(t, f.db.SaveArrPoll(t.Context(), f.source, event.Date, []store.ArrEvent{event}, []store.ArrTitle{f.title}, false))
+				require.False(t, current())
+				pending, err := f.db.PendingRefreshFolder(t.Context(), f.title.Path)
+				require.NoError(t, err)
+				targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+				require.NoError(t, err)
+				require.Len(t, targets, 1)
+				require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, event.Date, false))
+				require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+				passes, err := f.db.PendingConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, passes, 1)
+			})
+		}
+	}
+}
+
+// A library edit hides a pass's miss, so the next comparison has to show it.
+func TestReportOnlyShowsPassMissAfterLibraryEdit(t *testing.T) {
+	for _, kind := range []string{"plex", "silo"} {
+		t.Run(kind, func(t *testing.T) {
+			f := confirmed(t, kind)
+			f.compare(t, 5*time.Minute, confirmedOne)
+			pending, err := f.db.PendingRefreshes(t.Context())
+			require.NoError(t, err)
+			targets, err := f.db.RefreshTargets(t.Context(), f.server, f.title.Path, pending)
+			require.NoError(t, err)
+			require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.at.Add(6*time.Minute), false))
+			require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+			passes, err := f.db.PendingConfirmations(t.Context())
+			require.NoError(t, err)
+			require.Len(t, passes, 1)
+			missed := passes[0]
+			missed.State, missed.Difference, missed.FinishedAt = store.ConfirmationMismatch, store.ProvenMissing, f.at.Add(7*time.Minute)
+			saved, err := f.db.AdvanceConfirmation(t.Context(), passes[0], missed)
+			require.NoError(t, err)
+			require.True(t, saved)
+			f.shows(t, "Mismatch")
+
+			f.reportOnly(t, true)
+			f.editLibraries(t)
+			f.compare(t, 10*time.Minute, confirmedOne)
+			f.shows(t, "Mismatch")
+			f.idle(t)
+			f.compare(t, 15*time.Minute, confirmedOne, confirmedTwo)
+			f.shows(t, "Confirmed")
+			f.compare(t, 20*time.Minute, confirmedOne)
+			f.shows(t, "Mismatch")
+			f.reportOnly(t, false)
+			f.compare(t, 25*time.Minute, confirmedOne)
+			f.shows(t, "Waiting")
+		})
+	}
+}

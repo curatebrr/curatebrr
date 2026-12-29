@@ -92,7 +92,7 @@ type RefreshConfirmation struct {
 	// FileConfirmedAt keeps each current file's first confirmation time, so a
 	// later delivery into the same folder does not re-date earlier files.
 	FileConfirmedAt map[string]time.Time `json:",omitempty"`
-	// Earlier is the confirmation that a comparison's newer evidence replaced.
+	// Earlier is the receipt that a comparison's newer evidence replaced.
 	// It stays in the event log and returns when the files match again.
 	Earlier *RefreshConfirmation `json:",omitempty"`
 }
@@ -605,8 +605,8 @@ func (r RefreshConfirmation) matchesInventory(current []ArrFile) bool {
 // Share the same revision and file check between the owner view and the
 // comparison that decides whether an existing miss covers fresh evidence.
 const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '') FROM refresh_targets t
-	  WHERE (r.origin = '' OR r.target_revision = '') AND t.connection_id = r.connection_id AND t.folder = r.folder
-	  AND t.title_id = r.title_id AND t.revision <> r.target_revision)`
+	  WHERE (r.origin = '' OR r.state = 'confirmed') AND t.connection_id = r.connection_id AND t.folder = r.folder
+	  AND t.title_id = r.title_id AND t.revision <> r.target_revision AND 'compare:' || t.revision <> r.target_revision)`
 
 // RefreshConfirmationSnapshot returns receipts across all server revisions.
 // NULL means the target hasn't changed. A superseding target returns the
