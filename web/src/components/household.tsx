@@ -7,7 +7,8 @@ import { useEffect, useRef, useState } from "react"
 import { ProfileLinks } from "@/components/profile-links"
 import { Modal } from "@/components/ui-common"
 import { TMDBAttribution } from "@/components/tmdb-attribution"
-import { announceSessionChange, AuthRequestError, type RequesterSession } from "@/lib/auth"
+import { announceSessionChange, type RequesterSession } from "@/lib/auth"
+import { AuthRequestError } from "@/lib/auth-error"
 import {
   householdCatalog,
   householdScreens,

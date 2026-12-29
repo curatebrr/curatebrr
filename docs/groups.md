@@ -16,7 +16,8 @@ Choose **Recently added** separately per group and per eligible Plex or Silo ser
 
 - Fresh installations start with **Refreshes** enabled, **Recording** enabled for Playback, and all seven [outside sources](outside-sources.md) off. Upgrades preserve existing uses and provider choices.
 - Landing pages follow your active groups: **Discover** (or **Search**) for Requests alone, **Playing** for Playback alone, **Activity** for Refreshes alone, or **Home** when combined. Valid bookmarks take precedence.
-- A temporary service outage leaves navigation intact. An owner visiting a disabled page sees **Turned off**, and disabled API routes return `404`.
+- A temporary service outage leaves navigation intact. An owner visiting a page that is off sees **Turned off**. If the page is on but lacks a required connection or setting, it says **Needs setup** and names what is missing. Both link to **Connections**. Disabled API routes return `404`.
+- When an owner session expires, sign-in returns to the page that was open. A settings outage shows **Settings unavailable. Reload** instead.
 - Requesters see only their permitted **Discover** or **Search** screens, or a private pause message when Requests is paused.
 
 ## Pausing and resuming

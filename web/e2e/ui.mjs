@@ -3654,8 +3654,8 @@ async function exercise() {
   for (const path of ["activity", "mismatches", "servers"]) {
     assert.equal(await page.locator(`.nav a[href='/${path}']`).count(), 0)
     await page.goto(`${origin}/${path}`, { waitUntil: "domcontentloaded" })
-    await page.getByRole("heading", { name: "Turned off" }).waitFor({ timeout: WAIT_MS })
-    await capture(`22-${path}-empty-phone`, "Disabled bookmark leads back to Connections")
+    await page.getByRole("heading", { name: "Needs setup" }).waitFor({ timeout: WAIT_MS })
+    await capture(`22-${path}-empty-phone`, "A bookmark without its connections names the missing setup")
   }
   passed("Removing the last connection hides unusable screens and keeps Account accessible")
   await navigate("Account")

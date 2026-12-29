@@ -21,7 +21,7 @@ The owner creates the first local account on first run, signs in with username a
 ## How to get to it (user POV)
 
 - Any URL before an owner exists redirects to `/setup`.
-- Any URL without a session redirects to `/sign-in?returnTo=...`.
+- Any URL without a session redirects to `/sign-in?returnTo=...`. An open owner page does the same when its session expires. See `setup-and-session` in [Group settings](groups.md).
 - Creating the owner opens the group chooser. Owner sign-in returns to a permitted bookmark or the [selected landing page](groups.md). With all groups disabled the owner opens Connections and the requester sees Requests are paused. Account stays available to both.
 - `Sign out` in the sidebar footer, the phone drawer footer and on `Account`; sidebar `Account`, or phone `More` then drawer `Account` for the key and `Linked accounts`.
 - Sidebar `Users`, or phone `More` then drawer `Users`.

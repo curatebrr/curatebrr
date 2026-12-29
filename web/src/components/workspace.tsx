@@ -1,4 +1,4 @@
-import { useFeatures, useGroups, readinessKey, type WorkspaceScreen } from "@/lib/groups"
+import { missingSetup, useFeatures, useGroups, readinessKey, type WorkspaceScreen } from "@/lib/groups"
 import { useAction, useSessionGuard } from "@/lib/ui-hooks"
 import { useQuery } from "@tanstack/react-query"
 import { Link, useLocation, useNavigate, useRouter, useRouterState, useSearch } from "@tanstack/react-router"
@@ -22,13 +22,15 @@ import {
   Users,
   X,
 } from "lucide-react"
-import { type ReactNode, type MouseEvent, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { type ReactNode, type MouseEvent, lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { HomeScreen } from "@/components/home"
 import { TMDBAttribution } from "@/components/tmdb-attribution"
 import { streamsOptions } from "@/lib/watch"
 import { mismatchOptions, serverOptions } from "@/lib/ui-api"
 import { ownerOptions, signOut } from "@/lib/auth"
 import { useQueryClient } from "@tanstack/react-query"
+
+const MissingSetup = lazy(async () => ({ default: (await import("@/components/groups")).MissingSetup }))
 
 type Period = "7d" | "30d"
 const periodKey = "curatebrr.home.period"
@@ -174,6 +176,8 @@ export function Workspace({
   const destination = useRouterState({ select: state => state.location.pathname })
   const f = useFeatures()
   const groups = useGroups()
+  const missing = missingSetup(groups, screen)
+  const needsSetup = missing.length > 0
   const pages = destinations.filter(page =>
     page.path === "/"
       ? f.home && (f.landing === "/" || f.recentlyAdded)
@@ -526,13 +530,19 @@ export function Workspace({
             )}
             {action.feedback}
             {!f.screens[screen] ? (
-              <section className="search-intro">
-                <h1>Turned off</h1>
-                <p>This page is unavailable with your current settings.</p>
-                <Link className="btn primary" to="/connections">
-                  Connections
-                </Link>
-              </section>
+              <Suspense>
+                <section className="search-intro">
+                  <h1>{needsSetup ? "Needs setup" : "Turned off"}</h1>
+                  {needsSetup ? (
+                    <MissingSetup missing={missing} />
+                  ) : (
+                    <p>This page is unavailable with your current settings.</p>
+                  )}
+                  <Link className="btn primary" to="/connections">
+                    Connections
+                  </Link>
+                </section>
+              </Suspense>
             ) : screen === "missing" ? (
               <section className="search-intro">
                 <h1>Page not found</h1>

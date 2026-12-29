@@ -3,8 +3,10 @@ import { Library, SlidersHorizontal } from "lucide-react"
 import { useId, useState } from "react"
 import { Modal } from "@/components/ui-common"
 import { appBase } from "@/lib/app-path"
+import { isUnauthorized } from "@/lib/auth-error"
 import { saveGroups, useGroups, type Group, type GroupResponse, type Settings } from "@/lib/groups"
 import { groupKeys as groups, groupNames as names } from "@/lib/connections"
+import { useSessionGuard } from "@/lib/ui-hooks"
 import "./groups.css"
 
 const requirements = {
@@ -134,6 +136,7 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
       else window.location.replace(appBase)
     },
   })
+  useSessionGuard(save.error)
   function edit(update: (next: Settings) => void) {
     const next = structuredClone(draft)
     update(next)
@@ -180,7 +183,7 @@ function GroupEditor({ initial, onClose }: { initial: GroupResponse; onClose?: (
       hint={setup ? requirements[group] : undefined}
     />
   ))
-  const error = save.isError && (
+  const error = save.isError && !isUnauthorized(save.error) && (
     <div role="alert" className="notice status-error">
       {save.error.message}
       <button type="button" className="btn" onClick={() => window.location.reload()}>
@@ -324,4 +327,10 @@ export function SetupHints() {
       ))}
     </div>
   )
+}
+
+export function MissingSetup({ missing }: { missing: string[] }) {
+  const hints: Record<string, string | undefined> = { ...setupHints }
+  for (const { key, hint } of [...Object.values(options).flat(), ...shared]) hints[key] = hint
+  return missing.map(key => <p key={key}>{hints[key]}</p>)
 }

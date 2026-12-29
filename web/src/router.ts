@@ -17,6 +17,7 @@ import {
   Outlet,
   useMatches,
   useRouter,
+  useRouterState,
   createRouter,
   redirect,
   type RouterHistory,
@@ -36,6 +37,8 @@ import { useOwnerUpdates, watchOwnerGroups } from "@/lib/owner-updates"
 import { Workspace } from "@/components/workspace"
 import { AuthLayout } from "@/components/auth-layout"
 import { authStatusOptions, onSessionChange, signInReturnTo } from "@/lib/auth"
+import { isUnauthorized } from "@/lib/auth-error"
+import { useSessionExpired } from "@/lib/ui-hooks"
 import { appBase, appPath } from "@/lib/app-path"
 import { titleHref, type TitleSearch } from "@/components/title-link"
 import type { RequestRecord } from "@/lib/requests"
@@ -94,11 +97,14 @@ const householdRoute = createRoute({
 const SignIn = lazy(async () => ({ default: (await import("@/components/sign-in")).SignIn }))
 const Household = lazy(async () => ({ default: (await import("@/components/household")).Household }))
 
+const closingSession = createElement("div", { className: "boot", role: "status" }, "Closing session…")
+
 function SignedInView({ children }: { children?: ReactNode }) {
   const [leaving, setLeaving] = useState(false)
+  const signingIn = useRouterState({ select: state => state.location.pathname === "/sign-in" })
   // Disconnect the feed and query observers before a local or cross-tab session change clears the cache.
   useLayoutEffect(() => onSessionChange(() => flushSync(() => setLeaving(true))), [])
-  return leaving ? createElement("div", { className: "boot", role: "status" }, "Closing session…") : children
+  return leaving || signingIn ? closingSession : children
 }
 
 function HouseholdPage() {
@@ -134,6 +140,7 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
   const data = useSyncExternalStore(groups.subscribe, () => client.getQueryData<GroupResponse>(groupKey))
   const [failed, setFailed] = useState(false)
   const router = useRouter()
+  const expire = useSessionExpired()
   const sync = useCallback(async () => {
     const before = client.getQueryData<GroupResponse>(groupKey)
     try {
@@ -149,25 +156,28 @@ function OwnerPage({ screen }: { screen: WorkspaceScreen }) {
         void router.navigate({ to: "/search", replace: true })
       }
       return result
-    } catch {
-      setFailed(true)
+    } catch (error) {
+      setFailed(!isUnauthorized(error))
+      if (isUnauthorized(error)) expire()
     }
-  }, [client, router])
+  }, [client, router, expire])
   const updates = useOwnerUpdates(!failed && !!data && !data.setupPending && features(data).shared, screen, sync)
   return createElement(
     GroupContext.Provider,
     { value: data },
-    failed || !data
+    failed
       ? createElement(SettingsUnavailable)
-      : data.setupPending
-        ? createElement(Suspense, null, createElement(GroupChooser))
-        : createElement(
-            Workspace,
-            { screen, ...updates },
-            screen === "home"
-              ? undefined
-              : createElement(Outlet, { key: screen === "connections" ? screen : readinessKey(data) })
-          )
+      : !data
+        ? closingSession
+        : data.setupPending
+          ? createElement(Suspense, null, createElement(GroupChooser))
+          : createElement(
+              Workspace,
+              { screen, ...updates },
+              screen === "home"
+                ? undefined
+                : createElement(Outlet, { key: screen === "connections" ? screen : readinessKey(data) })
+            )
   )
 }
 function AppLayout() {

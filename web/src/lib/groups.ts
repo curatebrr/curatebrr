@@ -2,6 +2,7 @@ import { hashKey, type QueryClient } from "@tanstack/react-query"
 import { createContext, useContext } from "react"
 import { z } from "zod"
 import { appBase, appPath } from "@/lib/app-path"
+import { AuthRequestError } from "@/lib/auth-error"
 import { sourceUpdate } from "@/lib/outside-sources"
 
 const group = z.enum(["requests", "playback", "refreshes"])
@@ -138,6 +139,37 @@ export function features(data?: GroupResponse) {
 
 export type WorkspaceScreen = keyof ReturnType<typeof features>["screens"]
 
+type Requirement = readonly [group: Group, option?: string]
+const recentlyAdded = group.options.map((name): Requirement => [name, "recentlyAdded"])
+const anyWork: Requirement[] = [["requests"], ["playback"], ["refreshes"], ...recentlyAdded]
+const requirements: Partial<Record<WorkspaceScreen, Requirement[]>> = {
+  home: [["playback"], ["requests", "discover"], ...recentlyAdded],
+  discover: [["requests", "discover"]],
+  search: [["requests"]],
+  requests: [["requests"]],
+  watching: [["playback"]],
+  stats: [["playback", "recording"]],
+  viewers: [["playback", "recording"]],
+  activity: [["refreshes"]],
+  mismatches: [
+    ["refreshes", "confirmation"],
+    ["refreshes", "comparison"],
+  ],
+  servers: [["playback"], ["refreshes"], ["requests", "availability"], ...recentlyAdded],
+  movie: anyWork,
+  tv: anyWork,
+  artist: anyWork,
+}
+
+export function missingSetup({ resolved }: GroupResponse, screen: WorkspaceScreen) {
+  const missing = (requirements[screen] ?? []).flatMap(([name, option]) => {
+    const { state, options } = resolved.groups[name]
+    if ((option ? options[option] : state) !== "needsSetup") return []
+    return !option || (state === "needsSetup" && option !== "recentlyAdded") ? name : option
+  })
+  return [...new Set(missing)]
+}
+
 export function liveQueries(data: GroupResponse, event: "message" | "streams") {
   const f = features(data)
   return ([area, key]: readonly unknown[]) => {
@@ -222,6 +254,7 @@ async function fetchGroups(
       cache: "no-store",
       ...(body ? { method: "PUT", headers: { "Content-Type": "application/json" }, body } : {}),
     })
+    if (response.status === 401) throw new AuthRequestError(401)
     if (response.status === 409) throw new Error("Settings changed elsewhere. Reopen settings before saving.")
     if (!response.ok) throw new Error("Could not load group settings.")
     const data = groupSchema.parse(await response.json())

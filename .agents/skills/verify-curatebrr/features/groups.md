@@ -6,6 +6,7 @@ Owners choose groups after setup and revise them in Connections.
 
 - `readiness` keeps two owner tabs open across restarts with only Radarr selected. Run `start --tmdb`, `doctor`, then `drive readiness` on a fresh seeded instance. One tab has no event stream. Removing the key moves both tabs to Search without discovery or artwork reads. Restoring it brings back Discover. A TMDB outage keeps Discover configured.
 - `activation` covers first launch, restart, connection uses, cross-tab settings, disabled bookmarks and eight combinations at four widths.
+- `setup-and-session` checks Needs setup, Turned off, a settings outage and an expired session at 1440, 768 and 390 pixels. Sign-in must return to the open page, and neither setup message may start the page's reads. Run `doctor`, then `drive setup-and-session` on a fresh seeded instance.
 - `uses` checks individual connection uses, Pause over restart, setup prompts after re-enabling, music history with Requests off, live streams and Recently added without recording. On a seeded `start --tmdb`, run `doctor`, `fixture watching` and `drive uses`.
 - `groups-upgrade` opens the previous binary's database with setup closed, preserving the same connections.
 - `groups-preview` checks all eight combinations against the local connections. Reloading the settings shows no saved changes.

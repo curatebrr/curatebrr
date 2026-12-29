@@ -3,7 +3,8 @@ import { useEffect, useEffectEvent, useRef, useState, type FormEvent, type Mouse
 import { Input } from "@/components/ui/input"
 import { kindNames, type AccountPurpose, type ProfileKind } from "@/lib/accounts"
 import { openApprovalWindow, reserveApproval } from "@/lib/approval-window"
-import { credentialsSchema, isUnauthorized } from "@/lib/auth"
+import { credentialsSchema } from "@/lib/auth"
+import { isUnauthorized } from "@/lib/auth-error"
 import {
   browserHTTP,
   cancelProfile,

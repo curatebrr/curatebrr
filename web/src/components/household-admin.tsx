@@ -13,7 +13,7 @@ import {
   type Requester,
   type RequestPermissions,
 } from "@/lib/approvals"
-import { isUnauthorized } from "@/lib/auth"
+import { isUnauthorized } from "@/lib/auth-error"
 import { connectionOptions, type Connection } from "@/lib/connections"
 import type { HouseholdKind } from "@/lib/household"
 import { useSessionGuard } from "@/lib/ui-hooks"
