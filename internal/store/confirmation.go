@@ -249,7 +249,10 @@ const arrRefreshTargetsQuery = `SELECT t.connection_id, t.title_id, t.revision, 
      WHERE c.kind IN ('radarr', 'sonarr') AND t.connection_id=c.id AND t.folder=?
        AND a.connection_id=t.connection_id AND a.arr_id=t.title_id`
 
-const serverRefreshTargetsQuery = `SELECT t.compare_record, t.revision, ` + receiptColumns + `
+// The owner's reservation outlives a library edit. Other catalog evidence does not.
+const serverRefreshTargetsQuery = `SELECT t.compare_record, t.revision, EXISTS (SELECT 1 FROM refresh_confirmations o
+       WHERE o.server_id=t.connection_id AND o.connection_id=t.connection_id AND o.folder=t.folder AND o.title_id=t.title_id
+       AND o.target_revision=t.revision AND o.origin='compare' AND o.state='pending'), ` + receiptColumns + `
      FROM refresh_targets t` + receiptJoin + `
      WHERE t.connection_id = ? AND t.folder = ? AND t.compare_record <> ''`
 
@@ -363,17 +366,18 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	for rows.Next() {
 		var data, revision string
 		var receipt, heldState sql.NullString
-		if err := rows.Scan(&data, &revision, &receipt, &heldState); err != nil {
+		var reserved bool
+		if err := rows.Scan(&data, &revision, &reserved, &receipt, &heldState); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
 		var r RefreshConfirmation
 		if err := json.Unmarshal([]byte(data), &r); err != nil {
 			return nil, errors.Join(err, rows.Close())
 		}
-		if r.ServerRevision != server.Revision {
+		if r.ServerRevision != server.Revision && !reserved {
 			continue
 		}
-		r.TargetRevision, r.State = revision, ConfirmationPending
+		r.ServerRevision, r.TargetRevision, r.State = server.Revision, revision, ConfirmationPending
 		// Once dispatched, later catalog snapshots must preserve this live
 		// observation while its hourly passes and retry finish.
 		r.Origin = ""
@@ -443,6 +447,19 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 	return records, nil
 }
 
+// cancelled reports whether record is the miss that turning on Report only
+// restored while the server was already accepting this reserved refresh.
+func (r RefreshConfirmation) cancelled(state ConfirmationState, record string) bool {
+	if state != ConfirmationMismatch || !r.Redelivery || r.passRecord == "" {
+		return false
+	}
+	var reserved, restored RefreshConfirmation
+	if json.Unmarshal([]byte(r.passRecord), &reserved) != nil || json.Unmarshal([]byte(record), &restored) != nil {
+		return false
+	}
+	return reserved.Origin == "compare" && restored.Origin == "compare" && restored.FinishedAt.Equal(reserved.FinishedAt)
+}
+
 // RecordRefreshSent commits only the target revisions captured before HTTP.
 // New activity cannot inherit an older refresh, even with an identical clock.
 func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, records []RefreshConfirmation, sentAt time.Time, gone bool, work ...RefreshWork) (err error) {
@@ -493,7 +510,7 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 		if targetRevision == r.TargetRevision && serverRevision == r.ServerRevision {
 			// A reserved retry starts a pass over the files captured for
 			// this delivery. The original receipt only describes the click.
-			if state != ConfirmationPending {
+			if state != ConfirmationPending && !r.cancelled(state, previous) {
 				continue
 			}
 			if r.CatalogRetry != nil {
@@ -505,7 +522,7 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 					continue
 				}
 				previous = ""
-			} else if !r.Redelivery || r.passRecord == "" || previous != r.passRecord {
+			} else if state == ConfirmationPending && (!r.Redelivery || r.passRecord == "" || previous != r.passRecord) {
 				continue
 			}
 		}
@@ -598,7 +615,7 @@ const supersedingFiles = `(SELECT COALESCE(` + mismatchFiles + `, '') FROM refre
 func (s *Store) RefreshConfirmationSnapshot(ctx context.Context) ([]RefreshConfirmation, error) {
 	return s.refreshConfirmations(ctx, `SELECT r.record, '', r.state,
 	 `+supersedingFiles+`
-	 FROM refresh_confirmations r WHERE r.origin <> 'compare' OR r.target_revision <> ''
+	 FROM refresh_confirmations r WHERE r.origin <> 'compare' OR r.target_revision <> '' OR r.state = 'confirmed'
 	 ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`)
 }
 
@@ -634,7 +651,7 @@ func (s *Store) RefreshHistory(ctx context.Context, rt Runtime, source, server, 
 	}
 	rows, err := s.refreshConfirmations(ctx, `SELECT r.record,'',r.state,NULL FROM refresh_confirmations r
  WHERE r.connection_id=? AND r.server_id=? AND json_extract(r.record,'$.Title.Key')=?
- AND (r.origin <> 'compare' OR r.target_revision <> '')
+ AND (r.origin <> 'compare' OR r.target_revision <> '' OR r.state = 'confirmed')
  ORDER BY r.folder, r.title_id`, source, server, key)
 	if err != nil {
 		return nil, err
@@ -649,7 +666,7 @@ func (s *Store) RefreshHistory(ctx context.Context, rt Runtime, source, server, 
 func (s *Store) visibleConfirmations(ctx context.Context, rt Runtime, query string, args ...any) ([]RefreshConfirmation, error) {
 	comparison, confirmation := rt.Option(groups.Refreshes, groups.Comparison), rt.Option(groups.Refreshes, groups.Confirmation)
 	rows, err := s.refreshConfirmations(ctx, query+`
- AND (r.origin <> 'compare' OR r.target_revision <> '')
+ AND (r.origin <> 'compare' OR r.target_revision <> '' OR r.state = 'confirmed')
  AND (r.state='sent' OR CASE WHEN r.origin='compare' THEN ? OR (? AND json_extract(r.record,'$.Earlier') IS NOT NULL) ELSE ? END)
  ORDER BY r.server_id, r.folder, r.connection_id, r.title_id`, append(args, comparison, confirmation, confirmation)...)
 	if err != nil || comparison {

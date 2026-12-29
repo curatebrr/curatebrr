@@ -131,6 +131,51 @@ func TestReportOnlyCancelsReservedCompareRefresh(t *testing.T) {
 	}
 }
 
+func TestReservedCompareRefreshStartsItsPass(t *testing.T) {
+	for _, unknown := range []bool{false, true} {
+		for _, during := range []string{"library edit before sending", "report only turned on while sending"} {
+			t.Run(fmt.Sprintf("%s, unknown to arr %t", during, unknown), func(t *testing.T) {
+				f, row, peer := firstCompareMismatch(t, unknown)
+				_, err := f.db.ResetMismatch(t.Context(), row, time.Time{})
+				require.NoError(t, err)
+				edit := during == "library edit before sending"
+				if edit {
+					server, err := f.db.Connection(t.Context(), row.ServerID)
+					require.NoError(t, err)
+					server.Libraries = append(server.Libraries, store.Library{ID: "extra", Paths: []string{"/extra"}})
+					_, err = f.db.UpdateConnection(t.Context(), server, nil)
+					require.NoError(t, err)
+				}
+				calls := 0
+				transport := dispatchTransport(func(*http.Request) (*http.Response, error) {
+					calls++
+					if !edit {
+						settings, err := f.db.GroupSettings(t.Context())
+						require.NoError(t, err)
+						settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+						require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+					}
+					return &http.Response{StatusCode: http.StatusAccepted, Body: http.NoBody}, nil
+				})
+				f.now = f.now.Add(5 * time.Minute)
+				f.service = dispatch.New(f.db, 2*time.Minute, zerolog.Nop(), transport,
+					dispatch.WithAvailability(manualAvailable{}), dispatch.WithClock(func() time.Time { return f.now }))
+				require.NoError(t, f.service.SendHeldNow(t.Context(), row.ServerID))
+				require.Equal(t, 1, calls)
+				passes, err := f.db.PendingConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, passes, 1)
+				require.Equal(t, row.ServerID, passes[0].ServerID)
+				require.Equal(t, f.now, passes[0].FirstSentAt)
+				held, err := f.db.HeldRefreshes(t.Context())
+				require.NoError(t, err)
+				require.Empty(t, held)
+				assertPeerMismatch(t, f.db, peer)
+			})
+		}
+	}
+}
+
 func firstCompareMismatch(t *testing.T, unknown bool) (*passFixture, store.RefreshConfirmation, store.RefreshConfirmation) {
 	t.Helper()
 	f := newPassFixture(t)

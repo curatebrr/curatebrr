@@ -311,7 +311,7 @@ func TestReplacedConfirmationFollowsItsOption(t *testing.T) {
 }
 
 func TestReportOnlyMissKeepsNormalRepair(t *testing.T) {
-	for _, name := range []string{"normal mode", "report only turned off", "library edit"} {
+	for _, name := range []string{"normal mode", "report only turned off", "library edit", "renewed confirmation"} {
 		t.Run(name, func(t *testing.T) {
 			f := confirmed(t, "plex")
 			switch name {
@@ -325,6 +325,13 @@ func TestReportOnlyMissKeepsNormalRepair(t *testing.T) {
 				f.editLibraries(t)
 				f.compare(t, 10*time.Minute, confirmedOne)
 				f.shows(t, "Mismatch")
+				f.reportOnly(t, false)
+			case "renewed confirmation":
+				f.reportOnly(t, true)
+				f.editLibraries(t)
+				f.compare(t, 10*time.Minute, confirmedOne)
+				f.compare(t, 15*time.Minute, confirmedOne, confirmedTwo)
+				f.shows(t, "Confirmed")
 				f.reportOnly(t, false)
 			}
 			f.idle(t)
