@@ -408,20 +408,24 @@ func (s *Store) matchesPending(ctx context.Context, tx *sql.Tx, folder string, p
 	return valid && (len(pending) == 0 || count > 0), err
 }
 
-// currentPending returns the captured rows that no newer activity replaced.
-func currentPending(ctx context.Context, tx *sql.Tx, folder string, pending []PendingRefresh) ([]PendingRefresh, error) {
-	var current []PendingRefresh
-	err := groupRows(ctx, tx, "SELECT connection_id, revision FROM refresh_pending WHERE folder = ?", func(rows *sql.Rows) error {
+// unpaidPending returns the captured rows that are still queued and that this
+// server has neither accepted nor been excluded from.
+func unpaidPending(ctx context.Context, tx *sql.Tx, server Connection, folder string, pending []PendingRefresh) ([]PendingRefresh, error) {
+	var unpaid []PendingRefresh
+	err := groupRows(ctx, tx, `SELECT p.connection_id, p.revision FROM refresh_pending p
+        LEFT JOIN pending_delivery_receipts r ON r.connection_id = p.connection_id AND r.folder = p.folder
+          AND r.server_id = ? AND r.server_revision = ?
+        WHERE p.folder = ? AND r.server_id IS NULL`, func(rows *sql.Rows) error {
 		var id, revision string
 		if err := rows.Scan(&id, &revision); err != nil {
 			return err
 		}
 		for _, p := range pending {
-			if p.ConnectionID == id && p.Revision == revision {
-				current = append(current, p)
+			if p.ConnectionID == id && p.Revision == revision && p.destinationRevision(server.ID) != "" {
+				unpaid = append(unpaid, p)
 			}
 		}
 		return nil
-	}, folder)
-	return current, err
+	}, server.ID, server.Revision, folder)
+	return unpaid, err
 }

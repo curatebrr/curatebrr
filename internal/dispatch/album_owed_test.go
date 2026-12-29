@@ -27,6 +27,7 @@ type owedFixture struct {
 	pause  func(bool)
 	albums map[string][]string
 	down   bool
+	gone   bool
 	failed bool
 	sends  int
 	reads  []string
@@ -47,6 +48,16 @@ func (f *owedFixture) lidarr(t *testing.T, name string) store.Connection {
 	c, err := f.db.CreateConnection(t.Context(), store.Connection{Kind: "lidarr", URL: "http://" + name + ".invalid", Uses: &groups.Uses{Refreshes: true}, Webhook: &store.WebhookCredentials{Username: name, PasswordHash: "fixture"}}, "key")
 	require.NoError(t, err)
 	return c
+}
+
+// pausable returns the server that setPaused acts on, not the second Silo.
+func (f *owedFixture) pausable(t *testing.T) store.Connection {
+	t.Helper()
+	all, err := f.db.Connections(t.Context())
+	require.NoError(t, err)
+	i := slices.IndexFunc(all, func(c store.Connection) bool { return c.URL == "http://silo.invalid" })
+	require.NotEqual(t, -1, i)
+	return all[i]
 }
 
 func (f *owedFixture) album(t *testing.T, c store.Connection, id string) {
@@ -97,6 +108,9 @@ func (f *owedFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 		return recoveryResponse(http.StatusAccepted, ""), nil
 	}
 	if r.URL.Host == "radarr.invalid" {
+		if f.gone {
+			return recoveryResponse(http.StatusNotFound, ""), nil
+		}
 		return recoveryResponse(http.StatusOK, `{"id":7,"title":"Test","tmdbId":7,"path":"/Movies/Test {tmdb-7}","hasFile":true,"movieFile":{"path":"/Movies/Test {tmdb-7}/movie.mkv","size":123}}`), nil
 	}
 	id := r.URL.Query().Get("foreignAlbumId")
@@ -388,37 +402,48 @@ func TestUpgradeKeepsHoldWithoutSource(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		older   bool
+		deleted bool
+		video   bool
 		second  string
 		removed []string
 		want    int
 	}{
 		{name: "same Lidarr", older: true, second: "music", removed: []string{"b"}, want: 1},
 		{name: "second Lidarr", older: true, second: "other", removed: []string{"b"}, want: 1},
+		{name: "first Lidarr deleted", older: true, deleted: true, second: "other", removed: []string{"b"}, want: 1},
+		{name: "shared video gone", older: true, video: true, want: 1},
 		{name: "every album removed", older: true, second: "music", removed: []string{"a", "b"}},
 		{name: "current hold without albums", second: "music", removed: []string{"b"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newOwedFixture(t)
 			second := f.music
-			if tc.second != "music" {
+			if tc.second == "other" {
 				second = f.lidarr(t, tc.second)
 			}
 			f.album(t, f.music, "a")
 			require.NoError(t, f.dispatch(t))
-			servers, err := f.db.Connections(t.Context())
-			require.NoError(t, err)
-			for _, server := range servers {
-				if server.URL == "http://silo.invalid" {
-					require.NoError(t, f.db.HoldRefresh(t.Context(), server, f.title().Path, f.now))
-				}
+			if tc.video {
+				f.importTitle(t)
 			}
+			f.setPaused(true)
+			require.NoError(t, f.dispatch(t))
+			require.NoError(t, f.db.HoldRefresh(t.Context(), f.pausable(t), f.title().Path, f.now))
+			f.setPaused(false)
 			if tc.older {
 				require.NoError(t, f.db.Close())
 				storetest.DowngradeTo57(t, f.dbPath)
+				var err error
 				f.db, err = storetest.Open(t.Context(), f.dbPath, store.WithClock(func() time.Time { return f.now }))
 				require.NoError(t, err)
 			}
-			f.album(t, second, "b")
+			if tc.deleted {
+				require.NoError(t, f.db.DeleteConnection(t.Context(), f.music.ID))
+			}
+			f.gone = tc.video
+			if tc.second != "" {
+				f.album(t, second, "b")
+			}
 			f.setPaused(true)
 			require.NoError(t, f.dispatch(t))
 			for _, id := range tc.removed {
@@ -470,6 +495,29 @@ func TestFailedSendKeepsAlbumWhenAnotherSourceImports(t *testing.T) {
 	}
 }
 
+func TestFailedSendSkipsPaidAlbum(t *testing.T) {
+	f := newOwedFixture(t)
+	other := f.lidarr(t, "other")
+	f.album(t, f.music, "a")
+	f.now = f.now.Add(time.Hour)
+	require.Error(t, newDispatcher(t, stopAfterReceipt{Store: f.db}, 0, zerolog.Nop(), f).Dispatch(t.Context(), f.now))
+	require.Equal(t, 1, f.sends)
+	f.restart(t)
+	f.album(t, other, "b")
+	f.onSend = func() { f.album(t, other, "b") }
+	f.failed = true
+	require.Error(t, f.dispatch(t))
+	f.failed = false
+	f.setPaused(true)
+	f.remove(other, "b")
+	f.setPaused(false)
+	for range 3 {
+		require.NoError(t, f.dispatch(t))
+	}
+	require.Equal(t, 1, f.sends)
+	f.settled(t)
+}
+
 // movingLidarr changes a connection between reading its albums and its address.
 type movingLidarr struct {
 	*store.Store
@@ -486,16 +534,26 @@ func (s *movingLidarr) ConnectionWithCredential(ctx context.Context, id string) 
 }
 
 func TestLidarrReplacedDuringRecheckIsNotAsked(t *testing.T) {
-	f := newOwedFixture(t)
-	f.album(t, f.music, "a")
-	f.setPaused(true)
-	require.NoError(t, f.dispatch(t))
-	f.setPaused(false)
-	db := &movingLidarr{Store: f.db, id: f.music.ID, move: func() { f.replace(t, "replacement") }}
-	f.now = f.now.Add(time.Hour)
-	require.NoError(t, newDispatcher(t, db, 0, zerolog.Nop(), f).Dispatch(t.Context(), f.now))
-	require.Nil(t, db.move)
-	require.Empty(t, f.reads)
-	require.Equal(t, 1, f.sends)
-	f.settled(t)
+	for _, held := range []bool{false, true} {
+		name, want := "pending work ends", 0
+		if held {
+			name, want = "held work stays owed", 1
+		}
+		t.Run(name, func(t *testing.T) {
+			f := newOwedFixture(t)
+			f.album(t, f.music, "a")
+			f.setPaused(true)
+			if held {
+				require.NoError(t, f.dispatch(t))
+			}
+			f.setPaused(false)
+			db := &movingLidarr{Store: f.db, id: f.music.ID, move: func() { f.replace(t, "replacement") }}
+			f.now = f.now.Add(time.Hour)
+			require.NoError(t, newDispatcher(t, db, 0, zerolog.Nop(), f).Dispatch(t.Context(), f.now))
+			require.Nil(t, db.move)
+			require.Empty(t, f.reads)
+			require.Equal(t, want, f.sends)
+			f.settled(t)
+		})
+	}
 }

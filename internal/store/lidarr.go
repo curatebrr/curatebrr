@@ -172,7 +172,7 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 		if err := rows.Scan(&e.ConnectionID, &e.Generation, &e.key, &e.Kind, &date, &payload); err != nil {
 			return nil, false, err
 		}
-		if len(owed) > 0 && !owed.covers(e.ConnectionID, e.key) {
+		if len(owed) > 0 && !owed[e.ConnectionID].covers(e.key) {
 			continue
 		}
 		var imp lidarrImport
@@ -195,7 +195,7 @@ func (s *Store) OwedAlbums(ctx context.Context, folder string, owed AlbumWork) (
 	for source, keys := range owed {
 		for key := range keys {
 			if !slices.ContainsFunc(events, func(e LidarrActivity) bool {
-				return (source == unknownSource || source == e.ConnectionID) && (key == unknownAlbums || key == e.key)
+				return source == e.ConnectionID && (key == unknownAlbums || key == e.key)
 			}) {
 				return nil, false, nil
 			}

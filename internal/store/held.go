@@ -80,8 +80,8 @@ func (s *Store) HoldPendingRefresh(ctx context.Context, c Connection, pending []
 		return err
 	}
 	// Completion deletes the captured rows still in the queue, even when
-	// another source has added its own. Hold exactly those.
-	pending, err = currentPending(ctx, tx, folder, pending)
+	// another source has added its own. Hold those this server still owes.
+	pending, err = unpaidPending(ctx, tx, c, folder, pending)
 	if err != nil || len(pending) == 0 {
 		return err
 	}
@@ -153,7 +153,7 @@ func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, 
 	var previous string
 	priorSources, priorAlbums := "[]", "{}"
 	err := tx.QueryRowContext(ctx, `SELECT h.activity_at, CASE WHEN r.server_id IS NULL THEN h.music_sources ELSE '[]' END,
-        CASE WHEN r.server_id IS NULL THEN h.music_albums ELSE '{}' END
+        CASE WHEN r.server_id IS NOT NULL OR h.music_albums = '' AND (h.retry OR h.compare_only) THEN '{}' ELSE h.music_albums END
         FROM refresh_held h JOIN connections c ON h.server_id=c.id
         LEFT JOIN held_delivery_receipts r ON h.server_id=r.server_id AND h.folder=r.folder AND r.server_revision=c.revision
         WHERE h.server_id = ? AND h.folder = ?`, serverID, folder).Scan(&previous, &priorSources, &priorAlbums)
@@ -169,21 +169,14 @@ func mergeHeldRefresh(ctx context.Context, tx *sql.Tx, serverID, folder string, 
 			activity = date
 		}
 	}
-	work, err := decodeAlbumWork(priorSources, priorAlbums)
+	work, err := heldAlbums(ctx, tx, folder, priorSources, priorAlbums)
 	if err != nil {
 		return err
-	}
-	unnamed := priorAlbums == unrecordedAlbums && len(work) == 0
-	if unnamed && len(albums) > 0 {
-		work[unknownSource] = albumEvents{unknownAlbums: ""}
 	}
 	work.add(albums)
 	sources, owed, err := work.encode()
 	if err != nil {
 		return err
-	}
-	if unnamed && len(work) == 0 {
-		owed = unrecordedAlbums
 	}
 	if _, err := tx.ExecContext(ctx, "DELETE FROM refresh_held WHERE server_id = ? AND folder = ?", serverID, folder); err != nil {
 		return err
@@ -274,7 +267,8 @@ func (s *Store) ClaimHeldRefresh(ctx context.Context, h HeldRefresh) (_ *HeldRef
 	var sent sql.NullString
 	var gone sql.NullBool
 	var sources, albums string
-	err = tx.QueryRowContext(ctx, `SELECT h.revision, r.sent_at, r.gone, h.music_sources, h.music_albums FROM refresh_held h
+	err = tx.QueryRowContext(ctx, `SELECT h.revision, r.sent_at, r.gone, h.music_sources,
+        CASE WHEN h.music_albums = '' AND (h.retry OR h.compare_only) THEN '{}' ELSE h.music_albums END FROM refresh_held h
         JOIN connections c ON c.id = h.server_id
         LEFT JOIN held_delivery_receipts r ON r.server_id = h.server_id AND r.folder = h.folder AND r.server_revision = c.revision
         WHERE h.server_id = ? AND h.folder = ?`, h.ServerID, h.Folder).Scan(&revision, &sent, &gone, &sources, &albums)
@@ -311,7 +305,7 @@ func (s *Store) ClaimHeldRefresh(ctx context.Context, h HeldRefresh) (_ *HeldRef
 	}
 	// A claim rotates the fence in place. Only replacement work deletes the
 	// row and its receipt, so a second interruption can resume settlement too.
-	h.Albums, err = decodeAlbumWork(sources, albums)
+	h.Albums, err = heldAlbums(ctx, tx, h.Folder, sources, albums)
 	if err != nil {
 		return nil, err
 	}

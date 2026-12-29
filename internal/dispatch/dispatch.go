@@ -462,6 +462,12 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		if !due {
 			return serverResult{}
 		}
+		// Replacing Lidarr during the lookup ends its queued work.
+		if _, err := s.db.RefreshTargets(ctx, connection, group.folder, group.rows); errors.Is(err, store.ErrRefreshChanged) {
+			return serverResult{stale: true}
+		} else if err != nil {
+			return serverResult{storageErr: err}
+		}
 	}
 	d := s.delivery(rt.Runtime)
 	sentAt := s.now()
