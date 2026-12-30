@@ -3,6 +3,7 @@
 package compare
 
 import (
+	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -75,5 +76,49 @@ func TestComparisonClearsEachFoundSeason(t *testing.T) {
 		check(found, missed, false)
 		f.cards = map[string][]string{"tv": {"one", "two", "three"}}
 		check(found, found, false)
+	})
+}
+
+func TestComparisonKeepsMissNewerThanItsRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		movie := compareMovie(1, "/arr/Movies/One", "one.mkv", 10)
+		f := newCompareFixture(t, []store.ArrTitle{movie}, nil, map[string][]string{"movies": {"one"}}, map[string]store.ArrFile{"one": {Path: "/media/Movies/One/one.mkv", Size: 10}})
+		event := store.ArrEvent{Type: "downloadFolderImported", Date: f.now, TitleID: 1, TitleKey: movie.Key, HistoryID: 1, Payload: []byte(`{"data":{"importedPath":"/arr/Movies/One/one.mkv"}}`)}
+		require.NoError(t, f.db.SaveArrPoll(ctx, f.radarr, f.now, []store.ArrEvent{event}, []store.ArrTitle{movie}, false))
+		pending, err := f.db.PendingRefreshFolder(ctx, movie.Path)
+		require.NoError(t, err)
+		targets, err := f.db.RefreshTargets(ctx, f.server, movie.Path, pending)
+		require.NoError(t, err)
+		require.NoError(t, f.db.RecordRefreshSent(ctx, f.server, targets, f.now, false))
+		require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{f.server}))
+		passes, err := f.db.PendingConfirmations(ctx)
+		require.NoError(t, err)
+		require.Len(t, passes, 1)
+
+		read, missed := false, false
+		service := f.service()
+		service.transport = rateLimitTransport(func(r *http.Request) (*http.Response, error) {
+			read = read || r.URL.Path == "/api/v2/catalog/items/one"
+			if read && !missed && r.URL.Query().Get("library_id") == "tv" {
+				f.now = f.now.Add(time.Second)
+				next := passes[0]
+				next.State, next.Difference, next.FinishedAt = store.ConfirmationMismatch, store.ProvenMissing, f.now.UTC()
+				saved, err := f.db.AdvanceConfirmation(ctx, passes[0], next)
+				require.NoError(t, err)
+				require.True(t, saved)
+				missed = true
+			}
+			return f.RoundTrip(r)
+		})
+		for _, want := range []store.ConfirmationState{store.ConfirmationMismatch, store.ConfirmationConfirmed} {
+			f.now = f.now.Add(time.Hour)
+			require.NoError(t, service.Server(ctx, f.server.ID))
+			require.True(t, missed)
+			rows, err := f.db.RefreshConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			require.Equal(t, want, rows[0].State)
+		}
 	})
 }

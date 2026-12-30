@@ -308,7 +308,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 		if err != nil {
 			return err
 		}
-		sources = append(sources, store.CompareSource{Connection: source, Titles: titles, Before: before})
+		sources = append(sources, store.CompareSource{Connection: source, Titles: titles, Before: before, StartedAt: now})
 		if previous != nil {
 			generation, ok := previous.Sources[source.ID]
 			if !ok || generation != source.ArrGeneration {

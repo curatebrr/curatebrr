@@ -101,7 +101,7 @@ func (f *confirmedTitle) compare(t *testing.T, after time.Duration, present ...s
 func (f *confirmedTitle) save(t *testing.T, after time.Duration, source store.CompareSource, files []store.LibraryFile, differences ...store.RefreshConfirmation) {
 	t.Helper()
 	var err error
-	source.Connection = f.source
+	source.Connection, source.StartedAt = f.source, f.at.Add(after)
 	source.Before, err = f.db.ArrTitles(t.Context(), f.source.ID)
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), f.server, []store.CompareSource{source}, files, differences, false, f.at.Add(after), "", nil, ""))

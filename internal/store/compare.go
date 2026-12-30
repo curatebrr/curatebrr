@@ -36,6 +36,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
+	// StartedAt precedes every read of this comparison. A later miss is newer.
+	StartedAt time.Time
 	// Inconclusive maps current arr files to server paths by title for unresolved sizes.
 	Inconclusive map[int64]map[ArrFile]string
 }
@@ -844,8 +846,11 @@ func (r RefreshConfirmation) inconclusive(server Connection) bool {
 
 func currentFiles(compared []CompareSource, r RefreshConfirmation) []ArrFile {
 	for _, source := range compared {
+		if source.Connection.ID != r.ConnectionID || r.FinishedAt.After(source.StartedAt) {
+			continue
+		}
 		for _, title := range source.Titles {
-			if source.Connection.ID == r.ConnectionID && title.ID == r.TitleID && !title.Removed {
+			if title.ID == r.TitleID && !title.Removed {
 				return title.Files
 			}
 		}
