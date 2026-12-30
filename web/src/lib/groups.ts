@@ -244,14 +244,14 @@ export async function readGroups(client: QueryClient, body?: string) {
   })
   while (!result && check !== latestRead) {
     check = latestRead
+    if (check.saving) missedUpdates.add(client)
     try {
       result = await check.request
     } catch (error) {
       if (check !== latestRead) continue
-      if (installed === sequence) return "superseded"
+      if (installed === sequence) return "recovered"
       if (!check.saving) {
         if (isUnauthorized(error)) throw error
-        missedUpdates.add(client)
         return
       }
       if (!isUnauthorized(error)) startRead(client)
@@ -264,6 +264,7 @@ async function fetchGroups(
   client: QueryClient,
   body?: string
 ): Promise<"changed" | "unchanged" | "recovered" | "superseded" | undefined> {
+  const recovering = waitingForGroups(client)
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -283,7 +284,7 @@ async function fetchGroups(
   } catch (error) {
     if (body || started === sequence) throw error
   }
-  if (installed === sequence) return "superseded"
+  if (installed === sequence) return recovering ? "recovered" : "superseded"
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
