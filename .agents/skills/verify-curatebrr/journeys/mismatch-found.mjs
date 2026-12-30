@@ -33,20 +33,21 @@ export default async function ({ page, capture, navigate, api, upstream, assert,
     ["/silo/api/v2/catalog", "/plex-video/library/sections/movies/all"].map(
       path => upstream.requests().filter(r => r.path === path).length
     )
-  const readAgain = async start => {
+  const readAfter = async start => {
     const before = reads()
     await start()
     await until(() => reads().every((count, i) => count > before[i]), "Both catalogs were read")
   }
-  // One worker runs comparisons in turn, so reads for a second request prove the first has finished.
+  // One comparison can already be running and another starts only when it ends, so a
+  // third round of reads proves that the comparison requested here has finished.
   const checkNow = async () => {
     await navigate("Mismatches")
     const response = page.waitForResponse(r => new URL(r.url()).pathname === "/api/compare" && r.request().method() === "POST")
-    await readAgain(async () => {
+    await readAfter(async () => {
       await page.getByRole("button", { name: "Check now", exact: true }).click()
       assert.equal((await response).status(), 202)
     })
-    await readAgain(async () => assert.equal((await api("POST", "/api/compare")).status, 202))
+    for (let round = 2; round <= 3; round++) await readAfter(async () => assert.equal((await api("POST", "/api/compare")).status, 202))
   }
 
   await page.setViewportSize({ width: 1440, height: 900 })
