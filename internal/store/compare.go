@@ -192,10 +192,10 @@ func backfillLibraryIdentities(ctx context.Context, tx *sql.Tx) error {
 	return rows.Err()
 }
 
-// A library that lost its files keeps the ones it last listed.
+// A library still expected to list files keeps the ones it last listed.
 func replaceLibraryFiles(ctx context.Context, tx *sql.Tx, serverID string, files []LibraryFile, at time.Time) error {
 	if _, err := tx.ExecContext(ctx, `DELETE FROM library_files WHERE server_id = ? AND library_id NOT IN (
-	 SELECT g.library_id FROM library_compare_gaps g WHERE g.server_id = library_files.server_id AND g.connection_id = g.server_id AND g.listed_before = TRUE)`, serverID); err != nil {
+	 SELECT g.library_id FROM library_compare_gaps g WHERE g.server_id = library_files.server_id AND g.connection_id = g.server_id AND g.expected = TRUE)`, serverID); err != nil {
 		return err
 	}
 	insert, err := tx.PrepareContext(ctx, `INSERT INTO library_files (server_id,library_id,path,size,observed_at,identities,series) VALUES (?,?,?,?,?,?,?)`)
@@ -383,7 +383,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			}
 		}
 	}
-	gaps, err := answers.gaps(ctx, tx, open)
+	gaps, err := answers.gaps(ctx, tx, last, open)
 	if err != nil {
 		return err
 	}

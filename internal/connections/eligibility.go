@@ -199,8 +199,11 @@ func CurrentConfirmations(ctx context.Context, db CatalogReader, byID map[string
 			row := &rows[c.index]
 			source := byID[row.ConnectionID]
 			generation, ok := snapshot.Sources[row.ConnectionID]
-			if !ok || source.ID == "" || !observation.At.After(row.FinishedAt) || !observation.CurrentCatalog(now, byID[id].Revision, generation, source.ArrGeneration) ||
-				slices.ContainsFunc(c.paths, func(key store.CatalogPath) bool { return !snapshot.Answered(row.ConnectionID, key.LibraryID) }) {
+			if !ok || source.ID == "" || !observation.At.After(row.FinishedAt) || !observation.CurrentCatalog(now, byID[id].Revision, generation, source.ArrGeneration) {
+				continue
+			}
+			if slices.ContainsFunc(c.paths, func(key store.CatalogPath) bool { return !snapshot.Answered(row.ConnectionID, key.LibraryID) }) {
+				row.CatalogEmpty = true
 				continue
 			}
 			applyCatalog(row, c.paths, snapshot.Current[c.title], snapshot)

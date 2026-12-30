@@ -708,7 +708,7 @@ func unansweredLists(last *store.LibraryCompare, server store.Connection, availa
 	}
 	var lists []unansweredList
 	for _, gap := range last.Gaps {
-		if !gap.ListedBefore {
+		if !gap.Expected {
 			continue
 		}
 		if gap.LibraryID != "" {

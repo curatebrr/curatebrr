@@ -23,7 +23,7 @@ func TestCompareGapsOnlyDescribeTheirOwnComparison(t *testing.T) {
 	require.NoError(t, f.save(t, f.server, titles, nil, nil, false, f.at.Add(2*time.Hour), nil, ""))
 	last, err := f.db.LibraryCompare(t.Context(), f.server.ID)
 	require.NoError(t, err)
-	require.Equal(t, []store.CompareGap{{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true}}, last.Gaps)
+	require.Equal(t, []store.CompareGap{{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true, Expected: true}}, last.Gaps)
 	require.False(t, last.Answered(f.source.ID, "movies"))
 	require.True(t, last.Answered(f.source.ID, "tv"))
 	files, err := f.db.LibraryFiles(t.Context(), f.server.ID)
@@ -46,8 +46,18 @@ func TestCompareGapsOnlyDescribeTheirOwnComparison(t *testing.T) {
 }
 
 // Outside comparison the arr poller reads full lists only to restore titles
-// after a pause. An empty list there must not look like removals.
-func TestEmptyRestoredInventoryQueuesNothing(t *testing.T) {
+// after a pause. A list without files there must not look like removals, and the
+// next comparison still has to see which files the arr stopped naming.
+func TestRestoredInventoryWithoutFilesProvesNothing(t *testing.T) {
+	bare := newSentFixture(t).title
+	bare.Files = nil
+	for name, titles := range map[string][]store.ArrTitle{"no titles": nil, "titles without files": {bare}} {
+		t.Run(name, func(t *testing.T) { restoreWithoutFiles(t, titles) })
+	}
+}
+
+func restoreWithoutFiles(t *testing.T, titles []store.ArrTitle) {
+	t.Helper()
 	f := newSentFixture(t)
 	f.advance(t, store.ConfirmationConfirmed)
 	confirmed := f.only(t)
@@ -66,7 +76,15 @@ func TestEmptyRestoredInventoryQueuesNothing(t *testing.T) {
 	require.NoError(t, err)
 	source, err := f.db.Connection(t.Context(), f.source.ID)
 	require.NoError(t, err)
-	require.NoError(t, f.db.RestoreInventory(t.Context(), source, nil, observed))
+	before, err := f.db.ArrTitles(t.Context(), f.source.ID)
+	require.NoError(t, err)
+	require.NoError(t, f.db.RestoreInventory(t.Context(), source, titles, observed))
+	after, err := f.db.ArrTitles(t.Context(), f.source.ID)
+	require.NoError(t, err)
+	require.Equal(t, before, after)
+	due, err = f.db.InventoryDue(t.Context(), f.source.ID)
+	require.NoError(t, err)
+	require.False(t, due)
 	require.Empty(t, f.pending(t))
 	require.Empty(t, f.held(t))
 	require.Equal(t, confirmed, f.only(t))

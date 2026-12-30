@@ -207,7 +207,11 @@ func (s *Store) arrEvents(ctx context.Context, query string, args ...any) ([]Arr
 
 // ArrTitles returns the source's stored file inventory in native title ID order.
 func (s *Store) ArrTitles(ctx context.Context, id string) ([]ArrTitle, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT arr_id, title_key, name, path, external_id, files, removed
+	return arrTitles(ctx, s.db, id)
+}
+
+func arrTitles(ctx context.Context, db rowsReader, id string) ([]ArrTitle, error) {
+	rows, err := db.QueryContext(ctx, `SELECT arr_id, title_key, name, path, external_id, files, removed
 		FROM arr_titles WHERE connection_id = ? ORDER BY arr_id`, id)
 	if err != nil {
 		return nil, err
@@ -288,8 +292,15 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 				return ErrArrPollStale
 			}
 		}
-		// Retain identities for existing pending work, including removals.
-		if _, err := tx.ExecContext(ctx, "UPDATE arr_titles SET removed=TRUE WHERE connection_id=?", id); err != nil {
+		before, err := arrTitles(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		if (CompareSource{Before: before, Titles: titles}).emptied() {
+			// A list without files proves no removal.
+			snapshot = nil
+		} else if _, err := tx.ExecContext(ctx, "UPDATE arr_titles SET removed=TRUE WHERE connection_id=?", id); err != nil {
+			// Retain identities for existing pending work, including removals.
 			return err
 		}
 	}

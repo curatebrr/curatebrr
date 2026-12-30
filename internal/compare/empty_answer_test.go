@@ -217,11 +217,11 @@ func emptyAnswer(t *testing.T, server, kind string, reportOnly bool, empty strin
 
 	full, cards := *list, f.cards[library]
 	f.cards[otherLibrary] = f.cards[otherLibrary][:1]
-	gap := store.CompareGap{ConnectionID: arr.ID, ListedBefore: true}
+	gap := store.CompareGap{ConnectionID: arr.ID, ListedBefore: true, Expected: true}
 	switch empty {
 	case "library":
 		f.cards[library] = nil
-		gap = store.CompareGap{ConnectionID: f.server.ID, LibraryID: library, ListedBefore: true}
+		gap = store.CompareGap{ConnectionID: f.server.ID, LibraryID: library, ListedBefore: true, Expected: true}
 	case "arr":
 		*list = nil
 	default:
@@ -277,7 +277,7 @@ func TestEmptyArrBesideAnotherOfItsKind(t *testing.T) {
 		got := f.saved(t, "movies", f.radarr)
 		require.Equal(t, []string{third.Path}, got.Pending, "the other Radarr is still compared")
 		require.Empty(t, got.Held, "no list shows whether the empty Radarr has this file")
-		require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.radarr.ID, ListedBefore: true})
+		require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.radarr.ID, ListedBefore: true, Expected: true})
 
 		f.movies = full
 		f.compare(t)
@@ -287,13 +287,103 @@ func TestEmptyArrBesideAnotherOfItsKind(t *testing.T) {
 	})
 }
 
+// Another arr's answer cannot show who owns a file in the folder of a title
+// that is listed without files.
+func TestFilesOfTitlesWithoutFilesBesideAnotherArr(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		more []store.ArrTitle
+		held []string
+	}{
+		{"no title has files", nil, nil},
+		{"another title has files", []store.ArrTitle{listedTitle("radarr", 3, "Three")}, []string{"/arr/Movies/Bare"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				one, bare := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Bare")
+				f := newListing(t, "silo", false, []store.ArrTitle{one}, nil)
+				second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second.test"}, "radarr-key")
+				require.NoError(t, err)
+				titles := append(withoutFiles([]store.ArrTitle{bare}), tc.more...)
+				f.extra["second.test"] = titles
+				require.NoError(t, f.db.SaveArrPoll(t.Context(), second, f.now, nil, titles, true))
+				f.put("movies", append([]store.ArrTitle{one}, tc.more...)...)
+				f.compare(t)
+
+				f.put("movies", bare)
+				f.compare(t)
+				got := f.saved(t, "movies", f.radarr)
+				require.Equal(t, tc.held, got.Held)
+				require.Empty(t, got.Pending)
+				if tc.held == nil {
+					require.Empty(t, got.Rows)
+				}
+			})
+		})
+	}
+}
+
+// A Retry waiting to be sent stays visible when its file changes in the arr
+// while the library lists nothing.
+func TestEmptyLibraryKeepsAWaitingRetry(t *testing.T) {
+	for _, change := range []string{"moved", "renamed", "replaced"} {
+		t.Run(change, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				one, open := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Open")
+				f := newListing(t, "silo", false, []store.ArrTitle{one, open}, nil)
+				f.put("movies", one)
+				f.compare(t)
+				rows, err := f.db.RefreshConfirmations(t.Context())
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				media := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), &unreachable{}, dispatch.WithClock(f.db.RequestTime), dispatch.WithAvailability(&unreachable{}))
+				require.NoError(t, media.RefreshNow(t.Context(), f.server.ID, store.UIRefreshTitleID(rows[0])))
+				waiting := f.saved(t, "movies", f.radarr)
+				require.Len(t, waiting.Rows, 1)
+				require.Equal(t, store.ConfirmationPending, waiting.Rows[0].State)
+				require.Equal(t, []string{open.Path}, waiting.Held)
+
+				switch change {
+				case "moved":
+					open.Path, open.Key = "/arr/Movies/Elsewhere", "/arr/Movies/Elsewhere"
+					open.Files = []store.ArrFile{{Path: "/arr/Movies/Elsewhere/file.mkv", Size: 10}}
+				case "renamed":
+					open.Files = []store.ArrFile{{Path: "/arr/Movies/Open/renamed.mkv", Size: 10}}
+				case "replaced":
+					open.Files = []store.ArrFile{{Path: open.Files[0].Path, Size: 999}}
+				}
+				f.movies = []store.ArrTitle{one, open}
+				cards := f.cards["movies"]
+				f.cards["movies"] = nil
+				f.compare(t)
+				during := f.saved(t, "movies", f.radarr)
+				require.Equal(t, waiting.Rows, during.Rows)
+				require.Equal(t, waiting.Held, during.Held)
+				require.Empty(t, during.Pending)
+
+				f.cards["movies"] = cards
+				f.compare(t)
+				got := f.saved(t, "movies", f.radarr)
+				require.Equal(t, waiting.Held, got.Held)
+				if change == "moved" {
+					require.Equal(t, []string{open.Path}, got.Pending)
+					return
+				}
+				require.Empty(t, got.Pending, "the waiting Retry covers the changed file")
+				require.Len(t, got.Rows, 1)
+				require.Equal(t, store.ConfirmationMismatch, got.Rows[0].State)
+			})
+		})
+	}
+}
+
 // A library or arr that never listed a file is no fault. Its first files are
 // recorded like a first comparison, and later differences are repaired.
 func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 	for _, late := range []string{"library", "arr"} {
 		t.Run(late, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				one, two, three := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 3, "Three")
+				one, two, three, four := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 3, "Three"), listedTitle("radarr", 4, "Four")
 				var movies []store.ArrTitle
 				if late == "library" {
 					movies = []store.ArrTitle{one, two}
@@ -315,17 +405,25 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 				if late == "library" {
 					f.put("movies", one)
 				} else {
-					f.movies = []store.ArrTitle{one}
+					f.movies = []store.ArrTitle{one, three}
 				}
 				f.compare(t)
 				got := f.saved(t, "movies", f.radarr)
 				require.Empty(t, got.Pending)
 				require.Empty(t, got.Held)
-				require.Len(t, got.Rows, 1, "the first files leave one difference on record")
-				f.movies = append(f.movies, three)
+				differences := []string{two.Path}
+				if late == "arr" {
+					differences = []string{two.Path, three.Path}
+				}
+				recorded := make([]string, 0, len(got.Rows))
+				for _, row := range got.Rows {
+					recorded = append(recorded, row.Folder)
+				}
+				require.ElementsMatch(t, differences, recorded, "the first files leave their differences on record")
+				f.movies = append(f.movies, four)
 				f.compare(t)
 				got = f.saved(t, "movies", f.radarr)
-				require.Equal(t, []string{three.Path}, got.Pending)
+				require.Equal(t, []string{four.Path}, got.Pending)
 				require.Empty(t, got.Held)
 			})
 		})
@@ -342,7 +440,7 @@ func TestRemovalsExplainEmptyLists(t *testing.T) {
 		f.compare(t)
 		f.cards["movies"] = nil
 		f.compare(t)
-		require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true})
+		require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true, Expected: true})
 
 		events := make([]store.ArrEvent, 0, 2)
 		for i, title := range []store.ArrTitle{one, two} {
@@ -353,10 +451,47 @@ func TestRemovalsExplainEmptyLists(t *testing.T) {
 		require.Len(t, removals, 2, "each removal still queues its refresh")
 		f.movies = nil
 		f.compare(t)
-		require.ElementsMatch(t, []store.CompareGap{{ConnectionID: f.radarr.ID}, {ConnectionID: f.sonarr.ID}, {ConnectionID: f.server.ID, LibraryID: "movies"}, {ConnectionID: f.server.ID, LibraryID: "tv"}}, f.gaps(t))
+		require.ElementsMatch(t, []store.CompareGap{{ConnectionID: f.radarr.ID, ListedBefore: true}, {ConnectionID: f.sonarr.ID}, {ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true}, {ConnectionID: f.server.ID, LibraryID: "tv"}}, f.gaps(t))
 		got := f.saved(t, "movies", f.radarr)
 		require.Equal(t, removals, got.Pending)
 		require.Empty(t, got.Files, "nothing needs the last list any more")
+
+		three, four := listedTitle("radarr", 3, "Three"), listedTitle("radarr", 4, "Four")
+		f.movies = []store.ArrTitle{three, four}
+		f.put("movies", three)
+		f.compare(t)
+		require.ElementsMatch(t, append(removals, four.Path), f.saved(t, "movies", f.radarr).Pending, "both lists were in use before, so this is no first comparison")
+	})
+}
+
+// Without its mapping no arr file belongs to the library. That is no proof that
+// the library was never in use.
+func TestEmptyLibraryKeepsItsHistoryThroughMappingEdits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		one, two := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two")
+		f := newListing(t, "silo", false, []store.ArrTitle{one, two}, nil)
+		f.put("movies", one, two)
+		f.compare(t)
+		mapping := f.server.Mapping
+		remap := func(mapping store.PathMapping) {
+			f.server.Mapping = mapping
+			var err error
+			f.server, err = f.db.UpdateConnection(t.Context(), f.server, nil)
+			require.NoError(t, err)
+		}
+		movies := func(expected bool) store.CompareGap {
+			return store.CompareGap{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true, Expected: expected}
+		}
+		f.cards["movies"] = nil
+		remap(store.PathMapping{})
+		f.compare(t)
+		require.Contains(t, f.gaps(t), movies(false))
+		remap(mapping)
+		f.compare(t)
+		require.Contains(t, f.gaps(t), movies(true))
+		f.put("movies", one)
+		f.compare(t)
+		require.Equal(t, []string{two.Path}, f.saved(t, "movies", f.radarr).Pending)
 	})
 }
 
@@ -368,6 +503,10 @@ func (*accepting) RecordRefresh(context.Context, store.Connection, error) error 
 func (*accepting) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
 }
+
+type unreachable struct{ accepting }
+
+func (*unreachable) Available(context.Context, store.Connection) (bool, error) { return false, nil }
 
 // Work that lands while an empty answer is being read keeps its own result.
 func TestEmptyAnswerOverlapsOtherWork(t *testing.T) {

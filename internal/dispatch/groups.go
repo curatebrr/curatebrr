@@ -75,11 +75,11 @@ func (s *Service) recheck(ctx context.Context, rt store.Runtime, server store.Co
 			if !ok {
 				return nil, store.ErrNotMismatch
 			}
-			at, err := catalogMismatch(ctx, db, rt, server, *row.CatalogRetry)
+			at, empty, err := catalogMismatch(ctx, db, rt, server, *row.CatalogRetry)
 			if err != nil {
 				return nil, err
 			}
-			if at.IsZero() {
+			if at.IsZero() && !empty {
 				continue
 			}
 		}

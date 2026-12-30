@@ -4,6 +4,7 @@ package dispatch_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -236,6 +237,8 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 		{"comparison changed before reservation", store.ConfirmationConfirmed, 0, 0, "stale"},
 		{"comparison expired", store.ConfirmationConfirmed, 0, 0, "expired"},
 		{"changed to report only", store.ConfirmationMismatch, 123, 0, "report only"},
+		{"library then lists nothing", store.ConfirmationConfirmed, 0, 0, "library emptied"},
+		{"arr then lists nothing", store.ConfirmationMismatch, 123, 0, "arr emptied"},
 		{"newer comparison reopens positive confirmation", store.ConfirmationConfirmed, 123, 123, "reopened"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -307,6 +310,14 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 					files = append(files, store.LibraryFile{LibraryID: "movies", Path: name, Size: 123})
 				} else {
 					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: fresh, TitleID: fresh.ID, Folder: fresh.Path, Expected: fresh.Files, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
+				}
+				if !first && strings.HasSuffix(tc.outcome, "emptied") {
+					differences = nil
+					if tc.outcome == "arr emptied" {
+						source.Titles = nil
+					} else {
+						files = nil
+					}
 				}
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, files, differences, first, f.now, "", nil, ""))
 			}
@@ -398,7 +409,7 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 						require.Equal(t, store.ConfirmationConfirmed, row.State)
 					}
 				}
-			case "send":
+			case "send", "library emptied", "arr emptied":
 				require.Equal(t, 2, f.refreshCount())
 				row := f.records(t)[0]
 				require.Equal(t, store.ConfirmationConfirmed, row.State)
