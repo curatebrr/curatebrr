@@ -24,6 +24,8 @@ import (
 	_ "modernc.org/sqlite" // Register the pure-Go SQLite driver.
 )
 
+const busyWait = time.Second
+
 //go:embed migrations/*.sql
 var migrations embed.FS
 
@@ -60,6 +62,7 @@ func Open(ctx context.Context, path string, options ...Option) (*Store, error) {
 	// replacement after cancellation or an idle connection being closed.
 	address := url.URL{Scheme: "file", Path: path}
 	query := address.Query()
+	query.Set("_busy_timeout", strconv.FormatInt(busyWait.Milliseconds(), 10))
 	query.Set("_pragma", "foreign_keys(1)")
 	address.RawQuery = query.Encode()
 	db, err := sql.Open("sqlite", address.String())
