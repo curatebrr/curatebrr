@@ -3,7 +3,9 @@
 package dispatch_test
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -413,6 +415,76 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 	}
 }
 
+// unmeasuredPlexReceipt sends one import that Plex confirms without a size, so
+// only a comparison can judge it.
+func unmeasuredPlexReceipt(t *testing.T) (*acceptanceFixture, store.Connection, store.RefreshConfirmation) {
+	t.Helper()
+	ctx := t.Context()
+	f := newAcceptanceFixture(t, "plex", time.Hour)
+	movie := f.title()
+	movie.Files[0].Size = 0
+	f.save(t, 1, "downloadFolderImported", movie, map[string]any{"data": map[string]string{"importedPath": movie.Files[0].Path}})
+	f.dispatch(t)
+	due, err := f.db.PendingConfirmations(ctx)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	old := due[0]
+	old.State, old.FinishedAt, old.Seen = store.ConfirmationConfirmed, f.now, []store.ArrFile{{Path: fileRoot + "/movie.mkv"}}
+	changed, err := f.db.AdvanceConfirmation(ctx, due[0], old)
+	require.NoError(t, err)
+	require.True(t, changed)
+	server, err := f.db.Connection(ctx, old.ServerID)
+	require.NoError(t, err)
+	return f, server, old
+}
+
+// A file that arrives while the library lists nothing is no part of the waiting
+// Retry, so it still gets its refresh when the retried file has returned.
+func TestFileThatArrivesDuringAnEmptyListOutlivesARetry(t *testing.T) {
+	for _, returned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retried file returned %t", returned), func(t *testing.T) {
+			ctx := t.Context()
+			f, server, old := unmeasuredPlexReceipt(t)
+			movie := f.title()
+			both := movie
+			both.Files = append(slices.Clone(movie.Files), store.ArrFile{Path: movie.Path + "/extra.mkv", Size: 5})
+			compare := func(title store.ArrTitle, first bool, files []store.LibraryFile, missing ...store.ArrFile) {
+				t.Helper()
+				f.now = f.now.Add(5 * time.Minute)
+				before, err := f.db.ArrTitles(ctx, f.source.ID)
+				require.NoError(t, err)
+				var differences []store.RefreshConfirmation
+				if len(missing) > 0 {
+					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: title, TitleID: title.ID, Folder: title.Path, Expected: missing, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
+				}
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}}, files, differences, first, f.now, "", nil, ""))
+			}
+			compare(movie, true, []store.LibraryFile{otherFile})
+			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+			require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(old)))
+			compare(both, false, nil)
+			require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+			require.Equal(t, 1, f.refreshCount())
+
+			if returned {
+				compare(both, false, []store.LibraryFile{otherFile, {LibraryID: "movies", Path: fileRoot + "/movie.mkv", Size: 123}}, both.Files[1])
+			} else {
+				compare(both, false, []store.LibraryFile{otherFile}, both.Files...)
+			}
+			f.dispatch(t)
+			require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+			require.Equal(t, 2, f.refreshCount(), "one refresh covers the folder")
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+			due, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, due, 1)
+			require.ElementsMatch(t, both.Files, due[0].Expected)
+		})
+	}
+}
+
 // An empty list can neither renew nor settle the difference behind a waiting
 // Plex Retry, whatever the other side lists meanwhile and however long it lasts.
 func TestManualPlexRetryWaitsForAUsableComparison(t *testing.T) {
@@ -434,23 +506,8 @@ func TestManualPlexRetryWaitsForAUsableComparison(t *testing.T) {
 		for _, end := range []string{"still missing", "found", "file replaced", "library deselected", "report only", "folder imported"} {
 			t.Run(tc.name+"/"+end, func(t *testing.T) {
 				ctx := t.Context()
-				f := newAcceptanceFixture(t, "plex", time.Hour)
-				movie := f.title()
-				unmeasured := movie
-				unmeasured.Files = []store.ArrFile{{Path: movie.Files[0].Path}}
-				f.save(t, 1, "downloadFolderImported", unmeasured, map[string]any{"data": map[string]string{"importedPath": movie.Files[0].Path}})
-				f.dispatch(t)
-				due, err := f.db.PendingConfirmations(ctx)
-				require.NoError(t, err)
-				require.Len(t, due, 1)
-				old := due[0]
-				old.State, old.FinishedAt, old.Seen = store.ConfirmationConfirmed, f.now, []store.ArrFile{{Path: fileRoot + "/movie.mkv"}}
-				changed, err := f.db.AdvanceConfirmation(ctx, due[0], old)
-				require.NoError(t, err)
-				require.True(t, changed)
-				original := f.records(t)
-				server, err := f.db.Connection(ctx, old.ServerID)
-				require.NoError(t, err)
+				f, server, old := unmeasuredPlexReceipt(t)
+				movie, original := f.title(), f.records(t)
 				compare := func(a answer, titles ...store.ArrTitle) {
 					t.Helper()
 					f.now = f.now.Add(5*time.Minute + a.later)

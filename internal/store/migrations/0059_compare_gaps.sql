@@ -1,7 +1,7 @@
 -- SPDX-License-Identifier: GPL-2.0-or-later
 
--- Name each arr and selected library whose list had no files in a comparison.
--- library_id is empty for an arr. listed_before is true once a comparison saw
+-- Name each arr and selected library whose list had no files in a comparison, and
+-- each paused arr that was compared before. library_id is empty for an arr. listed_before is true once a comparison saw
 -- files in the list. While files are still expected in it, its last results are
 -- kept and the owner is told. A row only describes the comparison with the same
 -- completed_at, so rows an older version leaves behind are ignored.

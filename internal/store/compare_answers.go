@@ -13,7 +13,8 @@ import (
 	"github.com/curatebrr/curatebrr/internal/evidence"
 )
 
-// CompareGap names an arr or a selected library whose list had no files.
+// CompareGap names an arr or a selected library whose list had no files, or
+// a paused arr whose files an earlier comparison saw.
 type CompareGap struct {
 	ConnectionID string
 	LibraryID    string // Empty for an arr.
@@ -196,6 +197,11 @@ func (a CompareAnswers) gaps(ctx context.Context, tx *sql.Tx, last *LibraryCompa
 			gaps = append(gaps, CompareGap{ConnectionID: source.Connection.ID, ListedBefore: last.listedArr(source.Connection), Expected: source.emptied()})
 		}
 	}
+	left, err := a.leftOut(ctx, tx, last)
+	if err != nil {
+		return nil, err
+	}
+	gaps = append(gaps, left...)
 	for _, library := range a.server.Libraries {
 		if !a.silent(library.ID) {
 			continue
@@ -209,6 +215,38 @@ func (a CompareAnswers) gaps(ctx context.Context, tx *sql.Tx, last *LibraryCompa
 		}
 		gap.Expected = gap.ListedBefore && (open[library.ID] || a.wanted(library.ID))
 		gaps = append(gaps, gap)
+	}
+	return gaps, nil
+}
+
+// leftOut keeps the history of arrs that were compared before and are paused.
+func (a CompareAnswers) leftOut(ctx context.Context, tx *sql.Tx, last *LibraryCompare) ([]CompareGap, error) {
+	if last == nil {
+		return nil, nil
+	}
+	known := map[string]bool{}
+	for id := range last.Sources {
+		known[id] = true
+	}
+	for _, gap := range last.Gaps {
+		known[gap.ConnectionID] = gap.LibraryID == ""
+	}
+	for _, source := range a.sources {
+		delete(known, source.Connection.ID)
+	}
+	var gaps []CompareGap
+	for id, arr := range known {
+		if !arr {
+			continue
+		}
+		source := Connection{ID: id}
+		err := tx.QueryRowContext(ctx, `SELECT arr_generation FROM connections WHERE id = ?`, id).Scan(&source.ArrGeneration)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+		if err == nil && last.listedArr(source) {
+			gaps = append(gaps, CompareGap{ConnectionID: id, ListedBefore: true})
+		}
 	}
 	return gaps, nil
 }
@@ -290,11 +328,14 @@ func (c *LibraryCompare) listedArr(arr Connection) bool {
 	if c == nil {
 		return false
 	}
-	if generation, compared := c.Sources[arr.ID]; !compared || generation != arr.ArrGeneration {
+	generation, compared := c.Sources[arr.ID]
+	if compared && generation != arr.ArrGeneration {
 		return false
 	}
-	gap, silent := c.gap(arr.ID, "")
-	return !silent || gap.ListedBefore
+	if gap, silent := c.gap(arr.ID, ""); silent {
+		return gap.ListedBefore
+	}
+	return compared
 }
 
 // introduces tells which differences come from a list that never named a file

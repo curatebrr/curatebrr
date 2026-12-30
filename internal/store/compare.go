@@ -475,7 +475,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			}
 			// The desired arr inventory is shared by servers. Reuse its current
 			// target so another server's compare cannot invalidate an active pass.
-			if targets == 0 || !compareDifferenceCovered(before, r.Absent, r) {
+			if targets == 0 || !compareDifferenceCovered(before, r.Absent, r) || !old.retryCovers(r) {
 				event := ArrEvent{TitleID: r.TitleID}
 				if err := queueConfirmationTarget(ctx, tx, source, event, r.Folder, r.Absent, r.RetryFolder, r.Removal); err != nil {
 					return err
@@ -1111,6 +1111,23 @@ func unavailableCompareTitle(sources []CompareSource, connectionID string, title
 	return false
 }
 
+// retryCovers reports whether a waiting catalog Retry, if any, was accepted for
+// these files. Files that arrived while a list was empty are in the saved arr
+// inventory, but the Retry can end without a refresh for them.
+func (r RefreshConfirmation) retryCovers(difference RefreshConfirmation) bool {
+	if r.CatalogRetry == nil {
+		return true
+	}
+	for _, f := range difference.Expected {
+		if !slices.ContainsFunc(r.CatalogRetry.Expected, func(want ArrFile) bool {
+			return path.Clean(want.Path) == path.Clean(f.Path) && (want.Size <= 0 || want.Size == f.Size)
+		}) {
+			return false
+		}
+	}
+	return true
+}
+
 // prepareCompareTarget returns whether the existing work covers the difference.
 // Retire disproven observations on this server only. The shared target may
 // still be in use by another server's pass.
@@ -1151,6 +1168,9 @@ func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, so
 	activePass := previous.State == ConfirmationPending || previous.State == ConfirmationRetry
 	if sameTarget && activePass && compareDifferenceCovered(previous.Expected, previous.Absent, r) {
 		return true, nil
+	}
+	if !previous.retryCovers(r) {
+		return false, nil
 	}
 	// A target waiting for its first dispatch uses the saved arr inventory.
 	// Preserve it only when that inventory already covers the desired files.

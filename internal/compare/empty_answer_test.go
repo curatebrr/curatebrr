@@ -660,6 +660,64 @@ func TestFirstFilesAfterAnEmptyFirstComparisonAreStateOnly(t *testing.T) {
 	}
 }
 
+// A pause does not undo that an arr was compared before. A replaced arr was not.
+func TestEmptyListAfterAPauseKeepsTheArrsHistory(t *testing.T) {
+	for _, kind := range []string{"radarr", "sonarr"} {
+		for _, replaced := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/replaced %t", kind, replaced), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					movies := []store.ArrTitle{listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two")}
+					series := []store.ArrTitle{listedTitle("sonarr", 1, "One"), listedTitle("sonarr", 2, "Two")}
+					f := newListing(t, "silo", false, movies, series)
+					f.put("movies", movies...)
+					f.put("tv", series...)
+					library, arr, list, titles := "movies", f.radarr, &f.movies, movies
+					if kind == "sonarr" {
+						library, arr, list, titles = "tv", f.sonarr, &f.series, series
+					}
+					pause := func(paused bool) {
+						settings, err := f.db.GroupSettings(t.Context())
+						require.NoError(t, err)
+						settings.Settings.Connections[arr.ID] = groups.Uses{Refreshes: true, Paused: paused}
+						require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+					}
+					f.compare(t)
+					pause(true)
+					for range 2 {
+						f.compare(t)
+						require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: arr.ID, ListedBefore: true})
+					}
+					if replaced {
+						arr.URL = "https://" + kind + ".test"
+						var err error
+						arr, err = f.db.UpdateConnection(t.Context(), arr, nil)
+						require.NoError(t, err)
+					}
+					pause(false)
+					if replaced {
+						require.NoError(t, f.db.SaveArrPoll(t.Context(), arr, f.now, nil, titles, true))
+					}
+					*list = nil
+					f.compare(t)
+					require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: arr.ID, ListedBefore: !replaced, Expected: true})
+
+					*list = titles
+					f.cards[library] = f.cards[library][:1]
+					f.compare(t)
+					got := f.saved(t, library, arr)
+					if replaced {
+						require.Empty(t, got.Pending)
+						require.Len(t, got.Rows, 1)
+						return
+					}
+					require.Empty(t, got.Rows)
+					require.Len(t, got.Pending, 1)
+				})
+			})
+		}
+	}
+}
+
 func rowFolders(rows []store.RefreshConfirmation) []string {
 	folders := make([]string, 0, len(rows))
 	for _, row := range rows {
