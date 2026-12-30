@@ -139,7 +139,7 @@ type CatalogReader interface {
 }
 
 // CurrentConfirmations updates display copies only. A newer catalog can answer
-// an inconclusive Plex read, but cannot erase a difference proven by a pass.
+// an inconclusive Plex read.
 func CurrentConfirmations(ctx context.Context, db CatalogReader, byID map[string]store.Connection, rows []store.RefreshConfirmation) error {
 	type candidate struct {
 		index int

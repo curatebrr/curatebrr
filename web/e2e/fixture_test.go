@@ -137,7 +137,8 @@ func TestUIFixture(t *testing.T) {
 		seedTitleWatch(t, db, clock)
 		return
 	}
-	if config.Mode == "digest-native-links" || config.Mode == "managed-title" || config.Mode == "managed-title-cleanup" {
+	delivered := config.Mode == "digest-native-links" || config.Mode == "missed-refresh"
+	if delivered || config.Mode == "managed-title" || config.Mode == "managed-title-cleanup" {
 		connections, err := db.Connections(t.Context())
 		require.NoError(t, err)
 		var source, silo store.Connection
@@ -154,17 +155,21 @@ func TestUIFixture(t *testing.T) {
 				}
 			}
 		}
-		require.Contains(t, []string{"managed-title", "digest-native-links"}, config.Mode)
+		require.True(t, delivered || config.Mode == "managed-title", config.Mode)
 		plex, err := db.CreateConnection(t.Context(), store.Connection{Kind: "plex", Uses: &groups.Uses{Requests: true, Playback: true, Refreshes: true, RecentlyAdded: true}, Name: "Plex Video", URL: config.Upstream + "/plex-video", Libraries: []store.Library{{ID: "movies", Type: "movie", Paths: []string{"/server/library/Movies"}}}, SelectedLibraries: []string{"movies"}}, "fixture-plex-secret")
 		require.NoError(t, err)
 		title := store.ArrTitle{ID: 9001, ExternalID: "tmdb:70001", Name: "Existing movie", Key: "/server/library/Movies/Existing", Path: "/server/library/Movies/Existing", Files: []store.ArrFile{{Path: "/server/library/Movies/Existing/current.mkv", Size: 42}}}
 		events := []store.ArrEvent{}
-		if config.Mode == "digest-native-links" {
-			events = append(events, store.ArrEvent{Key: "digest-import", HistoryID: 9001, TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: clock, Payload: json.RawMessage(`{"data":{"importedPath":"/server/library/Movies/Existing/current.mkv"}}`)})
+		sentAt := clock
+		if config.Mode == "missed-refresh" {
+			sentAt = clock.Add(-2 * time.Hour)
+		}
+		if delivered {
+			events = append(events, store.ArrEvent{Key: "digest-import", HistoryID: 9001, TitleID: title.ID, TitleKey: title.Key, Type: "downloadFolderImported", Date: sentAt, Payload: json.RawMessage(`{"data":{"importedPath":"/server/library/Movies/Existing/current.mkv"}}`)})
 		}
 		require.NoError(t, db.SaveArrPoll(t.Context(), source, clock, events, []store.ArrTitle{title}, false))
 		for _, server := range []store.Connection{silo, plex} {
-			if config.Mode == "digest-native-links" {
+			if delivered {
 				continue
 			}
 			// Compare against the stored snapshot the way compare does: the poll
@@ -187,7 +192,7 @@ func TestUIFixture(t *testing.T) {
 			require.NoError(t, db.RecordLibraryCompareAttempt(t.Context(), server, clock))
 			require.NoError(t, db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{{Connection: source, Titles: current, Before: before}}, files, nil, true, clock, clock.Format("2006-01-02"), nil, ""))
 		}
-		if config.Mode == "digest-native-links" {
+		if delivered {
 			pending, err := db.PendingRefreshFolder(t.Context(), title.Path)
 			require.NoError(t, err)
 			for _, server := range []store.Connection{silo, plex} {
@@ -195,7 +200,10 @@ func TestUIFixture(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, targets, 1)
 				targets[0].State, targets[0].FinishedAt, targets[0].Seen = store.ConfirmationConfirmed, clock, title.Files
-				require.NoError(t, db.RecordRefreshSent(t.Context(), server, targets, clock, false))
+				if config.Mode == "missed-refresh" {
+					targets[0].State, targets[0].Seen, targets[0].Difference = store.ConfirmationMismatch, nil, store.ProvenMissing
+				}
+				require.NoError(t, db.RecordRefreshSent(t.Context(), server, targets, sentAt, false))
 			}
 			require.NoError(t, db.CompleteRefresh(t.Context(), pending, nil))
 		}

@@ -433,7 +433,8 @@ func (s *Store) RefreshTargets(ctx context.Context, server Connection, folder st
 			}
 			// A compare's shared folder work must not restart another server's
 			// backlog or active confirmation. Arr events still supersede them.
-			if state == ConfirmationMismatch && compareDifferenceCovered(old.Title.Files, old.Absent, r) &&
+			answered := state == ConfirmationMismatch || state == ConfirmationConfirmed && old.Origin == "compare"
+			if answered && compareDifferenceCovered(old.Title.Files, old.Absent, r) &&
 				(old.Origin == "compare" || old.TargetRevision == r.TargetRevision || old.matchesInventory(r.Title.Files)) {
 				continue
 			}
