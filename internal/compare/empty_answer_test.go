@@ -506,13 +506,15 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 		t.Run(late, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				one, two, three, four := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 3, "Three"), listedTitle("radarr", 4, "Four")
+				resized := listedTitle("radarr", 5, "Resized")
 				var movies []store.ArrTitle
 				if late == "library" {
 					movies = []store.ArrTitle{one, two}
 				}
 				f := newListing(t, "silo", false, movies, nil)
 				if late == "arr" {
-					f.put("movies", one, two)
+					f.put("movies", one, two, resized)
+					resized.Files = []store.ArrFile{{Path: resized.Files[0].Path, Size: 11}}
 				}
 				for range 2 {
 					f.compare(t)
@@ -527,7 +529,7 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 				if late == "library" {
 					f.put("movies", one)
 				} else {
-					f.movies = []store.ArrTitle{one, three}
+					f.movies = []store.ArrTitle{one, three, resized}
 				}
 				f.compare(t)
 				got := f.saved(t, "movies", f.radarr)
@@ -535,7 +537,7 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 				require.Empty(t, got.Held)
 				differences := []string{two.Path}
 				if late == "arr" {
-					differences = []string{two.Path, three.Path}
+					differences = []string{two.Path, three.Path, resized.Path}
 				}
 				recorded := make([]string, 0, len(got.Rows))
 				for _, row := range got.Rows {
@@ -550,6 +552,31 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An arr's first import queues its own refresh, which a comparison leaves alone.
+func TestFirstImportKeepsItsRefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		one, two := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two")
+		f := newListing(t, "silo", false, nil, nil)
+		f.put("movies", one)
+		f.compare(t)
+		f.compare(t)
+		f.now = f.now.Add(time.Minute)
+		event := store.ArrEvent{Type: "downloadFolderImported", Date: f.now, TitleID: two.ID, TitleKey: two.Key, HistoryID: 1, Payload: []byte(`{"data":{"importedPath":"` + two.Files[0].Path + `"}}`)}
+		f.movies = []store.ArrTitle{two}
+		require.NoError(t, f.db.SaveArrPoll(t.Context(), f.radarr, f.now, []store.ArrEvent{event}, f.movies, false))
+		before, err := f.db.PendingRefreshes(t.Context())
+		require.NoError(t, err)
+		require.Len(t, before, 1)
+		require.False(t, before[0].CompareOnly)
+		for range 2 {
+			f.compare(t)
+			after, err := f.db.PendingRefreshes(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+		}
+	})
 }
 
 // The owner removed every movie. Radarr's own removals say so, which ends the
