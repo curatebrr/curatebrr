@@ -319,6 +319,7 @@ export async function refreshGroups(client: QueryClient): Promise<string | undef
   return client.getQueryData<GroupResponse>(groupKey)?.version
 }
 export async function saveGroups(settings: Settings, version: string, client: QueryClient) {
-  await readGroups(client, JSON.stringify({ settings, version }))
+  const result = await readGroups(client, JSON.stringify({ settings, version }))
+  if (!result) throw new Error("Could not load group settings.")
   notify()
 }
