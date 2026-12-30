@@ -29,13 +29,14 @@ const responses: Record<string, unknown> = {
 function open(start: string, change: Change = () => undefined) {
   const groups = ownerGroups()
   change(groups.resolved)
-  const session = { active: true, groupsStatus: 200, status: Promise.resolve() }
+  const session = { active: true, returns: false, statusCode: 200, groupsStatus: 200, status: Promise.resolve() }
   const reads: string[] = []
   vi.stubGlobal("fetch", async (input: RequestInfo | URL) => {
     const path = String(input).split("?")[0]
     reads.push(path)
     if (path === "/auth/status") {
       await session.status
+      if (session.statusCode !== 200) return new Response(null, { status: session.statusCode })
       return Response.json({
         setupRequired: false,
         authenticated: session.active,
@@ -45,6 +46,10 @@ function open(start: string, change: Change = () => undefined) {
     if (path === "/auth/sign-in") {
       session.active = true
       return Response.json({ username: "owner" })
+    }
+    if (path === "/api/auth/sign-out") {
+      session.active = session.returns
+      return new Response(null, { status: 204 })
     }
     if (path.startsWith("/api/") && !session.active) return new Response(null, { status: 401 })
     if (path === "/api/groups")
@@ -222,4 +227,51 @@ test("a settings outage keeps the page address and its reload action", async () 
   session.groupsStatus = 200
   returnToTab()
   await waitFor(() => expect(screen.getByRole("heading", { name: "Activity" })).toBeTruthy())
+})
+
+const refreshesOnly: Change = ({ groups, recentlyAdded }) => {
+  groups.requests.state = groups.playback.state = "off"
+  for (const id in recentlyAdded) delete recentlyAdded[id]
+}
+
+test.each([
+  {
+    ending: "a session that comes back",
+    returns: true,
+    statusCode: 200,
+    heading: "Activity",
+    path: "/activity",
+    checks: 3,
+  },
+  { ending: "no session", returns: false, statusCode: 200, heading: "Sign in", path: "/sign-in", checks: 1 },
+  {
+    ending: "an outage",
+    returns: true,
+    statusCode: 503,
+    heading: "Unable to check sign-in",
+    path: "/sign-in",
+    checks: 1,
+  },
+])("signing out with $ending closes the page, then shows $heading", async ({ heading, path, checks, ...outcome }) => {
+  const { client, reads, router, session } = open(bookmark, refreshesOnly)
+  await screen.findByRole("heading", { name: "Activity" })
+  client.setQueryData(["private"], "owner data")
+  let release: () => void = () => undefined
+  session.status = new Promise(resolve => {
+    release = resolve
+  })
+  Object.assign(session, outcome)
+  reads.length = 0
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }))
+  await waitFor(() => expect(reads).toContain("/auth/status"))
+  expect(document.body.textContent).toBe("Closing session…")
+  expect(client.getQueryData(["private"])).toBeUndefined()
+  expect(reads).toEqual(["/api/auth/sign-out", "/auth/status"])
+  release()
+  await screen.findByRole("heading", { name: heading })
+  expect(router.state.location.pathname).toBe(path)
+  for (const other of ["Activity", "Sign in", "Unable to check sign-in"].filter(name => name !== heading))
+    expect(screen.queryByRole("heading", { name: other })).toBeNull()
+  await act(() => new Promise(resolve => setTimeout(resolve, 50)))
+  expect(reads.filter(read => read === "/auth/status")).toHaveLength(checks)
 })
