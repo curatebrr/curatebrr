@@ -143,8 +143,6 @@ function ConnectionUses({
   )
 }
 
-// A successful connection write changes the settings version. Connections
-// refreshes its list once per version, whether the save or its event arrives first.
 const afterConnectionWrite: InvalidateQueryFilters = {
   queryKey: ["ui"],
   predicate: query => query.queryKey[1] !== "connections",
@@ -1028,12 +1026,10 @@ function ConnectionRow({
 
 function useConnectionRefresh(version: string) {
   const client = useQueryClient()
-  // The save and its event can arrive in either order. Share one read per version.
   const list = useRef({ version, done: Promise.resolve() })
   const refresh = useCallback(
     (next: string) => {
       if (list.current.version === next) return
-      // Cancel even an initial read so its older result cannot win the race.
       const registry = { queryKey: connectionRegistry.queryKey, type: "active" } as const
       void client.cancelQueries(registry)
       list.current = { version: next, done: client.refetchQueries(registry) }
@@ -1045,8 +1041,6 @@ function useConnectionRefresh(version: string) {
   return async () => {
     const saved = await refreshGroups(client)
     if (saved) refresh(saved)
-    // Keep the editor busy until the saved row arrives, even if another
-    // settings event cancels the first read and starts a replacement.
     let pending: Promise<void>
     do {
       pending = list.current.done
@@ -1069,8 +1063,11 @@ export function ConnectionsScreen() {
   const [editor, setEditor] = useState<{ connection: Connection | null } | null>(null)
   const { edit } = useSearch({ from: "/connections" })
   const navigate = useNavigate({ from: "/connections" })
+  const [linkedEditor, setLinkedEditor] = useState<Connection>()
   const linkedConnection = rows?.find(connection => connection.id === edit)
-  const activeEditor = editor || (linkedConnection ? { connection: linkedConnection } : null)
+  if (linkedEditor && linkedEditor.id !== linkedConnection?.id) setLinkedEditor(undefined)
+  else if (!linkedEditor && current && linkedConnection) setLinkedEditor(linkedConnection)
+  const activeEditor = editor || (linkedEditor ? { connection: linkedEditor } : null)
   function closeEditor() {
     setEditor(null)
     void navigate({ search: {}, replace: true })
