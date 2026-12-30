@@ -3587,13 +3587,16 @@ test.each([
   { name: "a conflict", status: 409, error: "Settings changed elsewhere" },
   { name: "an outage", status: 503, error: "Could not load group settings" },
   { name: "a longer outage", status: 503, error: "Could not load group settings", unavailable: true },
+  { name: "events during an outage", status: 409, error: "Settings changed elsewhere", events: true },
+  { name: "a pause during an outage", status: 503, error: "Could not load group settings", events: true, paused: true },
+  { name: "navigation after an outage", status: 503, unavailable: true, navigate: true },
   { name: "navigation before the save fails", status: 409, navigate: true },
   { name: "Playback paused elsewhere", status: 409, error: "Settings changed elsewhere", paused: true },
-])("Playing catches up on reconnect with $name", async ({ status, error, paused, unavailable, navigate }) => {
+])("Playing catches up on reconnect with $name", async ({ status, error, paused, unavailable, navigate, events }) => {
   const sources = mockLiveUpdates()
   const pending: (() => void)[] = []
   let reconnecting = false
-  let outage = unavailable
+  let outage = unavailable || events
   const { requests, router } = serve(async (path, init) => {
     if (path === "/api/connections") return []
     if (!reconnecting) return
@@ -3634,16 +3637,26 @@ test.each([
   })
   if (status) {
     expect(streams()).toBe(before)
-    if (navigate) await act(async () => router.navigate({ to: "/activity" }))
+    if (navigate && !outage) await act(async () => router.navigate({ to: "/activity" }))
     await act(async () => pending[1]())
   }
-  if (unavailable) {
+  if (outage) {
+    await dialog.findByRole("alert")
+    if (events) {
+      await act(async () => feed.onmessage?.())
+      await act(async () => {
+        feed.dispatchEvent(new Event("streams"))
+      })
+      expect(screen.getByRole("dialog")).toBeTruthy()
+      expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+    }
     expect(streams()).toBe(before)
-    expect(await dialog.findByRole("alert")).toBeTruthy()
     outage = false
-    await act(async () => {
-      feed.dispatchEvent(new Event("groups"))
-    })
+    if (navigate) await act(async () => router.navigate({ to: "/activity" }))
+    else
+      await act(async () => {
+        feed.dispatchEvent(new Event(events ? "streams" : "groups"))
+      })
   }
   if (error) {
     expect((await dialog.findByRole("alert")).textContent).toContain(error)
