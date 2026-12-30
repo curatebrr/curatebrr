@@ -3586,21 +3586,26 @@ test.each([
   { name: "a successful save", status: 200 },
   { name: "a conflict", status: 409, error: "Settings changed elsewhere" },
   { name: "an outage", status: 503, error: "Could not load group settings" },
+  { name: "a longer outage", status: 503, error: "Could not load group settings", unavailable: true },
+  { name: "navigation before the save fails", status: 409, navigate: true },
   { name: "Playback paused elsewhere", status: 409, error: "Settings changed elsewhere", paused: true },
-])("Playing catches up on reconnect with $name", async ({ status, error, paused }) => {
+])("Playing catches up on reconnect with $name", async ({ status, error, paused, unavailable, navigate }) => {
   const sources = mockLiveUpdates()
   const pending: (() => void)[] = []
   let reconnecting = false
-  const { requests } = serve(async (path, init) => {
+  let outage = unavailable
+  const { requests, router } = serve(async (path, init) => {
     if (path === "/api/connections") return []
     if (!reconnecting) return
     if (path === "/api/streams") return { items: [], servers: [], count: 1 }
     if (path !== "/api/groups") return
     if (init?.method === "PUT") {
       await new Promise<void>(resolve => pending.push(resolve))
-      if (error) return new Response(null, { status })
+      if (status !== 200) return new Response(null, { status })
     } else if (!pending.length) {
       await new Promise<void>(resolve => pending.push(resolve))
+    } else if (outage) {
+      return new Response(null, { status: 503 })
     } else if (paused) {
       const current = structuredClone(workspaceGroups)
       current.resolved.groups.playback.state = "off"
@@ -3629,7 +3634,16 @@ test.each([
   })
   if (status) {
     expect(streams()).toBe(before)
+    if (navigate) await act(async () => router.navigate({ to: "/activity" }))
     await act(async () => pending[1]())
+  }
+  if (unavailable) {
+    expect(streams()).toBe(before)
+    expect(await dialog.findByRole("alert")).toBeTruthy()
+    outage = false
+    await act(async () => {
+      feed.dispatchEvent(new Event("groups"))
+    })
   }
   if (error) {
     expect((await dialog.findByRole("alert")).textContent).toContain(error)
@@ -3637,7 +3651,7 @@ test.each([
   }
   expect(requests.filter(r => r.method === "PUT")).toHaveLength(status ? 1 : 0)
   expect(streams() - before).toBe(paused ? 0 : 1)
-  if (status === 200) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  if (status === 200 || navigate) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   else fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
   if (paused) expect(screen.queryByRole("link", { name: /^Playing/ })).toBeNull()
   else await screen.findByRole("link", { name: "Playing, 1 stream now" })
