@@ -2,7 +2,7 @@ import { hashKey, type QueryClient } from "@tanstack/react-query"
 import { createContext, useContext } from "react"
 import { z } from "zod"
 import { appBase, appPath } from "@/lib/app-path"
-import { AuthRequestError } from "@/lib/auth-error"
+import { AuthRequestError, isUnauthorized } from "@/lib/auth-error"
 import { sourceUpdate } from "@/lib/outside-sources"
 
 const group = z.enum(["requests", "playback", "refreshes"])
@@ -225,20 +225,22 @@ export function groupSequence() {
   return sequence
 }
 
-let latestRead: ReturnType<typeof fetchGroups>
+let latestRead: { request: ReturnType<typeof fetchGroups>; saving: boolean }
 function startRead(client: QueryClient, body?: string) {
-  latestRead = fetchGroups(client, body)
+  latestRead = { request: fetchGroups(client, body), saving: !!body }
   return latestRead
 }
 
 export async function readGroups(client: QueryClient, body?: string) {
-  // A reconnect can lose its turn to a save. Wait for the newer result
-  // before releasing held events, without starting a competing read.
   let check = startRead(client, body)
-  let result = await check
+  let result = await check.request
   while (!result && check !== latestRead) {
     check = latestRead
-    result = await check.catch(() => undefined)
+    try {
+      result = await check.request
+    } catch (error) {
+      if (check.saving && check === latestRead && installed !== sequence && !isUnauthorized(error)) startRead(client)
+    }
   }
   return result
 }
@@ -266,8 +268,6 @@ async function fetchGroups(
   } catch (error) {
     if (body || started === sequence) throw error
   }
-  // Navigation can install newer settings during a tab return. Resume only
-  // once the latest settings are known, never on a still-pending read.
   if (installed === sequence) return "superseded"
 }
 
@@ -284,9 +284,7 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
 }
 
 export async function refreshGroups(client: QueryClient): Promise<string | undefined> {
-  // A concurrent event can supersede the read after a connection write.
-  // Recheck if its settings are still pending. Never repeat the write.
-  if (!(await startRead(client))) return refreshGroups(client)
+  if (!(await startRead(client).request)) return refreshGroups(client)
   notify()
   return client.getQueryData<GroupResponse>(groupKey)?.version
 }
