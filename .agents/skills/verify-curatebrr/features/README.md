@@ -36,7 +36,7 @@ Each feature file starts with an H1 and one paragraph on the user-visible behavi
 | [Group settings](./groups.md) | `journeys/groups-setup.mjs`, `journeys/groups.mjs`, `journeys/activation.mjs`, `journeys/uses.mjs`, `journeys/readiness.mjs`, `journeys/setup-and-session.mjs` | live, 2026-12-22, setup messages and session expiry 2026-12-29 |
 | [Feature groups at runtime](./runtime.md) | `journeys/runtime.mjs` | live, 2026-12-21 |
 | [Home](./home.md) | `journeys/home-dashboard.mjs`, `journeys/home.mjs`, `journeys/recently-added.mjs` | live, 2026-12-11, Recently added 2026-12-12 |
-| [Sign-in and account](./sign-in-and-account.md) | `journeys/base-url.mjs`; `--empty` drive; `journeys/account-linking.mjs`; `journeys/profile-sign-in.mjs`; full flow in `web/e2e/auth.mjs` | subpaths 2026-12-18, live setup, API key, sign-out and wrong password; regression lane, 2026-11-25; linked accounts and Viewers live, 2026-12-11 |
+| [Sign-in and account](./sign-in-and-account.md) | `journeys/base-url.mjs`; `--empty` drive; `journeys/account-linking.mjs`; `journeys/profile-sign-in.mjs`; `journeys/sign-out.mjs`; full flow in `web/e2e/auth.mjs` | subpaths 2026-12-18, live setup, API key, sign-out and wrong password; regression lane, 2026-11-25; linked accounts and Viewers live, 2026-12-11; sign-out endings live, 2026-12-30 |
 | [Activity](./activity.md) | `journeys/activity.mjs` | live, 2026-11-30 |
 | [Mismatches](./mismatches.md) | `journeys/mismatches-refresh.mjs`, `journeys/report-only-miss.mjs` | live, 2026-12-29 |
 | [Media servers](./media-servers.md) | `journeys/portable-storage.mjs`, `journeys/held-refresh.mjs`, `journeys/libraries.mjs` | held refreshes 2026-11-30, libraries 2026-12-12 |
