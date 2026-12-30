@@ -3593,9 +3593,11 @@ test.each([
   { name: "a pause during an outage", status: 503, error: "Could not load group settings", events: true, paused: true },
   { name: "navigation after an outage", status: 503, unavailable: true, navigate: true },
   { name: "navigation before the save fails", status: 409, navigate: true },
+  { name: "a groups event before failure and navigation", status: 409, navigate: true, lateRead: true },
+  { name: "a manual retry before navigation", status: 503, navigate: true, lateRead: true, retry: true },
   { name: "Playback paused elsewhere", status: 409, error: "Settings changed elsewhere", paused: true },
 ])("Playing catches up on reconnect with $name", async scenario => {
-  const { status, error, paused, unavailable, navigate, events, overlap } = scenario
+  const { status, error, paused, unavailable, navigate, events, overlap, lateRead, retry } = scenario
   const sources = mockLiveUpdates()
   const pending: (() => void)[] = []
   let reconnecting = false
@@ -3608,7 +3610,7 @@ test.each([
     if (init?.method === "PUT") {
       await new Promise<void>(resolve => pending.push(resolve))
       if (status !== 200) return new Response(null, { status })
-    } else if (!pending.length) {
+    } else if (!pending.length || lateRead) {
       await new Promise<void>(resolve => pending.push(resolve))
     } else if (outage) {
       if (overlap && pending.length === 2) await new Promise<void>(resolve => pending.push(resolve))
@@ -3641,8 +3643,27 @@ test.each([
   })
   if (status) {
     expect(streams()).toBe(before)
-    if (navigate && !outage) await act(async () => router.navigate({ to: "/activity" }))
+    if (lateRead && !retry)
+      await act(async () => {
+        feed.dispatchEvent(new Event("groups"))
+      })
+    if (navigate && !outage && !lateRead) await act(async () => router.navigate({ to: "/activity" }))
     await act(async () => pending[1]())
+  }
+  if (lateRead) {
+    await dialog.findByRole("alert")
+    expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+    if (retry) {
+      await act(async () => {
+        window.dispatchEvent(new Event("online"))
+      })
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Save changes" })))
+      await act(async () => pending[3]())
+    }
+    expect(streams()).toBe(before)
+    await act(async () => router.navigate({ to: "/activity" }))
+    await act(async () => pending[2]())
+    if (retry) await act(async () => pending[4]())
   }
   if (outage) {
     await dialog.findByRole("alert")
@@ -3673,7 +3694,7 @@ test.each([
     expect((await dialog.findByRole("alert")).textContent).toContain(error)
     expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
   }
-  expect(requests.filter(r => r.method === "PUT")).toHaveLength(status ? 1 : 0)
+  expect(requests.filter(r => r.method === "PUT")).toHaveLength(retry ? 2 : status ? 1 : 0)
   expect(streams() - before).toBe(paused ? 0 : 1)
   if (status === 200 || navigate) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   else fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
