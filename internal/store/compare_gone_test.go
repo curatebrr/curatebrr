@@ -128,15 +128,29 @@ func TestComparisonWithoutProofKeepsConfirmation(t *testing.T) {
 			return []store.ArrTitle{title}
 		}, []store.LibraryFile{otherFile}},
 		{"arr listed no titles", func(sentFixture) []store.ArrTitle { return nil }, []store.LibraryFile{otherFile}},
+		{"both sides list it at another size", func(f sentFixture) []store.ArrTitle {
+			f.title.Files = []store.ArrFile{{Path: f.title.Files[0].Path, Size: 12}}
+			return []store.ArrTitle{f.title}
+		}, []store.LibraryFile{{LibraryID: "movies", Path: "/media/Movies/One/one.mkv", Size: 12}}},
 		{"library listed no files", func(f sentFixture) []store.ArrTitle { return []store.ArrTitle{f.emptied()} }, nil},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			f, before := newConfirmedFixture(t)
-			require.NoError(t, f.save(t, f.server, tc.titles(f), tc.files, nil, false, f.at.Add(time.Hour), nil, ""))
-			require.Equal(t, store.ConfirmationConfirmed, f.shown(t))
-			require.Equal(t, before, f.only(t))
-			require.Empty(t, f.pending(t))
-		})
+		for _, returned := range []bool{false, true} {
+			t.Run(tc.name+map[bool]string{true: ", after the file returned"}[returned], func(t *testing.T) {
+				f, before := newConfirmedFixture(t)
+				if returned {
+					f.vanish(t, time.Minute)
+					f.find(t, "movies", 2*time.Minute)
+					before = f.only(t)
+					require.Equal(t, "compare", before.Origin)
+				}
+				for hour := range 2 {
+					require.NoError(t, f.save(t, f.server, tc.titles(f), tc.files, nil, false, f.at.Add(time.Duration(hour+1)*time.Hour), nil, ""))
+					require.Equal(t, store.ConfirmationConfirmed, f.shown(t))
+					require.Equal(t, before, f.only(t))
+					require.Empty(t, f.pending(t))
+				}
+			})
+		}
 	}
 
 	t.Run("arr not read", func(t *testing.T) {
@@ -178,12 +192,6 @@ func TestComparisonWithoutProofKeepsConfirmation(t *testing.T) {
 		f.sent = passes[0]
 		f.advance(t, store.ConfirmationConfirmed)
 		require.NoError(t, f.save(t, f.server, []store.ArrTitle{f.emptied()}, []store.LibraryFile{{LibraryID: "tv", Path: "/media/TV/Show/1.mkv", Size: 1}}, nil, false, f.at.Add(time.Hour), nil, ""))
-		require.Equal(t, store.ConfirmationConfirmed, f.shown(t))
-	})
-	t.Run("empty answers after a comparison confirmed it", func(t *testing.T) {
-		f, _ := newMissFixture(t)
-		f.find(t, "movies", time.Hour)
-		require.NoError(t, f.save(t, f.server, nil, nil, nil, false, f.at.Add(2*time.Hour), nil, ""))
 		require.Equal(t, store.ConfirmationConfirmed, f.shown(t))
 	})
 }

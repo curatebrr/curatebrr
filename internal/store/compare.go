@@ -605,7 +605,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 					continue
 				}
 				if r.Earlier != nil && state == ConfirmationConfirmed {
-					// A comparison supplied this proof, so it ends with the files.
+					// A comparison supplied this proof, so a returned old path ends it.
 					renewed, earlier := r, r
 					renewed.Earlier = &earlier
 					if strings.HasPrefix(r.TargetRevision, "compare:") {
@@ -616,7 +616,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 					case !read:
 					case settled.Difference == OldPathPresent && settled.State == ConfirmationMismatch:
 						returned = append(returned, settled)
-					case settled.State == ConfirmationConfirmed && settled.TargetRevision == "" && r.answeredBy(server, compared, catalog()):
+					case r.goneFrom(server, compared, catalog()):
 						gone = append(gone, key)
 					}
 					continue
