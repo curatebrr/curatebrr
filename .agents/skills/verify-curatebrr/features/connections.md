@@ -15,11 +15,12 @@ Connections lists every saved Plex, Silo, Jellyfin, Emby, Radarr, Sonarr, Lidarr
 - `conn-login` states the login's access and playback coverage before connecting, at library selection and on the saved row. Replacing or removing a login signs it out. A supplied credential stays active and the owner is told. If the server does not confirm any sign-out, including the one after a check or a failed save, a warning names the device to remove and stays until dismissed.
 - `conn-plex-pin` connects Plex through `Connect with Plex` / `Authorize on Plex`.
 - `conn-defaults` edits request defaults in a saved arr's edit form under heading `Request defaults`: Radarr `Quality profile`, `Root folder` and `Minimum availability`; Sonarr groups `Series` and `Anime` (anime fields offer `Same as series`); Lidarr `Quality profile` and `Root folder`. `Save connection` saves them with the connection, only when they changed, and refuses changed but incomplete defaults with `choose a quality profile and root folder` before any write. A new arr, or a saved arr whose URL or kind was changed in the form, shows `Set request defaults after saving this connection.` instead; saving a new URL or kind clears the arr's saved defaults.
-- `conn-edit-link` opens a connection's editor from `/connections?edit=<id>`, which a request popup's `Change defaults` link uses; closing the editor clears the parameter.
+- `conn-edit-link` opens a connection's editor from `/connections?edit=<id>`, once the list matches the current settings. Closing the editor clears the parameter.
 
 ## How to get to it (user POV)
 
 - Sidebar `Connections`, or phone `More` then drawer `Connections`.
+- On a Media servers card, choose `Connection`.
 - A request popup's `Change defaults` link, which lands on `/connections?edit=<id>` with that arr's editor open.
 
 ## Path mappings
@@ -31,6 +32,9 @@ Start with `node $V start --empty`, run `node $V doctor`, then `node $V drive po
 Preconditions:
 
 - Seeded instance, then `node $V fixture managed-title` for the `Change defaults` step.
+
+- **Edit link across tabs.** On a fresh seed, visit Connections and then Media servers. In another tab rename Silo to Library and save. In the first tab wait for the settings update, delay the next connection list read and choose `Connection` on that card. Expect `Loading...` with no editor. Release the read and check that Name shows Library. Rename it, save once and check the stored name through `GET /api/connections`. Repeat with only a change to TMDB images in Manage groups. Interrupt the list read to check that `Try again` opens the current editor after recovery.
+- **Open draft.** Type a name in the linked editor before renaming that connection in the other tab. The draft should keep its name. Saving it once should return 409 and offer `Reload`. Confirm that the other tab's name remains saved.
 
 - **Jellyfin response size.** Run `go test -count=1 ./internal/jellyfin`. For a live check, point an unsaved connection at a loopback stub. Pad each valid `System/Info` and `UserViews` reply with spaces to 2,097,152 bytes. Both must work together. Add one space to either reply and check that `POST /api/connections/libraries` returns 502 with only `Media server libraries unavailable`. Repeat with chunked transfer and gzip, padding before compression.
 - **Jellyfin and Emby.** On a fresh seeded instance run `python3 .agents/skills/verify-curatebrr/scripts/request-watch-seed.py seed` then `node $V drive jellyfin` or `node $V drive emby`. Repeat on a fresh `--base-url /curatebrr/ --swizzin` instance. Check the empty list, denial, mapping, selection, reload, Test, outage and removal captures at both widths. Connection checks alone must leave request evidence unchanged. Verify that seeding matching file evidence shows Confirmed on the selected server, then adding an offline Silo returns the request to Imported. Only sign-in, sign-out and authenticated identity and view reads reach each stub in this journey. Go tests exercise file lookup and delivery. Emby checks the profile by ID. Test must omit the views read.

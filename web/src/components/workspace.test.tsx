@@ -1,3 +1,4 @@
+import { connectionRegistry } from "@/lib/connections"
 import { applySources, outsideSources } from "@/lib/outside-sources"
 import { ownerGroups, radarr } from "@/test/groups"
 import { GroupContext } from "@/lib/groups"
@@ -3366,6 +3367,115 @@ test.each(["none", "settings", "list"])(
     expect(reads).toBe(interrupted === "list" ? 3 : 2)
   }
 )
+
+function serveEditLink() {
+  const sources = mockLiveUpdates()
+  let groups = workspaceGroups
+  let rows = [savedConnection]
+  let pending: Promise<Response> | undefined
+  const { router, requests, queryClient } = serve(async (path, init) => {
+    if (path === "/auth/status") return { authenticated: true, setupRequired: false, groups }
+    if (path === "/api/groups") return Response.json(groups, { headers: { "Curatebrr-Sources": browserSources } })
+    if (path === "/api/connections") {
+      const held = pending
+      pending = undefined
+      return held ?? rows
+    }
+    if (path.startsWith("/api/requests/options?")) return arrOptions
+    if (path === "/api/connections/radarr%2Fone" && init?.method === "PUT") {
+      const { groupVersion, name } = JSON.parse(String(init.body))
+      if (groupVersion !== groups.version) return new Response(null, { status: 409 })
+      rows = [{ ...savedConnection, name }]
+      groups = { ...groups, version: "edited" }
+      return rows[0]
+    }
+  }, "/connections")
+  return {
+    router,
+    queryClient,
+    writes: () => requests.filter(r => r.method === "PUT").map(r => r.body),
+    holdList() {
+      let release!: (response: Response) => void
+      pending = new Promise<Response>(resolve => {
+        release = resolve
+      })
+      return (fail = false) => release(fail ? new Response(null, { status: 503 }) : Response.json(rows))
+    },
+    async changeElsewhere(change: "rename" | "settings" | "pause" | "remove") {
+      groups = { ...structuredClone(groups), version: "changed" }
+      if (change === "rename") rows = [{ ...savedConnection, name: "Cinema" }]
+      if (change === "remove") rows = []
+      if (change === "pause") groups.settings.connections[savedConnection.id].paused = true
+      await act(async () => {
+        sources[0].dispatchEvent(new Event("groups"))
+      })
+    },
+  }
+}
+
+test.each(["rename", "settings", "failed read", "pause", "remove"] as const)(
+  "a cached connection edit link waits for current rows (%s)",
+  async change => {
+    const app = serveEditLink()
+    await screen.findByRole("button", { name: "Edit Radarr" })
+    await act(() => app.router.navigate({ to: "/activity" }))
+    await screen.findByRole("heading", { name: "Activity" })
+    await app.changeElsewhere(change === "failed read" ? "rename" : change)
+    const release = app.holdList()
+    await act(() => app.router.navigate({ to: "/connections", search: { edit: savedConnection.id } }))
+    await screen.findByText("Loading...")
+    expect.soft(screen.queryByRole("dialog")).toBeNull()
+    await act(async () => release(change === "failed read"))
+    if (change === "failed read") {
+      const retry = await screen.findByRole("button", { name: "Try again" })
+      expect(screen.queryByRole("dialog")).toBeNull()
+      fireEvent.click(retry)
+    }
+    if (change === "remove") {
+      await screen.findByText("No sources connected.")
+      expect(screen.queryByRole("dialog")).toBeNull()
+      return
+    }
+    const editor = within(await screen.findByRole("dialog"))
+    const name = change === "rename" || change === "failed read" ? "Cinema" : "Radarr"
+    expect(editor.getByLabelText("Name")).toHaveProperty("value", name)
+    expect(editor.getByLabelText("Pause")).toHaveProperty("checked", change === "pause")
+    fireEvent.change(editor.getByLabelText("Name"), { target: { value: "Edited" } })
+    fireEvent.click(editor.getByRole("button", { name: "Save connection" }))
+    await screen.findByRole("button", { name: "Edit Edited" })
+    expect(app.writes()).toEqual([expect.objectContaining({ groupVersion: "changed", name: "Edited" })])
+  }
+)
+
+test("an open edit link keeps its draft and original version across a remote rename", async () => {
+  const app = serveEditLink()
+  await screen.findByRole("button", { name: "Edit Radarr" })
+  await act(() => app.router.navigate({ to: "/connections", search: { edit: savedConnection.id } }))
+  const dialog = await screen.findByRole("dialog")
+  const editor = within(dialog)
+  fireEvent.change(editor.getByLabelText("Name"), { target: { value: "Draft" } })
+  const release = app.holdList()
+  await app.changeElsewhere("rename")
+  expect(screen.getByRole("dialog")).toBe(dialog)
+  await act(async () => release())
+  await screen.findByRole("button", { name: "Edit Cinema" })
+  expect(within(screen.getByRole("dialog")).getByLabelText("Name")).toHaveProperty("value", "Draft")
+  fireEvent.click(editor.getByRole("button", { name: "Save connection" }))
+  await editor.findByRole("button", { name: "Reload" })
+  expect(app.writes()).toEqual([expect.objectContaining({ groupVersion: "saved", name: "Draft" })])
+  expect(screen.getByRole("button", { name: "Edit Cinema" })).toBeTruthy()
+})
+
+test("the connection list keeps the settings version from before its response", async () => {
+  const app = serveEditLink()
+  await screen.findByRole("button", { name: "Edit Radarr" })
+  await act(() => app.router.navigate({ to: "/activity" }))
+  const release = app.holdList()
+  const result = app.queryClient.fetchQuery(connectionRegistry)
+  await app.changeElsewhere("settings")
+  release()
+  expect((await result).version).toBe("saved")
+})
 
 test("a remote rename cannot open a stale row with the new settings version", async () => {
   const sources = mockLiveUpdates()
