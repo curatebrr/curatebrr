@@ -313,8 +313,9 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	}
 	// A first answer is recorded without queuing refreshes.
 	stateOnly := make(map[compareKey]bool, len(observations))
+	introduces := last.introduces(server, sources)
 	for _, r := range observations {
-		stateOnly[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = first || last.introduces(server, sources, r)
+		stateOnly[compareKey{r.ConnectionID, r.Folder, r.TitleID}] = first || introduces(r)
 	}
 	// Retain open mismatches until they disappear from a fresh catalog. Replacing
 	// them here would turn the owner's backlog into new automatic refresh work.

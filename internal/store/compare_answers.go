@@ -290,37 +290,41 @@ func (c *LibraryCompare) listedArr(arr Connection) bool {
 	return !silent || gap.ListedBefore
 }
 
-// introduces reports that r comes from a list that never named a file until
-// now. Like a first comparison, its first answer is recorded without refreshes.
-func (c *LibraryCompare) introduces(server Connection, sources []CompareSource, r RefreshConfirmation) bool {
+// introduces tells which differences come from a list that never named a file
+// until now. Like a first comparison, its first answer is recorded without
+// refreshes.
+func (c *LibraryCompare) introduces(server Connection, sources []CompareSource) func(RefreshConfirmation) bool {
 	unused := func(connectionID, libraryID string) bool {
 		gap, silent := c.gap(connectionID, libraryID)
 		return silent && !gap.ListedBefore
 	}
-	if unused(server.ID, r.LibraryID) {
-		return true
-	}
-	if r.ConnectionID != server.ID {
-		return unused(r.ConnectionID, "")
-	}
-	introduced, used := false, false
+	// By arr kind, the title folders of unused arrs and whether any was in use.
+	folders, used := map[string]map[string]bool{}, map[string]bool{}
 	for _, source := range sources {
-		if source.Connection.Kind != r.SourceKind {
-			continue
-		}
+		kind := source.Connection.Kind
 		if !unused(source.Connection.ID, "") {
-			used = true
+			used[kind] = true
 			continue
 		}
-		introduced = true
-		if slices.ContainsFunc(slices.Concat(source.Before, source.Titles), func(title ArrTitle) bool {
-			folder := server.Mapping.Apply(title.Path)
-			return slices.ContainsFunc(r.Seen, func(f ArrFile) bool { return withinFolder(f.Path, folder) })
-		}) {
+		if folders[kind] == nil {
+			folders[kind] = map[string]bool{}
+		}
+		for _, titles := range [][]ArrTitle{source.Before, source.Titles} {
+			for _, title := range titles {
+				folders[kind][server.Mapping.Apply(title.Path)] = true
+			}
+		}
+	}
+	return func(r RefreshConfirmation) bool {
+		if unused(server.ID, r.LibraryID) {
 			return true
 		}
+		if r.ConnectionID != server.ID {
+			return unused(r.ConnectionID, "")
+		}
+		introduced, ok := folders[r.SourceKind]
+		return ok && (!used[r.SourceKind] || slices.ContainsFunc(r.Seen, func(f ArrFile) bool { return inFolders(introduced, f.Path) }))
 	}
-	return introduced && !used
 }
 
 func readCompareGaps(ctx context.Context, db rowsReader, serverID, completedAt string) ([]CompareGap, error) {
