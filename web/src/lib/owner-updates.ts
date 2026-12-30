@@ -4,6 +4,7 @@ import { appPath } from "@/lib/app-path"
 import {
   features,
   groupKey,
+  groupRecovery,
   liveQueries,
   waitingForGroups,
   watchGroups,
@@ -52,13 +53,15 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       fallback = window.setTimeout(() => setReady(true), 400)
       let opened = false
       let greeting = false
-      let checking: ReturnType<typeof sync> | undefined
+      let checking: { recovery: number } | undefined
+      const catchingUp = () => checking && checking.recovery === groupRecovery(client)
       async function catchUp() {
-        const check = sync()
+        const check = { recovery: groupRecovery(client) }
         checking = check
-        const result = await check
+        const result = await sync()
         if (source !== feed || checking !== check) return
         checking = undefined
+        if (check.recovery !== groupRecovery(client)) return
         if (result === "unchanged" || result === "superseded") {
           refresh("streams")
           refresh("message")
@@ -92,11 +95,11 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       }
       feed.addEventListener("groups", () => {
         if (source !== feed) return
-        if (checking) void catchUp()
+        if (catchingUp()) void catchUp()
         else void sync()
       })
       function update(event: "streams" | "message") {
-        if (source !== feed || checking) return
+        if (source !== feed || catchingUp()) return
         if (waitingForGroups(client)) void catchUp()
         else refresh(event)
       }

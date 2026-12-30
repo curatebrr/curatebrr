@@ -221,9 +221,13 @@ export function readinessKey(data: GroupResponse) {
 
 let sequence = 0
 let installed = 0
-let lastRecovery = 0
 export function groupSequence() {
   return sequence
+}
+
+const lastRecovery = new WeakMap<QueryClient, number>()
+export function groupRecovery(client: QueryClient) {
+  return lastRecovery.get(client) ?? 0
 }
 
 const pendingUpdates = new WeakMap<QueryClient, "saving" | "recovering">()
@@ -285,7 +289,7 @@ async function fetchGroups(
   } catch (error) {
     if (body || started === sequence) throw error
   }
-  if (installed === sequence) return lastRecovery > started ? "recovered" : "superseded"
+  if (installed === sequence) return "superseded"
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
@@ -293,7 +297,7 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
   const old = client.getQueryData<GroupResponse>(groupKey)
   const pending = pendingUpdates.get(client)
   pendingUpdates.delete(client)
-  if (pending === "recovering") lastRecovery = installed
+  if (pending === "recovering") lastRecovery.set(client, installed)
   if (old && readinessKey(old) === readinessKey(data)) {
     if (pending !== "recovering") return "unchanged"
     const streams = liveQueries(data, "streams")
