@@ -439,7 +439,8 @@ func unmeasuredPlexReceipt(t *testing.T) (*acceptanceFixture, store.Connection, 
 }
 
 // A file that arrives while the library lists nothing is no part of the waiting
-// Retry, so it still gets its refresh when the retried file has returned.
+// Retry, so it still gets its refresh when the retried file has returned. The
+// other server's pass over the same folder goes on.
 func TestFileThatArrivesDuringAnEmptyListOutlivesARetry(t *testing.T) {
 	for _, returned := range []bool{false, true} {
 		t.Run(fmt.Sprintf("retried file returned %t", returned), func(t *testing.T) {
@@ -448,7 +449,9 @@ func TestFileThatArrivesDuringAnEmptyListOutlivesARetry(t *testing.T) {
 			movie := f.title()
 			both := movie
 			both.Files = append(slices.Clone(movie.Files), store.ArrFile{Path: movie.Path + "/extra.mkv", Size: 5})
-			compare := func(title store.ArrTitle, first bool, files []store.LibraryFile, missing ...store.ArrFile) {
+			silo, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo.invalid", Mapping: server.Mapping, Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "fixture")
+			require.NoError(t, err)
+			compareOn := func(server store.Connection, title store.ArrTitle, first bool, files []store.LibraryFile, missing ...store.ArrFile) {
 				t.Helper()
 				f.now = f.now.Add(5 * time.Minute)
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
@@ -459,28 +462,45 @@ func TestFileThatArrivesDuringAnEmptyListOutlivesARetry(t *testing.T) {
 				}
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}}, files, differences, first, f.now, "", nil, ""))
 			}
+			compare := func(title store.ArrTitle, first bool, files []store.LibraryFile, missing ...store.ArrFile) {
+				t.Helper()
+				compareOn(server, title, first, files, missing...)
+			}
+			movieFile := store.LibraryFile{LibraryID: "movies", Path: fileRoot + "/movie.mkv", Size: 123}
 			compare(movie, true, []store.LibraryFile{otherFile})
+			compareOn(silo, movie, true, []store.LibraryFile{otherFile, movieFile})
 			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
 			require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(old)))
 			compare(both, false, nil)
 			require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
 			require.Equal(t, 1, f.refreshCount())
+			compareOn(silo, both, false, []store.LibraryFile{otherFile, movieFile}, both.Files[1])
+			f.dispatch(t)
+			require.Equal(t, []string{"media.invalid", "silo.invalid"}, f.refreshHosts)
+			pass, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, pass, 1)
 
 			if returned {
-				compare(both, false, []store.LibraryFile{otherFile, {LibraryID: "movies", Path: fileRoot + "/movie.mkv", Size: 123}}, both.Files[1])
+				compare(both, false, []store.LibraryFile{otherFile, movieFile}, both.Files[1])
 			} else {
 				compare(both, false, []store.LibraryFile{otherFile}, both.Files...)
 			}
 			f.dispatch(t)
 			require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
-			require.Equal(t, 2, f.refreshCount(), "one refresh covers the folder")
+			require.Equal(t, []string{"media.invalid", "silo.invalid", "media.invalid"}, f.refreshHosts, "one refresh covers the folder")
 			held, err := f.db.HeldRefreshes(ctx)
 			require.NoError(t, err)
 			require.Empty(t, held)
 			due, err := f.db.PendingConfirmations(ctx)
 			require.NoError(t, err)
-			require.Len(t, due, 1)
-			require.ElementsMatch(t, both.Files, due[0].Expected)
+			require.Len(t, due, 2)
+			for _, row := range due {
+				require.ElementsMatch(t, both.Files, row.Expected)
+				if row.ServerID == silo.ID {
+					require.Equal(t, pass[0], row)
+				}
+			}
 		})
 	}
 }

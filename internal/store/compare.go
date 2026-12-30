@@ -475,7 +475,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			}
 			// The desired arr inventory is shared by servers. Reuse its current
 			// target so another server's compare cannot invalidate an active pass.
-			if targets == 0 || !compareDifferenceCovered(before, r.Absent, r) || !old.retryCovers(r) {
+			if targets == 0 || !compareDifferenceCovered(before, r.Absent, r) {
 				event := ArrEvent{TitleID: r.TitleID}
 				if err := queueConfirmationTarget(ctx, tx, source, event, r.Folder, r.Absent, r.RetryFolder, r.Removal); err != nil {
 					return err
@@ -1169,9 +1169,6 @@ func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, so
 	if sameTarget && activePass && compareDifferenceCovered(previous.Expected, previous.Absent, r) {
 		return true, nil
 	}
-	if !previous.retryCovers(r) {
-		return false, nil
-	}
 	// A target waiting for its first dispatch uses the saved arr inventory.
 	// Preserve it only when that inventory already covers the desired files.
 	var expected []ArrFile
@@ -1203,11 +1200,12 @@ func prepareCompareTarget(ctx context.Context, tx *sql.Tx, server Connection, so
 		}
 	}
 	// Another server may already have saved the replacement in the arr
-	// inventory. The target revision will then be reused, but neither the
-	// old pass nor the old mismatch covers the newly proven difference.
+	// inventory. The target revision will then be reused, but the old pass,
+	// mismatch or waiting Retry does not cover the newly proven difference.
 	// If this comparison changes the inventory, the early return above
 	// leaves the old record intact until the new revision is dispatched.
-	if data == "" && sameTarget && (activePass || previous.State == ConfirmationMismatch) {
+	replaced := sameTarget && (activePass || previous.State == ConfirmationMismatch)
+	if data == "" && (replaced || !previous.retryCovers(r)) {
 		if err := retire(); err != nil {
 			return false, err
 		}
