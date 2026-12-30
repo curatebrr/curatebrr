@@ -1,25 +1,27 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+import { proxyAuth } from "../scripts/swizzin.mjs"
+
 const views = [["desktop", 1440, 900], ["tablet", 768, 1024], ["phone", 390, 844]]
 const password = "fixture-only-password"
 const people = {
   owner: { password: "test-only-owner-password", path: "/" },
-  alex: { password, path: "/household" },
-  casey: { password, path: "/household" },
+  robin: { password, path: "/household" },
+  quinn: { password, path: "/household" },
 }
 const changes = [
   ["owner", "owner"],
-  ["owner", "alex"],
-  ["alex", "alex"],
-  ["alex", "casey"],
-  ["casey", "owner"],
+  ["owner", "robin"],
+  ["robin", "robin"],
+  ["robin", "quinn"],
+  ["quinn", "owner"],
   ["owner", "sign-in"],
   ["owner", "outage"],
 ]
 const headings = { owner: "Home", "sign-in": "Sign in", outage: "Unable to check sign-in" }
 
-export default async function ({ page, api, appURL, capture, assert }) {
-  for (const username of ["alex", "casey"]) {
+export default async function ({ page, api, origin, appURL, capture, assert }) {
+  for (const username of ["robin", "quinn"]) {
     const created = await api("POST", "/api/auth/requesters", { username, password, enabled: true, movies: true })
     assert([201, 409].includes(created.status))
   }
@@ -28,7 +30,7 @@ export default async function ({ page, api, appURL, capture, assert }) {
   const signIn = (context, username) => {
     const response = turn.then(() =>
       context.request.post(appURL + "/auth/sign-in", {
-        headers: { Origin: appURL },
+        headers: { Origin: origin },
         data: { username, password: people[username].password },
       })
     )
@@ -73,7 +75,7 @@ export default async function ({ page, api, appURL, capture, assert }) {
     await tab.waitForLoadState("networkidle").catch(() => undefined)
     await capture(`${from}-to-${to}-${name}`, `${from} signs out and the page ends at ${to}`, tab.locator("body"))
 
-    if (from === "alex" && to !== from) assert.equal((await tab.content()).includes(from), false)
+    if (from === "robin" && to !== from) assert.equal((await tab.content()).includes(from), false)
     const after = reads.slice(before)
     if (to !== "owner") assert.deepEqual(after.filter(path => /\/api\/(?!household\/)/.test(path)), [])
     const checks = reads.filter(path => path.endsWith("/auth/status")).length
@@ -85,7 +87,11 @@ export default async function ({ page, api, appURL, capture, assert }) {
 
   await Promise.all(
     views.map(async view => {
-      const context = await page.context().browser().newContext({ colorScheme: "dark", ignoreHTTPSErrors: true })
+      const context = await page.context().browser().newContext({
+        colorScheme: "dark",
+        ignoreHTTPSErrors: true,
+        httpCredentials: { ...proxyAuth, origin },
+      })
       context.setDefaultTimeout(10000)
       try {
         for (const [from, to] of changes) await signOut(context, view, from, to)
