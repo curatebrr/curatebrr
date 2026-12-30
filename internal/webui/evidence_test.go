@@ -186,7 +186,7 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 			miss := store.RefreshConfirmation{Origin: "compare", ServerID: f.server.ID, ServerRevision: f.server.Revision, ConnectionID: f.source.ID, TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files[1:], Difference: store.ProvenMissing, State: store.ConfirmationMismatch}
 			save := func(when time.Time, obs []store.RefreshConfirmation, files ...store.LibraryFile) {
 				t.Helper()
-				source.Misses, err = f.db.DispatchedMisses(ctx, f.server.ID, f.source.ID)
+				source.Results, err = f.db.DispatchedResults(ctx, f.server.ID, f.source.ID)
 				require.NoError(t, err)
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, f.server, []store.CompareSource{source}, files, obs, false, when, "", nil, ""))
 			}

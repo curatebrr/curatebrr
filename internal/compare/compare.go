@@ -302,7 +302,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 		if err != nil {
 			return err
 		}
-		misses, err := s.db.DispatchedMisses(ctx, server.ID, source.ID)
+		results, err := s.db.DispatchedResults(ctx, server.ID, source.ID)
 		if err != nil {
 			return err
 		}
@@ -312,7 +312,7 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 		if err != nil {
 			return err
 		}
-		sources = append(sources, store.CompareSource{Connection: source, Titles: titles, Before: before, Misses: misses})
+		sources = append(sources, store.CompareSource{Connection: source, Titles: titles, Before: before, Results: results})
 		if previous != nil {
 			generation, ok := previous.Sources[source.ID]
 			if !ok || generation != source.ArrGeneration {

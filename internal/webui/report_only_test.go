@@ -102,9 +102,13 @@ func (f *confirmedTitle) save(t *testing.T, after time.Duration, source store.Co
 	t.Helper()
 	var err error
 	source.Connection = f.source
+	// Another title keeps both answers from being empty.
+	other := store.ArrFile{Path: "/Media/Other/other.mkv", Size: 5}
+	source.Titles = append(slices.Clone(source.Titles), store.ArrTitle{ID: 2, Key: "/Media/Other", Path: "/Media/Other", Name: "Other", Files: []store.ArrFile{other}})
+	files = append(slices.Clone(files), store.LibraryFile{LibraryID: "library", Path: other.Path, Size: other.Size})
 	source.Before, err = f.db.ArrTitles(t.Context(), f.source.ID)
 	require.NoError(t, err)
-	source.Misses, err = f.db.DispatchedMisses(t.Context(), f.server.ID, f.source.ID)
+	source.Results, err = f.db.DispatchedResults(t.Context(), f.server.ID, f.source.ID)
 	require.NoError(t, err)
 	require.NoError(t, f.db.SaveLibraryCompare(t.Context(), f.server, []store.CompareSource{source}, files, differences, false, f.at.Add(after), "", nil, ""))
 }

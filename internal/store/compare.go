@@ -36,8 +36,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
-	// Misses are the DispatchedMisses captured before the live reads.
-	Misses map[string]bool
+	// Results are the DispatchedResults captured before the live reads.
+	Results map[string]bool
 	// Inconclusive maps current arr files to server paths by title for unresolved sizes.
 	Inconclusive map[int64]map[ArrFile]string
 }
@@ -522,8 +522,13 @@ func compareDifferenceCovered(expected []ArrFile, absent []string, r RefreshConf
 	return true
 }
 
-// Only catalog-owned observations can be retired here. Dispatched observations
-// retain their transition rules, including terminal notification identity.
+// retiredRevision marks a confirmation whose files are gone from both sides. The
+// rest of the value still names the delivery, so no refresh becomes owed again.
+const retiredRevision = "retired:"
+
+// Catalog-owned observations are retired here. A dispatched result keeps its
+// transition rules until this comparison finds a missed file or proves that a
+// confirmed one is gone from both sides.
 func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, compared, sources []CompareSource, files []LibraryFile, observations []RefreshConfirmation, first bool, at time.Time) (map[compareKey]RefreshConfirmation, error) {
 	current := make(map[compareKey]bool, len(observations))
 	for _, r := range observations {
@@ -536,7 +541,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 		return nil, err
 	}
 	previous := map[compareKey]RefreshConfirmation{}
-	var obsolete, retired []compareKey
+	var obsolete, retired, gone, revived []compareKey
 	var returned []RefreshConfirmation
 	catalog := sync.OnceValue(func() ConfirmationCatalog { return comparedCatalog(compared, files) })
 	retireComparison := func(key compareKey, r RefreshConfirmation) {
@@ -551,7 +556,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 			obsolete = append(obsolete, key)
 		}
 	}
-	var narrowed, missed []RefreshConfirmation
+	var narrowed, unproven []RefreshConfirmation
 	for rows.Next() {
 		var data, revision string
 		var state ConfirmationState
@@ -584,13 +589,23 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 			}
 			continue
 		}
+		if delivery, ok := strings.CutPrefix(revision, retiredRevision); ok {
+			r.TargetRevision = delivery
+			if !current[key] {
+				if !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+					unproven = append(unproven, r)
+				}
+				continue
+			}
+			revived = append(revived, key)
+		}
 		if r.Origin == "compare" {
 			if !current[key] && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
 				if r.Earlier != nil && state != ConfirmationMismatch && state != ConfirmationConfirmed {
 					continue
 				}
 				if r.Earlier != nil && state == ConfirmationConfirmed {
-					// A comparison supplied this proof, so it ends with the files.
+					// A comparison supplied this proof, so a returned old path ends it.
 					renewed, earlier := r, r
 					renewed.Earlier = &earlier
 					if strings.HasPrefix(r.TargetRevision, "compare:") {
@@ -601,8 +616,8 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 					case !read:
 					case settled.Difference == OldPathPresent && settled.State == ConfirmationMismatch:
 						returned = append(returned, settled)
-					case settled.State == ConfirmationConfirmed && settled.TargetRevision == "":
-						retired = append(retired, key)
+					case r.goneFrom(server, compared, catalog()):
+						gone = append(gone, key)
 					}
 					continue
 				}
@@ -626,9 +641,13 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 				r = *r.Earlier
 			}
 		}
-		if r.Origin == "" && state == ConfirmationMismatch && !r.Superseded && !current[key] && knownMiss(compared, r.ConnectionID, data) &&
-			!unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
-			missed = append(missed, r)
+		if r.Origin == "" && !current[key] && knownResult(compared, r.ConnectionID, data) && !unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+			switch {
+			case state == ConfirmationMismatch && !r.Superseded:
+				unproven = append(unproven, r)
+			case state == ConfirmationConfirmed && r.goneFrom(server, compared, catalog()):
+				gone = append(gone, key)
+			}
 		}
 		previous[key] = r
 	}
@@ -645,14 +664,26 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 			return nil, err
 		}
 	}
-	for _, r := range missed {
-		if err := settleMiss(ctx, tx, server, compared, catalog(), r, at); err != nil {
+	for _, r := range unproven {
+		if err := confirmFound(ctx, tx, server, compared, catalog(), r, at); err != nil {
 			return nil, err
 		}
 	}
 	for _, key := range retired {
 		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ''
 		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
+			return nil, err
+		}
+	}
+	for _, key := range gone {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ? || target_revision
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, retiredRevision, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
+			return nil, err
+		}
+	}
+	for _, key := range revived {
+		if _, err := tx.ExecContext(ctx, `UPDATE refresh_confirmations SET target_revision = ?
+		 WHERE server_id = ? AND connection_id = ? AND folder = ? AND title_id = ?`, previous[key].TargetRevision, server.ID, key.connectionID, key.folder, key.titleID); err != nil {
 			return nil, err
 		}
 	}
@@ -768,36 +799,40 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 	return earlier, true
 }
 
-// DispatchedMisses returns the exact records of a server's misses after a refresh.
+// DispatchedResults returns the exact records of a server's confirmed and missed refreshes.
 // SaveLibraryCompare settles only records its caller read before the catalogs.
-func (s *Store) DispatchedMisses(ctx context.Context, serverID, connectionID string) (map[string]bool, error) {
+func (s *Store) DispatchedResults(ctx context.Context, serverID, connectionID string) (map[string]bool, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT record FROM refresh_confirmations
-	 WHERE server_id = ? AND connection_id = ? AND origin = '' AND state = 'mismatch'`, serverID, connectionID)
+	 WHERE server_id = ? AND connection_id = ? AND origin = '' AND state IN ('confirmed', 'mismatch')`, serverID, connectionID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	misses := map[string]bool{}
+	results := map[string]bool{}
 	for rows.Next() {
 		var record string
 		if err := rows.Scan(&record); err != nil {
 			return nil, err
 		}
-		misses[record] = true
+		results[record] = true
 	}
-	return misses, rows.Err()
+	return results, rows.Err()
 }
 
-func knownMiss(compared []CompareSource, connectionID, record string) bool {
-	return slices.ContainsFunc(compared, func(s CompareSource) bool { return s.Connection.ID == connectionID && s.Misses[record] })
+func knownResult(compared []CompareSource, connectionID, record string) bool {
+	return slices.ContainsFunc(compared, func(s CompareSource) bool { return s.Connection.ID == connectionID && s.Results[record] })
 }
 
-func settleMiss(ctx context.Context, tx *sql.Tx, server Connection, compared []CompareSource, catalog ConfirmationCatalog, r RefreshConfirmation, at time.Time) error {
+func confirmFound(ctx context.Context, tx *sql.Tx, server Connection, compared []CompareSource, catalog ConfirmationCatalog, r RefreshConfirmation, at time.Time) error {
 	var target, encoded string
 	err := tx.QueryRowContext(ctx, `SELECT revision,absent FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`,
 		r.ConnectionID, r.Folder, r.TitleID).Scan(&target, &encoded)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
+	}
+	if r.State == ConfirmationConfirmed && target != "" && strings.TrimPrefix(r.TargetRevision, "compare:") != target {
+		// Newer work owns the title, and its own refresh will confirm it.
+		return nil
 	}
 	var absent []string
 	if encoded != "" {
@@ -814,6 +849,37 @@ func settleMiss(ctx context.Context, tx *sql.Tx, server Connection, compared []C
 	}
 	found.MarkConfirmed(at.UTC())
 	return returnConfirmation(ctx, tx, found)
+}
+
+// answeredBy reports whether the arr listed any title and each confirmed file's
+// library listed any file. An empty answer cannot prove that a file is gone.
+func (r RefreshConfirmation) answeredBy(server Connection, compared []CompareSource, catalog ConfirmationCatalog) bool {
+	return slices.ContainsFunc(compared, func(s CompareSource) bool { return s.Connection.ID == r.ConnectionID && len(s.Titles) > 0 }) &&
+		!slices.ContainsFunc(r.Expected, func(f ArrFile) bool { return !catalog.Libraries[server.VideoLibrary(server.Mapping.Apply(f.Path))] })
+}
+
+// goneFrom reports whether the title has no file left in the folder and the
+// server lists none of the files it confirmed there. A path outside the
+// recorded evidence means the mapping changed, which proves nothing.
+// A Plex receipt without file sizes stays, as newer catalogs already answer it.
+func (r RefreshConfirmation) goneFrom(server Connection, compared []CompareSource, catalog ConfirmationCatalog) bool {
+	files, read := catalog.Current[CatalogTitle{r.ConnectionID, r.TitleID}]
+	if !read || len(r.Expected) == 0 || r.inconclusive(server) {
+		return false
+	}
+	for _, file := range r.Expected {
+		name := server.Mapping.Apply(file.Path)
+		_, listed := catalog.Sizes[CatalogPath{LibraryID: server.VideoLibrary(name), Path: name}]
+		if listed || !slices.ContainsFunc(r.Seen, func(f ArrFile) bool { return path.Clean(f.Path) == name }) {
+			return false
+		}
+	}
+	for name := range files {
+		if withinFolder(name, r.Folder) {
+			return false
+		}
+	}
+	return r.answeredBy(server, compared, catalog)
 }
 
 func (r RefreshConfirmation) foundBy(server Connection, compared []CompareSource, catalog ConfirmationCatalog, absent []string) (RefreshConfirmation, bool) {
@@ -902,8 +968,9 @@ func (c ConfirmationCatalog) remaining(server Connection, absent []string, curre
 }
 
 func comparedCatalog(sources []CompareSource, files []LibraryFile) ConfirmationCatalog {
-	catalog := ConfirmationCatalog{Sizes: make(map[CatalogPath]int64, len(files)), Current: map[CatalogTitle]map[string]int64{}}
+	catalog := ConfirmationCatalog{Sizes: make(map[CatalogPath]int64, len(files)), Current: map[CatalogTitle]map[string]int64{}, Libraries: map[string]bool{}}
 	for _, file := range files {
+		catalog.Libraries[file.LibraryID] = true
 		catalog.Sizes[CatalogPath{LibraryID: file.LibraryID, Path: path.Clean(file.Path)}] = file.Size
 	}
 	for _, source := range sources {
@@ -1145,6 +1212,8 @@ type ConfirmationCatalog struct {
 	Sizes    map[CatalogPath]int64
 	Children map[CatalogPath]string
 	Current  map[CatalogTitle]map[string]int64
+	// Libraries lists those that reported any file to a comparison.
+	Libraries map[string]bool
 }
 
 // ReadConfirmationCatalog reads one consistent snapshot for a batch of receipts.

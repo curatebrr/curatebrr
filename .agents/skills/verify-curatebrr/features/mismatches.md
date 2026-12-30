@@ -32,6 +32,7 @@ Preconditions:
 - **Check now.** Click button `Check now`. `POST /api/compare` answers 202, the stub records `GET /silo/api/v2/catalog`, `GET /api/mismatches` returns a non-null `lastCompare`, and no new scan appears.
 - **Report only.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive report-only-miss`. It ends `PASSED report-only-miss` with six captures. Existing movie goes from Confirmed to Mismatch and back on Silo and Plex Video, stays Confirmed through a 503 from both catalogs, and the stub records no write to a media server or arr. Discord receives only the first-run summaries.
 - **Found file.** On a fresh instance run `node $V fixture missed-refresh`, then `node $V drive mismatch-found`. It ends `PASSED mismatch-found` with five captures. Existing movie stays listed for Silo and Plex Video through a 503, an empty catalog and a wrong size, then leaves Mismatches when both catalogs list it. The stub records no scan or refresh.
+- **File gone from both sides.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive confirmed-gone`. It ends `PASSED confirmed-gone` with five captures. Existing movie stays Confirmed for Silo and Plex Video through a 503 and an empty catalog, shows Unknown once neither side lists its file, and is Confirmed again when both do. Its event log keeps Confirmed, Mismatches never lists it and the stub records no scan or refresh.
 - **Proof.** The drive's `report.json` lists the two scans (403 then 202) and the catalog reads in `upstreamRequests`.
 
 ## Gotchas

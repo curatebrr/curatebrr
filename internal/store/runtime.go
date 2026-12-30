@@ -194,7 +194,7 @@ func (s *Store) savePauses(ctx context.Context, tx *sql.Tx, snap GroupSnapshot) 
 				if _, err := tx.ExecContext(ctx, `INSERT INTO paused_targets(server_id, connection_id, folder, title_id, files, revision, sent)
  SELECT c.id, t.connection_id, t.folder, t.title_id, a.files, t.revision, EXISTS (
  SELECT 1 FROM refresh_confirmations f WHERE f.server_id=c.id AND f.connection_id=t.connection_id
- AND f.folder=t.folder AND f.title_id=t.title_id AND f.target_revision=t.revision AND f.server_revision=c.revision)
+ AND f.folder=t.folder AND f.title_id=t.title_id AND f.target_revision IN (t.revision, '`+retiredRevision+`' || t.revision) AND f.server_revision=c.revision)
  FROM refresh_targets t JOIN arr_titles a ON a.connection_id=t.connection_id AND a.arr_id=t.title_id
  CROSS JOIN connections c
  WHERE c.kind IN ('silo','plex','jellyfin','emby') AND (t.connection_id=? OR c.id=?)
