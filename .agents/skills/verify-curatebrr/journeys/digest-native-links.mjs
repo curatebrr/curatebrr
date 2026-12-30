@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 
-export default async function ({ page, navigate, context, origin, api, upstream }) {
+export default async function ({ page, context, origin, api, upstream }) {
   await upstream.route("GET /silo/api/v2/catalog/items/movie-tmdb-70001", 200, {
     content_id: "movie-tmdb-70001",
     type: "movie",
   })
-  await navigate("Activity")
+  await page.goto("about:blank")
   const before = (await upstream.requests()).length
   const digest = await api("GET", "/api/activity?since=2000-01-01T00:00:00Z")
   assert.equal(digest.status, 200)

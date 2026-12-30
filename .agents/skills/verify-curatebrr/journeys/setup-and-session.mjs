@@ -26,6 +26,7 @@ export default async function ({ page, context, api, appURL, capture, assert }) 
   assert.equal(incomplete.resolved.groups.refreshes.state, "needsSetup")
   assert.equal(incomplete.resolved.groups.playback.state, "ready")
 
+  await page.goto("about:blank")
   const paths = []
   page.on("request", request => paths.push(new URL(request.url()).pathname))
   const closedReads = () => paths.filter(path => /\/api\/(ui\/activity|stats|requests)(\/|$)/.test(path))

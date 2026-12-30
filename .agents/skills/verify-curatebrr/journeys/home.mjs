@@ -38,6 +38,7 @@ export default async function ({ page, origin, capture, navigate, assert, upstre
       await capture("activity-nav-390", "Phone navigation highlights Activity")
       await page.keyboard.press("Escape")
     }
+    await page.goto("about:blank")
     const reads = ["/auth/status", "/api/recently-added", "/api/streams", "/api/plays", "/api/stats/watch", "/api/discover", "/api/events"]
     const seen = []
     const premature = []

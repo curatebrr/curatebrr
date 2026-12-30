@@ -3,6 +3,7 @@
 export default async function ({ page, api, appURL, assert, wait, capture, navigate, upstream }) {
   const fixture = process.env.GROUP_FIXTURE ?? "both"
   if (fixture !== "none") await navigate("Connections")
+  await page.goto("about:blank")
   const requests = upstream.requests().length
   const saved = (await api("GET", "/api/connections")).json
   const kinds = fixture === "both" ? ["radarr", "silo"] : fixture === "none" ? [] : [fixture]

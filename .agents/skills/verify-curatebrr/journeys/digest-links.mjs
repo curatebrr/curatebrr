@@ -7,12 +7,13 @@ import { fileURLToPath } from "node:url"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..")
 
-export default async function ({ context, origin, api, upstream, assert }) {
+export default async function ({ page, context, origin, api, upstream, assert }) {
   const instance = JSON.parse(readFileSync(path.join(ROOT, ".evidence/verify/instance.json"), "utf8"))
   const column = (id, name) => execFileSync("sqlite3", ["-readonly", "-cmd", ".timeout 10000", path.join(instance.scratch, "curatebrr.db"),
     `SELECT ${name} FROM connections WHERE id = '${id}'`], { encoding: "utf8" }).trim()
   const revision = id => column(id, "revision")
   const credentialRevision = id => column(id, "credential_revision")
+  await page.goto("about:blank")
   const before = upstream.requests().length
   const digest = await api("GET", "/api/activity?since=2020-01-01T00:00:00Z")
   assert.equal(digest.status, 200)
