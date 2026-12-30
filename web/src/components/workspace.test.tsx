@@ -3595,17 +3595,25 @@ test.each([
   { name: "navigation before the save fails", status: 409, navigate: true },
   { name: "a groups event before failure and navigation", status: 409, navigate: true, lateRead: true },
   { name: "a manual retry before navigation", status: 503, navigate: true, lateRead: true, retry: true },
+  {
+    name: "a new stream after navigation recovers settings",
+    status: 409,
+    navigate: true,
+    lateRead: true,
+    newStream: true,
+  },
   { name: "Playback paused elsewhere", status: 409, error: "Settings changed elsewhere", paused: true },
 ])("Playing catches up on reconnect with $name", async scenario => {
   const { status, error, paused, unavailable, navigate, events, overlap, lateRead, retry } = scenario
   const sources = mockLiveUpdates()
   const pending: (() => void)[] = []
   let reconnecting = false
+  let count = 1
   let outage = unavailable || events || overlap
   const { requests, router } = serve(async (path, init) => {
     if (path === "/api/connections") return []
     if (!reconnecting) return
-    if (path === "/api/streams") return { items: [], servers: [], count: 1 }
+    if (path === "/api/streams") return { items: [], servers: [], count }
     if (path !== "/api/groups") return
     if (init?.method === "PUT") {
       await new Promise<void>(resolve => pending.push(resolve))
@@ -3663,6 +3671,13 @@ test.each([
     expect(streams()).toBe(before)
     await act(async () => router.navigate({ to: "/activity" }))
     expect(streams()).toBe(before + 1)
+    if (scenario.newStream) {
+      count = 2
+      await act(async () => {
+        feed.dispatchEvent(new Event("streams"))
+      })
+      await screen.findByRole("link", { name: "Playing, 2 streams now" })
+    }
     await act(async () => pending[2]())
     if (retry) await act(async () => pending[4]())
   }
@@ -3696,9 +3711,10 @@ test.each([
     expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
   }
   expect(requests.filter(r => r.method === "PUT")).toHaveLength(retry ? 2 : status ? 1 : 0)
-  expect(streams() - before).toBe(paused ? 0 : 1)
+  expect(streams() - before).toBe(paused ? 0 : scenario.newStream ? 2 : 1)
   if (status === 200 || navigate) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   else fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
   if (paused) expect(screen.queryByRole("link", { name: /^Playing/ })).toBeNull()
-  else await screen.findByRole("link", { name: "Playing, 1 stream now" })
+  else
+    await screen.findByRole("link", { name: scenario.newStream ? "Playing, 2 streams now" : "Playing, 1 stream now" })
 })
