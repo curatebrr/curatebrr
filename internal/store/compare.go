@@ -322,7 +322,9 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	// A complete fresh catalog supersedes absence assertions for files that
 	// disappeared or were adopted by an arr. Keep still-unknown targets and
 	// their in-flight passes; retire only assertions this compare disproves.
-	rows, err := tx.QueryContext(ctx, `SELECT folder,title_id,compare_record FROM refresh_targets WHERE connection_id = ? AND compare_record <> ''`, server.ID)
+	rows, err := tx.QueryContext(ctx, `SELECT t.folder,t.title_id,t.compare_record,EXISTS (SELECT 1 FROM refresh_confirmations r
+	 WHERE r.server_id = t.connection_id AND r.connection_id = t.connection_id AND r.folder = t.folder AND r.title_id = t.title_id AND r.target_revision = t.revision AND r.state IN ('confirmed','deleted'))
+	 FROM refresh_targets t WHERE t.connection_id = ? AND t.compare_record <> ''`, server.ID)
 	if err != nil {
 		return err
 	}
@@ -349,7 +351,8 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	for rows.Next() {
 		var target obsoleteTarget
 		var data string
-		if err := rows.Scan(&target.folder, &target.titleID, &data); err != nil {
+		var settled bool
+		if err := rows.Scan(&target.folder, &target.titleID, &data, &settled); err != nil {
 			return errors.Join(err, rows.Close())
 		}
 		if currentUnknown[target] {
@@ -360,7 +363,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 			return errors.Join(err, rows.Close())
 		}
 		if answers.undecided(queued) {
-			open[queued.LibraryID] = true
+			open[queued.LibraryID] = open[queued.LibraryID] || !settled
 		} else {
 			obsolete = append(obsolete, target)
 		}

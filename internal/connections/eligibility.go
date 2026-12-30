@@ -194,16 +194,22 @@ func CurrentConfirmations(ctx context.Context, db CatalogReader, byID map[string
 			continue
 		}
 		now := db.RequestTime()
-		observation := evidence.Observation{Kind: "plex", Revision: snapshot.ServerRevision, Catalog: true, At: snapshot.CompletedAt}
 		for _, c := range batch {
 			row := &rows[c.index]
 			source := byID[row.ConnectionID]
 			generation, ok := snapshot.Sources[row.ConnectionID]
+			libraries := make([]string, 0, len(c.paths))
+			for _, key := range c.paths {
+				libraries = append(libraries, key.LibraryID)
+			}
+			observation := evidence.Observation{Kind: "plex", Revision: snapshot.ServerRevision, Catalog: true, At: snapshot.AnsweredAt(row.ConnectionID, libraries)}
 			if !ok || source.ID == "" || !observation.At.After(row.FinishedAt) || !observation.CurrentCatalog(now, byID[id].Revision, generation, source.ArrGeneration) {
 				continue
 			}
-			if slices.ContainsFunc(c.paths, func(key store.CatalogPath) bool { return !snapshot.Answered(row.ConnectionID, key.LibraryID) }) {
-				row.CatalogEmpty = true
+			if slices.ContainsFunc(libraries, func(library string) bool { return !snapshot.Answered(row.ConnectionID, library) }) {
+				last := *row
+				applyCatalog(&last, c.paths, snapshot.Current[c.title], snapshot)
+				row.CatalogWithheld = last.State == store.ConfirmationMismatch
 				continue
 			}
 			applyCatalog(row, c.paths, snapshot.Current[c.title], snapshot)

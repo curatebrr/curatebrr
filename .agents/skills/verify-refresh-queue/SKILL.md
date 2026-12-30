@@ -209,7 +209,7 @@ The models include pauses before a send, during an outstanding call and across a
 
 Sync commit: `root`
 
-Sync fingerprint: b55b65fdf6f35f80726450923313bdda9f4b70b7412e41a5d9101b225007cc64
+Sync fingerprint: b44779ad9aa4a2a6f45429fc9391f81a905064db53d2e779da9c7b3f68c1c793
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 

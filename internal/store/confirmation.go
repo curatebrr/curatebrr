@@ -55,9 +55,9 @@ type RefreshConfirmation struct {
 	// CatalogRetry carries the original receipt only while processing a held
 	// manual retry. The state column owns the reservation, not this JSON.
 	CatalogRetry *RefreshConfirmation `json:"-"`
-	// CatalogEmpty marks a display copy whose newest catalog listed no files to
-	// judge it by.
-	CatalogEmpty       bool         `json:"-"`
+	// CatalogWithheld marks a display copy whose mismatch is still current, but
+	// hidden by an empty list since.
+	CatalogWithheld    bool         `json:"-"`
 	Superseded         bool         `json:"-"`
 	AutomaticRetryAt   time.Time    `json:"-"`
 	Redelivery         bool         `json:"-"`

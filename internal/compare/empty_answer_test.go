@@ -5,9 +5,11 @@ package compare
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"path"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -144,7 +146,11 @@ func (f *listing) gaps(t *testing.T) []store.CompareGap {
 	last, err := f.db.LibraryCompare(t.Context(), f.server.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.now.UTC(), last.CompletedAt)
-	return last.Gaps
+	gaps := slices.Clone(last.Gaps)
+	for i := range gaps {
+		gaps[i].AnsweredAt = time.Time{}
+	}
+	return gaps
 }
 
 func listedTitle(kind string, id int64, name string) store.ArrTitle {
@@ -323,58 +329,174 @@ func TestFilesOfTitlesWithoutFilesBesideAnotherArr(t *testing.T) {
 	}
 }
 
-// A Retry waiting to be sent stays visible when its file changes in the arr
-// while the library lists nothing.
-func TestEmptyLibraryKeepsAWaitingRetry(t *testing.T) {
-	for _, change := range []string{"moved", "renamed", "replaced"} {
-		t.Run(change, func(t *testing.T) {
+// Files in the folders of an arr without files stay its own, also once it no
+// longer names the titles. Its first files are then recorded without refreshes.
+func TestFoldersOfAnUnusedArrStayItsOwn(t *testing.T) {
+	for _, reportOnly := range []bool{false, true} {
+		for _, then := range []string{"no titles", "first files", "no titles, then first files"} {
+			t.Run(fmt.Sprintf("report only %t/%s", reportOnly, then), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					one, bare, three := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Bare"), listedTitle("radarr", 3, "Three")
+					f := newListing(t, "silo", reportOnly, []store.ArrTitle{one}, nil)
+					second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second.test"}, "radarr-key")
+					require.NoError(t, err)
+					titles := withoutFiles([]store.ArrTitle{bare})
+					f.extra["second.test"] = titles
+					require.NoError(t, f.db.SaveArrPoll(t.Context(), second, f.now, nil, titles, true))
+					f.put("movies", one, bare, three)
+					f.compare(t)
+					f.compare(t)
+
+					rows := 0
+					if strings.HasPrefix(then, "no titles") {
+						f.extra["second.test"] = nil
+						f.compare(t)
+						f.compare(t)
+						got := f.saved(t, "movies", f.radarr)
+						require.NotContains(t, got.Held, bare.Path)
+						for _, r := range got.Rows {
+							require.NotEqual(t, bare.Path, r.Folder)
+						}
+					}
+					if strings.HasSuffix(then, "first files") {
+						f.extra["second.test"] = append(titles, three)
+						rows = 1
+						f.compare(t)
+						f.compare(t)
+					}
+					got := f.saved(t, "movies", f.radarr)
+					require.Empty(t, got.Pending)
+					require.NotContains(t, got.Held, bare.Path)
+					recorded := 0
+					for _, r := range got.Rows {
+						if r.Folder == bare.Path {
+							recorded++
+							require.Equal(t, store.ConfirmationMismatch, r.State)
+						}
+					}
+					require.Equal(t, rows, recorded)
+				})
+			})
+		}
+	}
+}
+
+// A repaired difference needs no files from an emptied library.
+func TestSettledDifferencesDoNotKeepAnEmptiedLibraryOpen(t *testing.T) {
+	for _, settled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("settled %t", settled), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				one, open := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Open")
-				f := newListing(t, "silo", false, []store.ArrTitle{one, open}, nil)
+				one, stray := listedTitle("radarr", 1, "One"), listedTitle("radarr", 9, "Stray")
+				f := newListing(t, "silo", false, []store.ArrTitle{one}, nil)
 				f.put("movies", one)
 				f.compare(t)
-				rows, err := f.db.RefreshConfirmations(t.Context())
+				f.put("movies", stray)
+				f.compare(t)
+				held, err := f.db.HeldRefresh(t.Context(), f.server.ID, stray.Path)
 				require.NoError(t, err)
-				require.Len(t, rows, 1)
-				media := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), &unreachable{}, dispatch.WithClock(f.db.RequestTime), dispatch.WithAvailability(&unreachable{}))
-				require.NoError(t, media.RefreshNow(t.Context(), f.server.ID, store.UIRefreshTitleID(rows[0])))
-				waiting := f.saved(t, "movies", f.radarr)
-				require.Len(t, waiting.Rows, 1)
-				require.Equal(t, store.ConfirmationPending, waiting.Rows[0].State)
-				require.Equal(t, []string{open.Path}, waiting.Held)
-
-				switch change {
-				case "moved":
-					open.Path, open.Key = "/arr/Movies/Elsewhere", "/arr/Movies/Elsewhere"
-					open.Files = []store.ArrFile{{Path: "/arr/Movies/Elsewhere/file.mkv", Size: 10}}
-				case "renamed":
-					open.Files = []store.ArrFile{{Path: "/arr/Movies/Open/renamed.mkv", Size: 10}}
-				case "replaced":
-					open.Files = []store.ArrFile{{Path: open.Files[0].Path, Size: 999}}
+				require.NotNil(t, held)
+				targets, err := f.db.RefreshTargets(t.Context(), f.server, stray.Path, nil)
+				require.NoError(t, err)
+				require.Len(t, targets, 1)
+				if settled {
+					targets[0].MarkConfirmed(f.now)
 				}
-				f.movies = []store.ArrTitle{one, open}
-				cards := f.cards["movies"]
+				require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.now, false))
+				require.NoError(t, f.db.CompleteHeldRefresh(t.Context(), f.server, *held))
+
+				event := store.ArrEvent{Type: "movieFileDeleted", Date: f.now, TitleID: one.ID, TitleKey: one.Key, HistoryID: 1, Payload: []byte(`{"data":{"deletedPath":"` + one.Files[0].Path + `"}}`)}
+				f.movies = withoutFiles(f.movies)
+				require.NoError(t, f.db.SaveArrPoll(t.Context(), f.radarr, f.now, []store.ArrEvent{event}, f.movies, false))
 				f.cards["movies"] = nil
 				f.compare(t)
-				during := f.saved(t, "movies", f.radarr)
-				require.Equal(t, waiting.Rows, during.Rows)
-				require.Equal(t, waiting.Held, during.Held)
-				require.Empty(t, during.Pending)
-
-				f.cards["movies"] = cards
 				f.compare(t)
+				require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true, Expected: !settled})
 				got := f.saved(t, "movies", f.radarr)
-				require.Equal(t, waiting.Held, got.Held)
-				if change == "moved" {
-					require.Equal(t, []string{open.Path}, got.Pending)
-					return
-				}
-				require.Empty(t, got.Pending, "the waiting Retry covers the changed file")
-				require.Len(t, got.Rows, 1)
-				require.Equal(t, store.ConfirmationMismatch, got.Rows[0].State)
+				require.Equal(t, settled, len(got.Files) == 0)
 			})
 		})
 	}
+}
+
+// An open difference, with or without a waiting Retry, stays visible when its
+// file changes in the arr while the library lists nothing.
+func TestEmptyLibraryKeepsDifferencesOfChangedFiles(t *testing.T) {
+	for _, work := range []string{"mismatch", "waiting retry"} {
+		for _, change := range []string{"moved", "renamed", "replaced"} {
+			t.Run(work+"/"+change, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					one, open := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Open")
+					f := newListing(t, "silo", false, []store.ArrTitle{one, open}, nil)
+					f.put("movies", one)
+					f.compare(t)
+					if work == "waiting retry" {
+						rows, err := f.db.RefreshConfirmations(t.Context())
+						require.NoError(t, err)
+						require.Len(t, rows, 1)
+						media := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), &unreachable{}, dispatch.WithClock(f.db.RequestTime), dispatch.WithAvailability(&unreachable{}))
+						require.NoError(t, media.RefreshNow(t.Context(), f.server.ID, store.UIRefreshTitleID(rows[0])))
+						require.Equal(t, []string{open.Path}, f.saved(t, "movies", f.radarr).Held)
+					}
+					before := f.saved(t, "movies", f.radarr)
+					require.Len(t, before.Rows, 1)
+
+					switch change {
+					case "moved":
+						open.Path, open.Key = "/arr/Movies/Elsewhere", "/arr/Movies/Elsewhere"
+						open.Files = []store.ArrFile{{Path: "/arr/Movies/Elsewhere/file.mkv", Size: 10}}
+					case "renamed":
+						open.Files = []store.ArrFile{{Path: "/arr/Movies/Open/renamed.mkv", Size: 10}}
+					case "replaced":
+						open.Files = []store.ArrFile{{Path: open.Files[0].Path, Size: 999}}
+					}
+					f.movies = []store.ArrTitle{one, open}
+					cards := f.cards["movies"]
+					f.cards["movies"] = nil
+					for range 2 {
+						f.compare(t)
+						during := f.saved(t, "movies", f.radarr)
+						require.Equal(t, before.Rows, during.Rows)
+						require.Equal(t, before.Held, during.Held)
+						require.Empty(t, during.Pending)
+					}
+
+					f.cards["movies"] = cards
+					f.compare(t)
+					got := f.saved(t, "movies", f.radarr)
+					require.Equal(t, before.Held, got.Held)
+					if work == "waiting retry" && change != "moved" {
+						require.Empty(t, got.Pending, "the waiting Retry covers the changed file")
+						require.Len(t, got.Rows, 1)
+						require.Equal(t, store.ConfirmationMismatch, got.Rows[0].State)
+						return
+					}
+					require.Equal(t, []string{open.Path}, got.Pending, "the changed file is still missing")
+				})
+			})
+		}
+	}
+}
+
+// A season the arr no longer has leaves no difference to wait for.
+func TestEmptyLibraryDropsDifferencesOfRemovedFiles(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		show, other := listedTitle("sonarr", 1, "Show"), listedTitle("sonarr", 2, "Other")
+		kept := store.ArrFile{Path: show.Path + "/Season 2/1.mkv", Size: 10}
+		both := show
+		both.Files = append(slices.Clone(show.Files), kept)
+		f := newListing(t, "silo", false, nil, []store.ArrTitle{both, other})
+		f.put("tv", other)
+		f.compare(t)
+		require.Len(t, f.saved(t, "tv", f.sonarr).Rows, 2)
+
+		show.Files = []store.ArrFile{kept}
+		f.series = []store.ArrTitle{show, other}
+		f.cards["tv"] = nil
+		f.compare(t)
+		got := f.saved(t, "tv", f.sonarr)
+		require.Len(t, got.Rows, 1)
+		require.Equal(t, show.Path+"/Season 2", got.Rows[0].Folder)
+	})
 }
 
 // A library or arr that never listed a file is no fault. Its first files are

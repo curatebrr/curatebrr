@@ -239,6 +239,10 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 		{"changed to report only", store.ConfirmationMismatch, 123, 0, "report only"},
 		{"library then lists nothing", store.ConfirmationConfirmed, 0, 0, "library emptied"},
 		{"arr then lists nothing", store.ConfirmationMismatch, 123, 0, "arr emptied"},
+		{"library lists nothing the next day", store.ConfirmationConfirmed, 0, 0, "expired, library emptied"},
+		{"arr lists nothing the next day", store.ConfirmationMismatch, 123, 0, "expired, arr emptied"},
+		{"file returned before library lists nothing", store.ConfirmationConfirmed, 0, 0, "resolved, library emptied"},
+		{"file returned before arr lists nothing", store.ConfirmationMismatch, 123, 0, "resolved, arr emptied"},
 		{"newer comparison reopens positive confirmation", store.ConfirmationConfirmed, 123, 123, "reopened"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -313,7 +317,7 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				}
 				if !first && strings.HasSuffix(tc.outcome, "emptied") {
 					differences = nil
-					if tc.outcome == "arr emptied" {
+					if strings.HasSuffix(tc.outcome, "arr emptied") {
 						source.Titles = nil
 					} else {
 						files = nil
@@ -358,7 +362,13 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 			if tc.outcome == "shared retry" {
 				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(sibling)))
 			}
-			compare(false, tc.outcome == "resolved" || shared)
+			switch {
+			case strings.HasPrefix(tc.outcome, "expired, "):
+				f.now = f.now.Add(24 * time.Hour)
+			case strings.HasPrefix(tc.outcome, "resolved, "):
+				compare(true, true)
+			}
+			compare(false, strings.HasPrefix(tc.outcome, "resolved") || shared)
 			switch tc.outcome {
 			case "expired":
 				f.now = f.now.Add(24 * time.Hour)

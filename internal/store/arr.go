@@ -286,6 +286,7 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 	if err != nil {
 		return err
 	}
+	due := false
 	if restore != nil {
 		for _, g := range []groups.Group{groups.Requests, groups.Refreshes} {
 			if rt.Revisions[g] != restore.Revisions[g] || !rt.Since(g, id).Equal(restore.Since(g, id)) {
@@ -297,8 +298,8 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 			return err
 		}
 		if (CompareSource{Before: before, Titles: titles}).emptied() {
-			// A list without files proves no removal.
-			snapshot = nil
+			// A list without files proves no removal, so read it again next time.
+			snapshot, due = nil, true
 		} else if _, err := tx.ExecContext(ctx, "UPDATE arr_titles SET removed=TRUE WHERE connection_id=?", id); err != nil {
 			// Retain identities for existing pending work, including removals.
 			return err
@@ -344,7 +345,7 @@ func (s *Store) saveArrPoll(ctx context.Context, source Connection, cursor time.
 		_, err = tx.ExecContext(ctx, `INSERT INTO arr_progress (connection_id, cursor, backfilled_at, history_count, title_count, file_count)
 			VALUES (?, ?, ?, ?, ?, ?)`, id, cursor.UTC().Format(time.RFC3339Nano), cursor.UTC().Format(time.RFC3339Nano), historyCount, titleCount, files)
 	case restore != nil:
-		_, err = tx.ExecContext(ctx, "UPDATE arr_progress SET inventory_due=FALSE WHERE connection_id=?", id)
+		_, err = tx.ExecContext(ctx, "UPDATE arr_progress SET inventory_due=? WHERE connection_id=?", due, id)
 	default:
 		_, err = tx.ExecContext(ctx, "UPDATE arr_progress SET cursor = ? WHERE connection_id = ?", cursor.UTC().Format(time.RFC3339Nano), id)
 	}

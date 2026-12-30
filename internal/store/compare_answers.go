@@ -8,8 +8,6 @@ import (
 	"path"
 	"slices"
 	"time"
-
-	"github.com/curatebrr/curatebrr/internal/evidence"
 )
 
 // CompareGap names an arr or a selected library whose list had no files.
@@ -20,6 +18,9 @@ type CompareGap struct {
 	ListedBefore bool
 	// Expected keeps the last results while files should still be listed.
 	Expected bool
+	// AnsweredAt is the last comparison whose list had files, if its results
+	// still apply.
+	AnsweredAt time.Time
 }
 
 // CompareAnswers decides what one comparison's lists can prove. A list without
@@ -60,6 +61,17 @@ func NewCompareAnswers(server Connection, sources []CompareSource, files []Libra
 			default:
 				a.unreadIn[server.Mapping.Apply(title.Path)] = true
 				a.bare[CatalogTitle{source.Connection.ID, title.ID}] = true
+			}
+		}
+	}
+	// An arr without files may still own the folders of titles it no longer names.
+	for _, source := range sources {
+		if source.listed() {
+			continue
+		}
+		for _, title := range source.Before {
+			if folder := server.Mapping.Apply(title.Path); !inFolders(a.readIn, folder) {
+				a.unreadIn[folder] = true
 			}
 		}
 	}
@@ -108,24 +120,25 @@ func (a CompareAnswers) undecided(r RefreshConfirmation) bool {
 			return listed && !a.Unknown(file)
 		})
 	}
-	var current []ArrFile
-	for _, file := range r.Expected {
-		if !a.silent(a.library(file)) {
+	silent := func(f ArrFile) bool { return a.silent(a.library(f)) }
+	return slices.ContainsFunc(r.Expected, silent) && slices.ContainsFunc(a.replacements(r), silent)
+}
+
+// replacements returns the files its arr now lists for r, also after a move.
+func (a CompareAnswers) replacements(r RefreshConfirmation) []ArrFile {
+	for _, source := range a.sources {
+		if source.Connection.ID != r.ConnectionID {
 			continue
 		}
-		if current == nil {
-			current = currentFiles(a.sources, r)
-		}
-		if r.State == ConfirmationPending && len(current) > 0 {
-			return true
-		}
-		if slices.ContainsFunc(current, func(f ArrFile) bool {
-			return path.Clean(f.Path) == path.Clean(file.Path) && evidence.Compare(file.Size, f.Size, true) != evidence.SizeDiffers
-		}) {
-			return true
+		for _, title := range source.Titles {
+			if title.ID != r.TitleID || title.Removed {
+				continue
+			}
+			moved := !withinFolder(r.Folder, title.Path)
+			return slices.DeleteFunc(slices.Clone(title.Files), func(f ArrFile) bool { return !moved && !withinFolder(f.Path, r.Folder) })
 		}
 	}
-	return false
+	return nil
 }
 
 func (a CompareAnswers) library(file ArrFile) string {
@@ -145,7 +158,11 @@ func (a CompareAnswers) gaps(ctx context.Context, tx *sql.Tx, last *LibraryCompa
 	for _, source := range a.sources {
 		if !source.listed() {
 			emptied := source.emptied()
-			gaps = append(gaps, CompareGap{ConnectionID: source.Connection.ID, ListedBefore: emptied || last.listedArr(source.Connection), Expected: emptied})
+			gap := CompareGap{ConnectionID: source.Connection.ID, ListedBefore: emptied || last.listedArr(source.Connection), Expected: emptied}
+			if emptied && last.listedArr(source.Connection) {
+				gap.AnsweredAt = last.answered(a.server, gap)
+			}
+			gaps = append(gaps, gap)
 		}
 	}
 	for _, library := range a.server.Libraries {
@@ -160,6 +177,9 @@ func (a CompareAnswers) gaps(ctx context.Context, tx *sql.Tx, last *LibraryCompa
 			gap.ListedBefore = true
 		}
 		gap.Expected = gap.ListedBefore && (open[library.ID] || a.wanted(library.ID))
+		if gap.Expected {
+			gap.AnsweredAt = last.answered(a.server, gap)
+		}
 		gaps = append(gaps, gap)
 	}
 	return gaps, nil
@@ -226,6 +246,29 @@ func (c *LibraryCompare) Answered(connectionID, libraryID string) bool {
 	})
 }
 
+// AnsweredAt dates the newest results for an arr's files in these libraries. It
+// is zero when an empty list left none.
+func (c *LibraryCompare) AnsweredAt(connectionID string, libraries []string) time.Time {
+	at := c.CompletedAt
+	for _, g := range c.Gaps {
+		if (g.LibraryID == "" && g.ConnectionID == connectionID && g.Expected || g.LibraryID != "" && slices.Contains(libraries, g.LibraryID)) && g.AnsweredAt.Before(at) {
+			at = g.AnsweredAt
+		}
+	}
+	return at
+}
+
+// answered returns when this comparison's results for a now empty list were read.
+func (c *LibraryCompare) answered(server Connection, now CompareGap) time.Time {
+	if c == nil || c.ServerRevision != server.Revision {
+		return time.Time{}
+	}
+	if before, silent := c.gap(now.ConnectionID, now.LibraryID); silent {
+		return before.AnsweredAt
+	}
+	return c.CompletedAt
+}
+
 func (c *LibraryCompare) gap(connectionID, libraryID string) (CompareGap, bool) {
 	if c == nil {
 		return CompareGap{}, false
@@ -262,21 +305,28 @@ func (c *LibraryCompare) introduces(server Connection, sources []CompareSource, 
 	if r.ConnectionID != server.ID {
 		return unused(r.ConnectionID, "")
 	}
-	introduced := false
+	introduced, used := false, false
 	for _, source := range sources {
 		if source.Connection.Kind != r.SourceKind {
 			continue
 		}
 		if !unused(source.Connection.ID, "") {
-			return false
+			used = true
+			continue
 		}
 		introduced = true
+		if slices.ContainsFunc(slices.Concat(source.Before, source.Titles), func(title ArrTitle) bool {
+			folder := server.Mapping.Apply(title.Path)
+			return slices.ContainsFunc(r.Seen, func(f ArrFile) bool { return withinFolder(f.Path, folder) })
+		}) {
+			return true
+		}
 	}
-	return introduced
+	return introduced && !used
 }
 
 func readCompareGaps(ctx context.Context, db rowsReader, serverID, completedAt string) ([]CompareGap, error) {
-	rows, err := db.QueryContext(ctx, `SELECT connection_id,library_id,listed_before,expected FROM library_compare_gaps WHERE server_id = ? AND completed_at = ? ORDER BY connection_id,library_id`, serverID, completedAt)
+	rows, err := db.QueryContext(ctx, `SELECT connection_id,library_id,listed_before,expected,answered_at FROM library_compare_gaps WHERE server_id = ? AND completed_at = ? ORDER BY connection_id,library_id`, serverID, completedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -284,8 +334,14 @@ func readCompareGaps(ctx context.Context, db rowsReader, serverID, completedAt s
 	var gaps []CompareGap
 	for rows.Next() {
 		var gap CompareGap
-		if err := rows.Scan(&gap.ConnectionID, &gap.LibraryID, &gap.ListedBefore, &gap.Expected); err != nil {
+		var answered string
+		if err := rows.Scan(&gap.ConnectionID, &gap.LibraryID, &gap.ListedBefore, &gap.Expected, &answered); err != nil {
 			return nil, err
+		}
+		if answered != "" {
+			if gap.AnsweredAt, err = time.Parse(time.RFC3339Nano, answered); err != nil {
+				return nil, err
+			}
 		}
 		gaps = append(gaps, gap)
 	}
@@ -297,8 +353,12 @@ func saveCompareGaps(ctx context.Context, tx *sql.Tx, serverID string, at time.T
 		return err
 	}
 	for _, gap := range gaps {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO library_compare_gaps (server_id,connection_id,library_id,completed_at,listed_before,expected) VALUES (?,?,?,?,?,?)`,
-			serverID, gap.ConnectionID, gap.LibraryID, at.UTC().Format(time.RFC3339Nano), gap.ListedBefore, gap.Expected); err != nil {
+		var answered string
+		if !gap.AnsweredAt.IsZero() {
+			answered = gap.AnsweredAt.UTC().Format(time.RFC3339Nano)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO library_compare_gaps (server_id,connection_id,library_id,completed_at,listed_before,expected,answered_at) VALUES (?,?,?,?,?,?,?)`,
+			serverID, gap.ConnectionID, gap.LibraryID, at.UTC().Format(time.RFC3339Nano), gap.ListedBefore, gap.Expected, answered); err != nil {
 			return err
 		}
 	}

@@ -104,7 +104,7 @@ func catalogMismatch(ctx context.Context, db manualStore, rt store.Runtime, serv
 		return time.Time{}, false, err
 	}
 	if view[0].State != store.ConfirmationMismatch {
-		return time.Time{}, view[0].CatalogEmpty, nil
+		return time.Time{}, view[0].CatalogWithheld, nil
 	}
 	return view[0].FinishedAt, false, nil
 }
