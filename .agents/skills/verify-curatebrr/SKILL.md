@@ -120,7 +120,7 @@ node $V drive path/to/my-journey.mjs      # your own file, any path
 - `upstream.requests()` returns stub requests since the drive began: `{ method, path, query, body, status, unexpected, hasCredential }`. This is how you prove side effects such as "exactly one Silo scan for this folder".
 - `upstream.route("POST /silo/api/v2/scan", 403, { error: "x" })` overrides a stub answer (a trailing `*` makes it a prefix); `upstream.clearRoutes()` resets.
 
-Run `page.goto("about:blank")` before you record browser requests or count stub requests for a "no reads" or exact-count check. An open page rereads on live updates and keeps the server polling its media servers.
+Run `page.goto("about:blank")` before you record browser requests or count stub requests for a "no reads" or exact-count check. An open page rereads on live updates and keeps the server polling Silo sessions. Plex polls and a Silo read already under way continue after the page closes, so match the stub paths you care about instead of a total.
 
 Stable handles: accessible roles and names (`getByRole("button", { name: "Refresh now", exact: true })`, `getByLabel("Search titles")`), heading names, and these layout classes the regression lane also relies on: `.activityrow`, `.mismatch`, `.servercard`, `.connectionrow`. Avoid coordinates and tab order.
 
