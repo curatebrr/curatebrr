@@ -861,9 +861,10 @@ func (r RefreshConfirmation) answeredBy(server Connection, compared []CompareSou
 // goneFrom reports whether the title has no file left in the folder and the
 // server lists none of the files it confirmed there. A path outside the
 // recorded evidence means the mapping changed, which proves nothing.
+// A Plex receipt without file sizes stays, as newer catalogs already answer it.
 func (r RefreshConfirmation) goneFrom(server Connection, compared []CompareSource, catalog ConfirmationCatalog) bool {
 	files, read := catalog.Current[CatalogTitle{r.ConnectionID, r.TitleID}]
-	if !read || len(r.Expected) == 0 {
+	if !read || len(r.Expected) == 0 || r.inconclusive(server) {
 		return false
 	}
 	for _, file := range r.Expected {

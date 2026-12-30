@@ -44,3 +44,20 @@ func TestConfirmedFileGoneFromBothSides(t *testing.T) {
 		}
 	}
 }
+
+func TestUnmeasuredPlexConfirmationFollowsCatalog(t *testing.T) {
+	f := delivered(t, "plex", func(r *store.RefreshConfirmation, at time.Time) {
+		r.Seen = []store.ArrFile{{Path: confirmedOne}, {Path: confirmedTwo}}
+		r.State, r.FinishedAt = store.ConfirmationConfirmed, at
+	})
+	files := f.title.Files
+	for hour := 0; hour < 4; hour += 2 {
+		f.title.Files = files
+		f.compare(t, time.Duration(hour+1)*time.Hour, confirmedOne, confirmedTwo)
+		f.shows(t, "Confirmed")
+		f.title.Files = nil
+		f.compare(t, time.Duration(hour+2)*time.Hour)
+		f.shows(t, "Unknown")
+		f.idle(t)
+	}
+}
