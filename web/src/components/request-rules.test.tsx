@@ -85,7 +85,8 @@ async function openRules(initial: SavedRule[], choices = options) {
         groups: ownerGroups({ r: "radarr", s: "sonarr" }),
       })
     if (url === "/api/auth/me") return Response.json({ username: "owner" })
-    if (url === "/api/servers" || url === "/api/mismatches") return Response.json({ items: [], lastCompare: null })
+    if (url === "/api/servers" || url === "/api/mismatches")
+      return Response.json({ items: [], lastCompare: null, unanswered: [] })
     if (url === "/api/streams") return Response.json({ items: [], servers: [], count: 0 })
     if (url === "/api/requests/tags?connectionId=r") return Response.json(server.catalog)
     if (url === "/api/requests") return Response.json([])

@@ -97,7 +97,7 @@ function serve(
             : route === "/api/servers"
               ? { items: [] }
               : route === "/api/mismatches"
-                ? { items: [], lastCompare: null }
+                ? { items: [], lastCompare: null, unanswered: [] }
                 : route === "/api/connections"
                   ? connections
                   : route === "/api/streams"

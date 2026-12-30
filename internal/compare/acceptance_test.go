@@ -186,6 +186,13 @@ func (f *compareFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
 }
 
+// otherMovie and otherFile keep Radarr and the movies library from answering
+// with nothing.
+var (
+	otherMovie = compareMovie(90, "/arr/Movies/Other", "other.mkv", 20)
+	otherFile  = store.ArrFile{Path: "/media/Movies/Other/other.mkv", Size: 20}
+)
+
 func compareMovie(id int64, folder, name string, size int64) store.ArrTitle {
 	return store.ArrTitle{ID: id, Key: folder, Name: path.Base(folder), Path: folder, Files: []store.ArrFile{{Path: path.Join(folder, name), Size: size}}}
 }
@@ -430,7 +437,7 @@ func TestChangedDesiredFileAfterTerminalMismatchQueuesNormalFlow(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				title := compareMovie(1, "/arr/Movies/Missing", "old.mkv", 100)
-				f := newCompareFixture(t, []store.ArrTitle{title}, nil, nil, nil)
+				f := newCompareFixture(t, []store.ArrTitle{title, otherMovie}, nil, map[string][]string{"movies": {"other"}}, map[string]store.ArrFile{"other": otherFile})
 				require.NoError(t, f.service().Tick(t.Context()))
 				first, err := f.db.RefreshConfirmations(t.Context())
 				require.NoError(t, err)

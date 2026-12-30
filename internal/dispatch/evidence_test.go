@@ -3,7 +3,9 @@
 package dispatch_test
 
 import (
+	"fmt"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -16,6 +18,9 @@ import (
 	"github.com/curatebrr/curatebrr/internal/store"
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
+
+// otherFile keeps the movies library from answering with nothing.
+var otherFile = store.LibraryFile{LibraryID: "movies", Path: "/media/Movies/Other/other.mkv", Size: 20}
 
 func TestPlexPassEvidenceAndDiscord(t *testing.T) {
 	for _, tc := range []struct {
@@ -298,10 +303,10 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{fresh}}
-				var files []store.LibraryFile
+				files := []store.LibraryFile{otherFile}
 				var differences []store.RefreshConfirmation
 				if found {
-					files = []store.LibraryFile{{LibraryID: "movies", Path: name, Size: 123}}
+					files = append(files, store.LibraryFile{LibraryID: "movies", Path: name, Size: 123})
 				} else {
 					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: fresh, TitleID: fresh.ID, Folder: fresh.Path, Expected: fresh.Files, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
 				}
@@ -410,6 +415,196 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 	}
 }
 
+// unmeasuredPlexReceipt sends one import that Plex confirms without a size, so
+// only a comparison can judge it.
+func unmeasuredPlexReceipt(t *testing.T) (*acceptanceFixture, store.Connection, store.RefreshConfirmation) {
+	t.Helper()
+	ctx := t.Context()
+	f := newAcceptanceFixture(t, "plex", time.Hour)
+	movie := f.title()
+	movie.Files[0].Size = 0
+	f.save(t, 1, "downloadFolderImported", movie, map[string]any{"data": map[string]string{"importedPath": movie.Files[0].Path}})
+	f.dispatch(t)
+	due, err := f.db.PendingConfirmations(ctx)
+	require.NoError(t, err)
+	require.Len(t, due, 1)
+	old := due[0]
+	old.State, old.FinishedAt, old.Seen = store.ConfirmationConfirmed, f.now, []store.ArrFile{{Path: fileRoot + "/movie.mkv"}}
+	changed, err := f.db.AdvanceConfirmation(ctx, due[0], old)
+	require.NoError(t, err)
+	require.True(t, changed)
+	server, err := f.db.Connection(ctx, old.ServerID)
+	require.NoError(t, err)
+	return f, server, old
+}
+
+// A file that arrives while the library lists nothing is no part of the waiting
+// Retry, so it still gets its refresh when the retried file has returned. The
+// other server's pass over the same folder goes on.
+func TestFileThatArrivesDuringAnEmptyListOutlivesARetry(t *testing.T) {
+	for _, returned := range []bool{false, true} {
+		t.Run(fmt.Sprintf("retried file returned %t", returned), func(t *testing.T) {
+			ctx := t.Context()
+			f, server, old := unmeasuredPlexReceipt(t)
+			movie := f.title()
+			both := movie
+			both.Files = append(slices.Clone(movie.Files), store.ArrFile{Path: movie.Path + "/extra.mkv", Size: 5})
+			silo, err := f.db.CreateConnection(ctx, store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "silo", URL: "http://silo.invalid", Mapping: server.Mapping, Libraries: server.Libraries, SelectedLibraries: server.SelectedLibraries}, "fixture")
+			require.NoError(t, err)
+			compareOn := func(server store.Connection, title store.ArrTitle, first bool, files []store.LibraryFile, missing ...store.ArrFile) {
+				t.Helper()
+				f.now = f.now.Add(5 * time.Minute)
+				before, err := f.db.ArrTitles(ctx, f.source.ID)
+				require.NoError(t, err)
+				var differences []store.RefreshConfirmation
+				if len(missing) > 0 {
+					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: title, TitleID: title.ID, Folder: title.Path, Expected: missing, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
+				}
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}}, files, differences, first, f.now, "", nil, ""))
+			}
+			compare := func(title store.ArrTitle, first bool, files []store.LibraryFile, missing ...store.ArrFile) {
+				t.Helper()
+				compareOn(server, title, first, files, missing...)
+			}
+			movieFile := store.LibraryFile{LibraryID: "movies", Path: fileRoot + "/movie.mkv", Size: 123}
+			compare(movie, true, []store.LibraryFile{otherFile})
+			compareOn(silo, movie, true, []store.LibraryFile{otherFile, movieFile})
+			quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+			require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(old)))
+			compare(both, false, nil)
+			require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+			require.Equal(t, 1, f.refreshCount())
+			compareOn(silo, both, false, []store.LibraryFile{otherFile, movieFile}, both.Files[1])
+			f.dispatch(t)
+			require.Equal(t, []string{"media.invalid", "silo.invalid"}, f.refreshHosts)
+			pass, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, pass, 1)
+
+			if returned {
+				compare(both, false, []store.LibraryFile{otherFile, movieFile}, both.Files[1])
+			} else {
+				compare(both, false, []store.LibraryFile{otherFile}, both.Files...)
+			}
+			f.dispatch(t)
+			require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+			require.Equal(t, []string{"media.invalid", "silo.invalid", "media.invalid"}, f.refreshHosts, "one refresh covers the folder")
+			held, err := f.db.HeldRefreshes(ctx)
+			require.NoError(t, err)
+			require.Empty(t, held)
+			due, err := f.db.PendingConfirmations(ctx)
+			require.NoError(t, err)
+			require.Len(t, due, 2)
+			for _, row := range due {
+				require.ElementsMatch(t, both.Files, row.Expected)
+				if row.ServerID == silo.ID {
+					require.Equal(t, pass[0], row)
+				}
+			}
+		})
+	}
+}
+
+// An empty list can neither renew nor settle the difference behind a waiting
+// Plex Retry, whatever the other side lists meanwhile and however long it lasts.
+func TestManualPlexRetryWaitsForAUsableComparison(t *testing.T) {
+	type answer struct {
+		arrEmpty, plexEmpty, found bool
+		later                      time.Duration
+	}
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name    string
+		answers []answer
+	}{
+		{"library empty", []answer{{plexEmpty: true}, {plexEmpty: true}}},
+		{"arr empty", []answer{{arrEmpty: true}, {arrEmpty: true}}},
+		{"arr empty and file returned", []answer{{arrEmpty: true, found: true}, {arrEmpty: true, found: true}}},
+		{"file returned before arr is empty", []answer{{found: true}, {arrEmpty: true}}},
+		{"both sides in turn over days", []answer{{plexEmpty: true, later: day}, {arrEmpty: true, later: day}, {plexEmpty: true, later: day}}},
+	} {
+		for _, end := range []string{"still missing", "found", "file replaced", "library deselected", "report only", "folder imported"} {
+			t.Run(tc.name+"/"+end, func(t *testing.T) {
+				ctx := t.Context()
+				f, server, old := unmeasuredPlexReceipt(t)
+				movie, original := f.title(), f.records(t)
+				compare := func(a answer, titles ...store.ArrTitle) {
+					t.Helper()
+					f.now = f.now.Add(5*time.Minute + a.later)
+					before, err := f.db.ArrTitles(ctx, f.source.ID)
+					require.NoError(t, err)
+					source := store.CompareSource{Connection: f.source, Before: before, Titles: titles}
+					files := []store.LibraryFile{otherFile}
+					if a.found {
+						files = append(files, store.LibraryFile{LibraryID: "movies", Path: fileRoot + "/movie.mkv", Size: 123})
+					}
+					if a.arrEmpty {
+						source.Titles = nil
+					}
+					if a.plexEmpty {
+						files = nil
+					}
+					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, files, nil, true, f.now, "", nil, ""))
+				}
+				waiting := func() bool {
+					t.Helper()
+					held, err := f.db.HeldRefreshes(ctx)
+					require.NoError(t, err)
+					return len(held) == 1
+				}
+				compare(answer{}, movie)
+				quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(old)))
+				for _, a := range tc.answers {
+					compare(a, movie)
+					if !a.arrEmpty && !a.plexEmpty {
+						continue
+					}
+					f.newService()
+					require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+					require.True(t, waiting())
+					require.Equal(t, 1, f.refreshCount(), "only the import")
+				}
+
+				switch end {
+				case "still missing":
+					compare(answer{}, movie)
+				case "found":
+					compare(answer{found: true}, movie)
+				case "file replaced":
+					replaced := movie
+					replaced.Files = []store.ArrFile{{Path: movie.Path + "/other.mkv", Size: 7}}
+					compare(answer{plexEmpty: true}, replaced)
+				case "library deselected":
+					server.Libraries = append(server.Libraries, store.Library{ID: "other", Type: "movie", Paths: []string{"/media/Other"}})
+					server.SelectedLibraries = []string{"other"}
+					_, err := f.db.UpdateConnection(ctx, server, nil)
+					require.NoError(t, err)
+				case "report only":
+					settings, err := f.db.GroupSettings(ctx)
+					require.NoError(t, err)
+					settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+					require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
+				case "folder imported":
+					extra := store.ArrTitle{ID: 77, Name: "Extra", Key: movie.Path + "/extra", Path: movie.Path, Files: []store.ArrFile{{Path: movie.Path + "/extra.mkv", Size: 5}}}
+					f.save(t, 2, "downloadFolderImported", extra, map[string]any{"data": map[string]string{"importedPath": extra.Files[0].Path}})
+					f.dispatch(t)
+				}
+				require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+				require.False(t, waiting())
+				if end == "still missing" || end == "folder imported" {
+					require.Equal(t, 2, f.refreshCount())
+					return
+				}
+				require.Equal(t, 1, f.refreshCount())
+				if end != "library deselected" {
+					require.Equal(t, original, f.records(t))
+				}
+			})
+		}
+	}
+}
+
 // An owner retry and the other titles in its folder have independent receipts.
 func TestPlexCatalogRetrySharesFolderWithComparison(t *testing.T) {
 	for _, tc := range []struct {
@@ -458,7 +653,7 @@ func TestPlexCatalogRetrySharesFolderWithComparison(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				sources := []store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{movie}}}
-				var files []store.LibraryFile
+				files := []store.LibraryFile{otherFile}
 				var differences []store.RefreshConfirmation
 				missing := func(c store.Connection, title store.ArrTitle) store.RefreshConfirmation {
 					return store.RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: c.ID, SourceKind: "radarr", LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files, State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now}
@@ -810,7 +1005,7 @@ func TestReplacementPreservesSiblingReceipt(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, missing, false, f.now, "", nil, ""))
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, []store.LibraryFile{otherFile}, missing, false, f.now, "", nil, ""))
 			}
 			compare(silo)
 			miss := store.RefreshConfirmation{ServerID: plex.ID, ServerRevision: plex.Revision, ConnectionID: f.source.ID, SourceKind: f.source.Kind,
@@ -885,7 +1080,7 @@ func TestMismatchAfterRejectedImport(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, diffs, first, f.now, "", nil, ""))
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, []store.LibraryFile{otherFile}, diffs, first, f.now, "", nil, ""))
 			}
 			if change == "held after rejection" {
 				save(2)
@@ -1119,7 +1314,7 @@ func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 					before, err := f.db.ArrTitles(ctx, f.source.ID)
 					require.NoError(t, err)
 					source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, diffs, mode == "first", f.now, "", nil, ""))
+					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, []store.LibraryFile{otherFile}, diffs, mode == "first", f.now, "", nil, ""))
 				}
 				missing := func() {
 					t.Helper()

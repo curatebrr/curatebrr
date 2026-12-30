@@ -35,6 +35,7 @@ func TestGoneFileOwesNoRefreshInSharedFolder(t *testing.T) {
 		for _, kind := range tc.kinds {
 			t.Run(tc.name+" "+kind, func(t *testing.T) {
 				f := newSharedFolder(t, kind)
+				f.compare(t, true, true, true, true)
 				f.compare(t, true, false, false, false)
 				require.EqualValues(t, "unknown", f.state(t, f.second))
 				sent := f.refreshCount()

@@ -8,7 +8,7 @@ import { RefreshCw } from "lucide-react"
 import { useRef, useState } from "react"
 import { EventLog } from "@/components/activity"
 import { Badge, Heading, Modal, QueryStatus } from "@/components/ui-common"
-import { apiRequest, jsonRequest, mismatchOptions, type Mismatch } from "@/lib/ui-api"
+import { apiRequest, jsonRequest, mismatchOptions, type Mismatch, type UnansweredList } from "@/lib/ui-api"
 
 type MediaFile = Mismatch["expected"][number]
 
@@ -258,6 +258,22 @@ export function FileComparison({
   )
 }
 
+function UnansweredNotice({ lists }: { lists: UnansweredList[] }) {
+  if (!lists.length) return null
+  const names = lists.map(list =>
+    list.library === undefined ? list.name : `${list.library || "Unnamed library"} on ${list.name}`
+  )
+  return (
+    <div className="notice" role="status">
+      <strong>{new Intl.ListFormat("en").format(names)} listed no files at the last check.</strong> Whether the expected
+      files are there is Unknown, so the check kept their last results and queued no refreshes for them. Make sure the
+      files are still there, then use Check now.
+      {lists.some(list => list.library !== undefined) &&
+        " If you emptied a library on purpose, deselect it or remove its titles from the arr."}
+    </div>
+  )
+}
+
 export function MismatchesScreen() {
   const { comparison, retries, reportOnly, discord } = useFeatures()
   const repair = retries && !reportOnly
@@ -300,6 +316,7 @@ export function MismatchesScreen() {
       )}
       {!refresh && action.feedback}
       <QueryStatus pending={query.isPending} error={query.error} retry={query.refetch} />
+      {comparison && query.data && <UnansweredNotice lists={query.data.unanswered} />}
       {query.data && (
         <section className="card">
           <div className="cardhead">

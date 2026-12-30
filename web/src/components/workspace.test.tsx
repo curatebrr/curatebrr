@@ -95,7 +95,7 @@ function serve(extra: (path: string, init?: RequestInit) => unknown = () => unde
                 : path === "/api/servers"
                   ? { items: [] }
                   : path === "/api/mismatches"
-                    ? { items: [], lastCompare: null }
+                    ? { items: [], lastCompare: null, unanswered: [] }
                     : path === "/api/streams"
                       ? { items: [], servers: [], count: 0 }
                       : undefined
@@ -213,6 +213,27 @@ test("a renamed Lidarr source still opens its refresh receipt without implying a
   expect(screen.getByText("Music imports · Webhook")).toBeTruthy()
 })
 
+test("mismatches name every list that came back without files", async () => {
+  let unanswered = [
+    { connectionId: "silo", name: "Silo", kind: "silo", library: "Movies" },
+    { connectionId: "plex", name: "Plex", kind: "plex", library: "" },
+    { connectionId: "radarr", name: "Radarr", kind: "radarr" },
+  ]
+  const { router, queryClient } = serve(path =>
+    path === "/api/mismatches" ? { items: [], lastCompare: "2026-12-30T10:00:00Z", unanswered } : undefined
+  )
+  router.history.push("/mismatches")
+  await router.load()
+  const notice = await screen.findByText(
+    "Movies on Silo, Unnamed library on Plex, and Radarr listed no files at the last check."
+  )
+  expect(notice.closest("[role=status]")?.textContent).toContain("queued no refreshes")
+  unanswered = []
+  await queryClient.invalidateQueries()
+  await waitFor(() => expect(screen.queryByText(/listed no files/)).toBeNull())
+  expect(screen.getByText("No open mismatches.")).toBeTruthy()
+})
+
 test("mismatches refresh one title and Check now requests a compare", async () => {
   const { requests, router } = serve(path =>
     path === "/api/mismatches"
@@ -234,6 +255,7 @@ test("mismatches refresh one title and Check now requests a compare", async () =
             },
           ],
           lastCompare: null,
+          unanswered: [],
         }
       : ["/api/mismatches/mismatch%2Fone/refresh", "/api/compare"].includes(path)
         ? {}
@@ -536,6 +558,7 @@ test("refresh conflict displays the server's recovery message once in the open d
             },
           ],
           lastCompare: null,
+          unanswered: [],
         }
       : path === "/api/mismatches/conflict/refresh"
         ? new Response(JSON.stringify({ error: "Mismatch changed. Reload before refreshing." }), {

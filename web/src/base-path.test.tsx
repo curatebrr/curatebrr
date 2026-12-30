@@ -35,7 +35,7 @@ function openApp(path: string, authenticated: boolean) {
       case "/media/apps/curate/api/auth/me":
         return Response.json({ username: "owner" })
       case "/media/apps/curate/api/mismatches":
-        return Response.json({ items: [], lastCompare: null })
+        return Response.json({ items: [], lastCompare: null, unanswered: [] })
       case "/media/apps/curate/api/servers":
         return Response.json({ items: [] })
       case "/media/apps/curate/api/streams":

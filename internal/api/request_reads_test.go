@@ -284,6 +284,7 @@ func TestReadRequestLibraryEvidence(t *testing.T) {
 		name, kind, arrStatus, serverStatus                                                                        string
 		missing, removed, unknown, replaced, deleted, staleServer, unselected, catalog, wrongSize, nested, readded bool
 		native, unavailable, noRequest, listFirst                                                                  bool
+		empty                                                                                                      string
 	}{
 		{name: "managed movie without saved request", kind: "radarr", native: true, noRequest: true, arrStatus: "imported", serverStatus: "confirmed"},
 		{name: "managed series without saved request", kind: "sonarr", native: true, noRequest: true, arrStatus: "imported", serverStatus: "confirmed"},
@@ -293,6 +294,9 @@ func TestReadRequestLibraryEvidence(t *testing.T) {
 		{name: "unreachable native identity has no link", kind: "radarr", native: true, unavailable: true, arrStatus: "imported", serverStatus: "confirmed"},
 		{name: "agreeing movie catalog without confirmation receipt", kind: "radarr", catalog: true, arrStatus: "imported", serverStatus: "matched"},
 		{name: "agreeing TV catalog without confirmation receipt", kind: "sonarr", catalog: true, arrStatus: "imported", serverStatus: "matched"},
+		{name: "movie library that lost its files is unknown", kind: "radarr", catalog: true, empty: "library", arrStatus: "imported", serverStatus: "unknown"},
+		{name: "TV library that lost its files is unknown", kind: "sonarr", catalog: true, empty: "library", arrStatus: "imported", serverStatus: "unknown"},
+		{name: "library that never had files proves nothing", kind: "radarr", catalog: true, empty: "always", arrStatus: "imported"},
 		{name: "Silo catalog presence agrees despite size difference while Plex does not", kind: "radarr", catalog: true, wrongSize: true, arrStatus: "imported", serverStatus: "matched"},
 		{name: "unselected nested catalog library", kind: "radarr", catalog: true, nested: true, arrStatus: "imported"},
 		{name: "re-added movie prefers active incarnation", kind: "radarr", readded: true, arrStatus: "imported", serverStatus: "confirmed"},
@@ -421,7 +425,14 @@ func TestReadRequestLibraryEvidence(t *testing.T) {
 						}
 						files = []store.LibraryFile{{LibraryID: "chosen", Path: "/media/Example/file.mkv", Size: size}}
 					}
-					require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{{Connection: c, Titles: titles, Before: titles}}, files, observations, true, time.Now(), "2026-11-15", nil, ""))
+					if row.empty == "always" {
+						files = nil
+					}
+					source := store.CompareSource{Connection: c, Titles: titles, Before: titles}
+					require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, files, observations, true, time.Now(), "2026-11-15", nil, ""))
+					if row.empty == "library" {
+						require.NoError(t, f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{source}, nil, nil, false, time.Now(), "2026-11-15", nil, ""))
+					}
 				}
 				if row.staleServer {
 					server.URL = "https://new-" + kind + ".invalid"

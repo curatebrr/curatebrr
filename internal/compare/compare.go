@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"net/http"
 	"path"
-	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -378,12 +377,12 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 
 func reconcile(server store.Connection, sources []store.CompareSource, files []store.LibraryFile, now time.Time) ([]store.RefreshConfirmation, discord.Summary) {
 	summary := discord.Summary{Server: discord.MediaServer{ID: server.ID, Name: server.Name}}
+	answers := store.NewCompareAnswers(server, sources, files)
 	seen := map[string]store.LibraryFile{}
 	for _, f := range files {
 		seen[f.LibraryID+"\x00"+path.Clean(f.Path)] = f
 	}
 	known := map[string]bool{}
-	var unavailableFolders []string
 	records := map[string]store.RefreshConfirmation{}
 	example := func(text string) {
 		if len(summary.Examples) < 20 {
@@ -393,22 +392,13 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 	for i := range sources {
 		source := &sources[i]
 		for _, title := range source.Titles {
-			if title.FilesUnavailable {
-				unavailableFolders = append(unavailableFolders, connections.MappedPath(server.Mapping, title.Path))
-				for _, before := range source.Before {
-					if before.ID == title.ID && before.Path != title.Path {
-						unavailableFolders = append(unavailableFolders, connections.MappedPath(server.Mapping, before.Path))
-					}
-				}
-				continue
-			}
-			if title.Removed {
+			if title.FilesUnavailable || title.Removed {
 				continue
 			}
 			for _, wanted := range title.Files {
 				name := connections.MappedPath(server.Mapping, wanted.Path)
 				library := connections.VideoLibrary(server, name)
-				if library == "" {
+				if !answers.Listed(library) {
 					continue
 				}
 				key := library + "\x00" + name
@@ -455,12 +445,7 @@ func reconcile(server store.Connection, sources []store.CompareSource, files []s
 	// Stable ordering makes the top 20 reproducible.
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	for _, f := range files {
-		if slices.ContainsFunc(unavailableFolders, func(folder string) bool {
-			return path.Clean(f.Path) == folder || strings.HasPrefix(path.Clean(f.Path), strings.TrimRight(folder, "/")+"/")
-		}) {
-			continue
-		}
-		if connections.VideoLibrary(server, f.Path) != f.LibraryID || known[f.LibraryID+"\x00"+path.Clean(f.Path)] {
+		if connections.VideoLibrary(server, f.Path) != f.LibraryID || known[f.LibraryID+"\x00"+path.Clean(f.Path)] || !answers.Unknown(f) {
 			continue
 		}
 		summary.Unknown++

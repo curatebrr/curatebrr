@@ -693,6 +693,41 @@ type mismatch struct {
 	Notified   *bool           `json:"notified"`
 }
 
+// unansweredList names an arr or library that listed no files at the last check
+// although it had listed some before.
+type unansweredList struct {
+	ConnectionID string  `json:"connectionId"`
+	Name         string  `json:"name"`
+	Kind         string  `json:"kind"`
+	Library      *string `json:"library,omitempty"` // Nil for an arr.
+}
+
+func unansweredLists(last *store.LibraryCompare, server store.Connection, available []store.Connection) []unansweredList {
+	if last == nil || last.ServerRevision != server.Revision {
+		return nil
+	}
+	var lists []unansweredList
+	for _, gap := range last.Gaps {
+		if !gap.Expected {
+			continue
+		}
+		if gap.LibraryID != "" {
+			for _, library := range server.Libraries {
+				if library.ID == gap.LibraryID {
+					lists = append(lists, unansweredList{server.ID, server.Name, server.Kind, &library.Name})
+				}
+			}
+			continue
+		}
+		for _, arr := range available {
+			if arr.ID == gap.ConnectionID && last.Sources[arr.ID] == arr.ArrGeneration {
+				lists = append(lists, unansweredList{ConnectionID: arr.ID, Name: sourceName(arr), Kind: arr.Kind})
+			}
+		}
+	}
+	return lists
+}
+
 func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
 	data, err := s.configuration(r.Context(), false)
 	if err == nil {
@@ -703,9 +738,10 @@ func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result := struct {
-		Items       []mismatch `json:"items"`
-		LastCompare *time.Time `json:"lastCompare"`
-	}{Items: []mismatch{}}
+		Items       []mismatch       `json:"items"`
+		LastCompare *time.Time       `json:"lastCompare"`
+		Unanswered  []unansweredList `json:"unanswered"`
+	}{Items: []mismatch{}, Unanswered: []unansweredList{}}
 	for _, server := range data.connections {
 		if !server.MediaServer() || server.FileRefreshServer() {
 			continue
@@ -721,6 +757,11 @@ func (s *Service) mismatches(w http.ResponseWriter, r *http.Request) {
 		if last != nil && (result.LastCompare == nil || last.CompletedAt.After(*result.LastCompare)) {
 			at := last.CompletedAt
 			result.LastCompare = &at
+		}
+		for _, list := range unansweredLists(last, server, data.connections) {
+			if !slices.Contains(result.Unanswered, list) {
+				result.Unanswered = append(result.Unanswered, list)
+			}
 		}
 	}
 	for _, row := range data.confirmations {

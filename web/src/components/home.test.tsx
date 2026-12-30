@@ -289,7 +289,7 @@ function serve(routes: Routes = {}, options: { fail?: (keyof Routes)[]; hang?: (
               : route === "/api/servers"
                 ? { items: [] }
                 : route === "/api/mismatches"
-                  ? { items: [], lastCompare: null }
+                  ? { items: [], lastCompare: null, unanswered: [] }
                   : undefined
       if (data === undefined) throw new Error(`Unexpected request ${url}`)
       return ok(data)

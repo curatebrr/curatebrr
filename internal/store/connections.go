@@ -425,6 +425,7 @@ func (s *Store) resetReplacedArr(ctx context.Context, tx *sql.Tx, c Connection) 
 		"DELETE FROM refresh_confirmations WHERE connection_id = ?",
 		"DELETE FROM album_checks WHERE connection_id = ?",
 		"DELETE FROM album_confirmations WHERE connection_id = ?",
+		"UPDATE library_compare_gaps SET listed_before = FALSE WHERE connection_id = ?",
 	} {
 		if _, err := tx.ExecContext(ctx, query, c.ID); err != nil {
 			return err

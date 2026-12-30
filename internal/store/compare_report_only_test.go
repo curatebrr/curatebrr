@@ -325,7 +325,7 @@ func TestReportOnlyMissAfterConfirmedRemovalIsNotConfirmed(t *testing.T) {
 	f.reportOnly(t, true)
 	f.lose(t, time.Hour)
 	require.NotNil(t, f.only(t).Earlier)
-	require.NoError(t, f.save(t, f.server, nil, f.firstFiles, nil, false, f.at.Add(2*time.Hour), nil, ""))
+	require.NoError(t, f.save(t, f.server, []store.ArrTitle{otherTitle}, f.firstFiles, nil, false, f.at.Add(2*time.Hour), nil, ""))
 	require.Empty(t, f.only(t).TargetRevision, "the removal is history only")
 }
 
@@ -335,7 +335,7 @@ func TestReportOnlyMissWithoutProofOfReturnIsNotConfirmed(t *testing.T) {
 	f.advance(t, store.ConfirmationConfirmed)
 	f.reportOnly(t, true)
 	f.lose(t, time.Hour)
-	require.NoError(t, f.save(t, f.server, nil, nil, nil, false, f.at.Add(2*time.Hour), nil, ""))
+	require.NoError(t, f.save(t, f.server, []store.ArrTitle{otherTitle}, []store.LibraryFile{otherFile}, nil, false, f.at.Add(2*time.Hour), nil, ""))
 	rt, err := f.db.Runtime(t.Context())
 	require.NoError(t, err)
 	rows, err := f.db.CurrentRefreshes(t.Context(), rt, store.QueueScope{}, false)

@@ -194,42 +194,63 @@ func CurrentConfirmations(ctx context.Context, db CatalogReader, byID map[string
 			continue
 		}
 		now := db.RequestTime()
-		observation := evidence.Observation{Kind: "plex", Revision: snapshot.ServerRevision, Catalog: true, At: snapshot.CompletedAt}
 		for _, c := range batch {
 			row := &rows[c.index]
 			source := byID[row.ConnectionID]
 			generation, ok := snapshot.Sources[row.ConnectionID]
+			observation := evidence.Observation{Kind: "plex", Revision: snapshot.ServerRevision, Catalog: true, At: snapshot.CompletedAt}
+			current := snapshot.Current[c.title]
+			if slices.ContainsFunc(c.paths, func(key store.CatalogPath) bool { return !snapshot.Answered(row.ConnectionID, key.LibraryID) }) {
+				// An empty list says nothing on any day.
+				observation.At = now
+				_, wanted := currentExpected(*row, current)
+				row.CatalogWithheld = ok && source.ID != "" && wanted && observation.CurrentCatalog(now, byID[id].Revision, generation, source.ArrGeneration)
+				continue
+			}
 			if !ok || source.ID == "" || !observation.At.After(row.FinishedAt) || !observation.CurrentCatalog(now, byID[id].Revision, generation, source.ArrGeneration) {
 				continue
 			}
-			applyCatalog(row, c.paths, snapshot.Current[c.title], snapshot)
+			applyCatalog(row, c.paths, current, snapshot)
 		}
 	}
 	return nil
 }
 
-func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, current map[string]int64, snapshot store.ConfirmationCatalog) {
+// currentExpected sizes the files row expects, unless its arr moved on.
+func currentExpected(row store.RefreshConfirmation, current map[string]int64) ([]store.ArrFile, bool) {
 	expected := slices.Clone(row.Expected)
+	for i, file := range expected {
+		wanted, ok := current[path.Clean(file.Path)]
+		if !ok || file.Size > 0 && file.Size != wanted {
+			return nil, false
+		}
+		// A historical pair of zeros needs fresh sizes on both sides.
+		expected[i].Size = wanted
+	}
+	for _, old := range row.Absent {
+		if _, adopted := current[path.Clean(old)]; adopted {
+			return nil, false
+		}
+	}
+	return expected, true
+}
+
+func applyCatalog(row *store.RefreshConfirmation, paths []store.CatalogPath, current map[string]int64, snapshot store.ConfirmationCatalog) {
+	expected, ok := currentExpected(*row, current)
+	if !ok {
+		return
+	}
 	var seen []store.ArrFile
 	result := evidence.Match
 	for i, key := range paths[:len(expected)] {
-		file := &expected[i]
-		wanted, ok := current[path.Clean(file.Path)]
-		if !ok || file.Size > 0 && file.Size != wanted {
-			return
-		}
-		// A historical pair of zeros needs fresh sizes on both sides.
-		file.Size = wanted
+		file := expected[i]
 		size, exists := snapshot.Sizes[key]
 		if exists {
 			seen = append(seen, store.ArrFile{Path: key.Path, Size: size})
 		}
 		result = result.Combine(evidence.Compare(file.Size, size, exists))
 	}
-	for i, key := range paths[len(expected):] {
-		if _, adopted := current[path.Clean(row.Absent[i])]; adopted {
-			return
-		}
+	for _, key := range paths[len(expected):] {
 		child := snapshot.Children[key]
 		key.CheckChildren = false
 		if size, ok := snapshot.Sizes[key]; ok {

@@ -49,7 +49,7 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 	switch connections.DisplayState(server, row) {
 	case store.ConfirmationMismatch:
 	case "unknown":
-		comparedAt, err = catalogMismatch(ctx, db, rt, server, row)
+		comparedAt, _, err = catalogMismatch(ctx, db, rt, server, row)
 		if err != nil {
 			s.mu.Unlock()
 			return err
@@ -83,29 +83,30 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 }
 
 // catalogMismatch is checked at both reservation and delivery. A delayed
-// manual attempt cannot send once its only evidence has expired or resolved.
-func catalogMismatch(ctx context.Context, db manualStore, rt store.Runtime, server store.Connection, row store.RefreshConfirmation) (time.Time, error) {
+// manual attempt cannot send once its only evidence has expired or resolved. It
+// waits while the newest comparison had an empty list and could not judge it.
+func catalogMismatch(ctx context.Context, db manualStore, rt store.Runtime, server store.Connection, row store.RefreshConfirmation) (at time.Time, wait bool, err error) {
 	if row.Origin != "" || server.Kind != "plex" || !rt.CompareWrites() ||
 		!rt.Option(groups.Refreshes, groups.Retries) || !rt.Option(groups.Refreshes, groups.Confirmation) ||
 		!rt.Allows(groups.Refreshes, row.ConnectionID) || !rt.Allows(groups.Refreshes, server.ID) {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	source, err := db.Connection(ctx, row.ConnectionID)
 	if err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if row.State == store.ConfirmationConfirmed && connections.RecordedState(server, row) != "unknown" {
-		return time.Time{}, nil
+		return time.Time{}, false, nil
 	}
 	row.State = "unknown"
 	view := []store.RefreshConfirmation{row}
 	if err := connections.CurrentConfirmations(ctx, db, map[string]store.Connection{server.ID: server, source.ID: source}, view); err != nil {
-		return time.Time{}, err
+		return time.Time{}, false, err
 	}
 	if view[0].State != store.ConfirmationMismatch {
-		return time.Time{}, nil
+		return time.Time{}, view[0].CatalogWithheld, nil
 	}
-	return view[0].FinishedAt, nil
+	return view[0].FinishedAt, false, nil
 }
 
 // SendHeldNow checks one media server's held folders through the same quiet

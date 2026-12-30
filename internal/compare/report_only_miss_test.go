@@ -33,9 +33,10 @@ func TestReportOnlyCatalogReopensAndRestoresConfirmation(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
 				movie := compareMovie(1, "/arr/Movies/One", "one.mkv", 10)
-				f := &siloOutage{compareFixture: newCompareFixture(t, []store.ArrTitle{movie}, nil, nil, nil)}
+				f := &siloOutage{compareFixture: newCompareFixture(t, []store.ArrTitle{movie}, nil, map[string][]string{"movies": {"other"}}, map[string]store.ArrFile{"other": otherFile})}
+				f.movies = append(f.movies, otherMovie)
 				event := store.ArrEvent{Type: "downloadFolderImported", Date: f.now, TitleID: 1, TitleKey: movie.Key, HistoryID: 1, Payload: []byte(`{"data":{"importedPath":"/arr/Movies/One/one.mkv"}}`)}
-				require.NoError(t, f.db.SaveArrPoll(ctx, f.radarr, f.now, []store.ArrEvent{event}, []store.ArrTitle{movie}, false))
+				require.NoError(t, f.db.SaveArrPoll(ctx, f.radarr, f.now, []store.ArrEvent{event}, []store.ArrTitle{movie, otherMovie}, false))
 				pending, err := f.db.PendingRefreshFolder(ctx, movie.Path)
 				require.NoError(t, err)
 				targets, err := f.db.RefreshTargets(ctx, f.server, movie.Path, pending)
@@ -75,7 +76,7 @@ func TestReportOnlyCatalogReopensAndRestoresConfirmation(t *testing.T) {
 					require.NoError(t, err)
 					require.Empty(t, held)
 				}
-				found := map[string]store.ArrFile{"one": {Path: "/media/Movies/One/one.mkv", Size: 10}}
+				f.files["one"] = store.ArrFile{Path: "/media/Movies/One/one.mkv", Size: 10}
 				if !edited {
 					f.down = true
 					check(store.ConfirmationConfirmed, true)
@@ -85,9 +86,9 @@ func TestReportOnlyCatalogReopensAndRestoresConfirmation(t *testing.T) {
 				f.down = true
 				check(store.ConfirmationMismatch, true)
 				f.down = false
-				f.cards, f.files = map[string][]string{"movies": {"one"}}, found
+				f.cards["movies"] = []string{"other", "one"}
 				check(store.ConfirmationConfirmed, false)
-				f.cards, f.files = nil, nil
+				f.cards["movies"] = []string{"other"}
 				check(store.ConfirmationMismatch, false)
 			})
 		})

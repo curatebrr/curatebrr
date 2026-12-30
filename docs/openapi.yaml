@@ -3759,9 +3759,20 @@ components:
         size: {type: integer, format: int64}
     UIMismatches:
       type: object
-      required: [items, lastCompare]
+      required: [items, lastCompare, unanswered]
       properties:
         lastCompare: {type: string, format: date-time, nullable: true}
+        unanswered:
+          type: array
+          description: Arrs and selected libraries that listed no files at the last check although they had before. Their files are Unknown
+          items:
+            type: object
+            required: [connectionId, name, kind]
+            properties:
+              connectionId: {type: string}
+              name: {type: string}
+              kind: {type: string, enum: [silo, plex, radarr, sonarr]}
+              library: {type: string, description: Selected library name, which can be empty. Omitted for an arr}
         items:
           type: array
           items: {$ref: "#/components/schemas/UIMismatch"}

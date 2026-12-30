@@ -104,17 +104,20 @@ func (e videoEvidence) coverage(files []store.ArrFile, catalog *requestCatalog) 
 	return coverage
 }
 
-func (entry *requestCatalogServer) hasCurrentCatalog(source store.Connection, now time.Time) bool {
+func (entry *requestCatalogServer) hasCurrentCatalog(source store.Connection, library string, now time.Time) bool {
 	snapshot := entry.catalog.LibraryCompare
 	if snapshot == nil {
 		return false
 	}
 	generation, ok := snapshot.Sources[source.ID]
 	observation := evidence.Observation{Kind: entry.connection.Kind, Catalog: true, At: snapshot.CompletedAt, Revision: snapshot.ServerRevision}
-	return ok && observation.CurrentCatalog(now, entry.connection.Revision, generation, source.ArrGeneration)
+	return ok && snapshot.Answered(source.ID, library) && observation.CurrentCatalog(now, entry.connection.Revision, generation, source.ArrGeneration)
 }
 
 func (entry *requestCatalogServer) catalogResult(key store.CatalogPath, file store.ArrFile) evidence.Result {
+	if !entry.catalog.Answered("", key.LibraryID) {
+		return evidence.Unknown
+	}
 	size, exists := entry.catalog.Sizes[key]
 	return evidence.Confirm(entry.connection.Kind, file.Size, size, exists)
 }
@@ -137,7 +140,7 @@ func (candidate selectedFile) fileProblem(source store.Connection, file store.Ar
 	if refresh && rt.Option(groups.Refreshes, groups.Retries) {
 		retry = ". Refresh the title"
 	}
-	current := entry.hasCurrentCatalog(source, catalog.now)
+	current := entry.hasCurrentCatalog(source, key.LibraryID, catalog.now)
 	if row != nil && (row.LibraryID == "" || row.LibraryID == key.LibraryID) {
 		observation := row.Observation(server)
 		newer := current && entry.catalog.CompletedAt.After(observation.At)

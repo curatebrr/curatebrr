@@ -54,15 +54,18 @@ type RefreshConfirmation struct {
 	passRecord string
 	// CatalogRetry carries the original receipt only while processing a held
 	// manual retry. The state column owns the reservation, not this JSON.
-	CatalogRetry       *RefreshConfirmation `json:"-"`
-	Superseded         bool                 `json:"-"`
-	AutomaticRetryAt   time.Time            `json:"-"`
-	Redelivery         bool                 `json:"-"`
-	Delivered          bool                 `json:"-"`
-	CoveredBeforePause bool                 `json:"-"`
-	PausedFiles        []ArrFile            `json:"-"`
-	Recheck            bool                 `json:"-"`
-	Changes            []FileChange         `json:",omitempty"`
+	CatalogRetry *RefreshConfirmation `json:"-"`
+	// CatalogWithheld marks a display copy that the newest comparison could not
+	// judge because a list was empty.
+	CatalogWithheld    bool         `json:"-"`
+	Superseded         bool         `json:"-"`
+	AutomaticRetryAt   time.Time    `json:"-"`
+	Redelivery         bool         `json:"-"`
+	Delivered          bool         `json:"-"`
+	CoveredBeforePause bool         `json:"-"`
+	PausedFiles        []ArrFile    `json:"-"`
+	Recheck            bool         `json:"-"`
+	Changes            []FileChange `json:",omitempty"`
 	// CredentialRevision is captured for pass execution, never stored as evidence.
 	CredentialRevision string `json:"-"`
 	Origin             string // Empty for dispatched refreshes; compare for catalog observations.

@@ -16,7 +16,7 @@ const responses: Record<string, unknown> = {
   "/api/connections": [],
   "/api/servers": empty,
   "/api/streams": { ...empty, servers: [], count: 0 },
-  "/api/mismatches": { ...empty, lastCompare: null },
+  "/api/mismatches": { ...empty, lastCompare: null, unanswered: [] },
   "/api/ui/activity": {
     ...empty,
     summary: { confirmedToday: 0, awaitingConfirmation: 0, held: 0, mismatches: 0 },

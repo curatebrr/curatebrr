@@ -17,6 +17,9 @@ import (
 // otherFile keeps the movies library from answering with nothing.
 var otherFile = store.LibraryFile{LibraryID: "movies", Path: "/media/Movies/Two/two.mkv", Size: 20}
 
+// otherTitle keeps the arr from answering with nothing.
+var otherTitle = store.ArrTitle{ID: 2, Key: "/media/Movies/Two", Name: "Two", Path: "/media/Movies/Two", Files: []store.ArrFile{{Path: otherFile.Path, Size: otherFile.Size}}}
+
 func newConfirmedFixture(t *testing.T) (sentFixture, store.RefreshConfirmation) {
 	t.Helper()
 	f := newSentFixture(t)

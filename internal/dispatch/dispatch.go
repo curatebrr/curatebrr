@@ -443,7 +443,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 		return serverResult{storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
 	before := len(targets)
-	targets, err = s.recheck(ctx, rt.Runtime, connection, targets, held, mapped)
+	targets, waiting, err := s.recheck(ctx, rt.Runtime, connection, targets, held, mapped)
 	if err != nil {
 		return serverResult{requestErr: err, storageErr: s.db.HoldPendingRefresh(ctx, connection, group.rows)}
 	}
@@ -472,6 +472,7 @@ func (s *Service) refreshServer(ctx context.Context, group folderActivity, id st
 			return serverResult{stale: true}
 		}
 	}
+	targets = append(targets, waiting...)
 	d := s.delivery(rt.Runtime)
 	sentAt := s.now()
 	var retriedAt time.Time
@@ -641,12 +642,15 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 	if !h.Retry {
 		shared = &h
 	}
-	targets, err = s.recheck(ctx, rt.Runtime, c, targets, shared, mapped)
+	targets, waiting, err := s.recheck(ctx, rt.Runtime, c, targets, shared, mapped)
 	if err != nil {
 		return err, nil
 	}
 	if len(targets) == 0 {
 		if before != 0 && len(h.Albums) == 0 {
+			if len(waiting) > 0 {
+				return nil, nil
+			}
 			return nil, s.retireUnsentHeld(ctx, c, h)
 		}
 		due, err := s.musicDue(ctx, rt, c, h.Folder, h.Albums)
@@ -657,9 +661,13 @@ func (s *Service) refreshHeld(ctx context.Context, h store.HeldRefresh, now time
 			return err, nil
 		}
 		if !due {
+			if len(waiting) > 0 {
+				return nil, nil
+			}
 			return nil, s.retireUnsentHeld(ctx, c, h)
 		}
 	}
+	targets = append(targets, waiting...)
 	if h.CompareOnly && !h.Retry && len(targets) == 0 {
 		return nil, s.retireUnsentHeld(ctx, c, h)
 	}
