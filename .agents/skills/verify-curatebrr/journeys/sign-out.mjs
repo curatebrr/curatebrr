@@ -50,6 +50,7 @@ export default async function ({ page, api, appURL, capture, assert }) {
     if (from === "owner") await tab.getByText("Signed in as owner.").waitFor()
     else await arrived(from)
 
+    await tab.evaluate(() => { window.sameDocument = true })
     const reads = []
     tab.on("request", request => reads.push(new URL(request.url()).pathname))
     let release
@@ -75,7 +76,9 @@ export default async function ({ page, api, appURL, capture, assert }) {
     if (from === "alex" && to !== from) assert.equal((await tab.content()).includes(from), false)
     const after = reads.slice(before)
     if (to !== "owner") assert.deepEqual(after.filter(path => /\/api\/(?!household\/)/.test(path)), [])
-    assert(after.filter(path => path.endsWith("/auth/status")).length <= 3)
+    const checks = reads.filter(path => path.endsWith("/auth/status")).length
+    assert(checks >= 1 && checks <= 3, `${checks} session checks`)
+    assert.equal(await tab.evaluate(() => window.sameDocument), true)
     assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth > innerWidth), false)
     await tab.close()
   }
