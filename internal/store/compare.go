@@ -36,6 +36,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
+	// Misses are the DispatchedMisses captured before the live reads.
+	Misses map[string]bool
 	// Inconclusive maps current arr files to server paths by title for unresolved sizes.
 	Inconclusive map[int64]map[ArrFile]string
 }
@@ -549,7 +551,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 			obsolete = append(obsolete, key)
 		}
 	}
-	var narrowed []RefreshConfirmation
+	var narrowed, missed []RefreshConfirmation
 	for rows.Next() {
 		var data, revision string
 		var state ConfirmationState
@@ -624,6 +626,10 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 				r = *r.Earlier
 			}
 		}
+		if r.Origin == "" && state == ConfirmationMismatch && !r.Superseded && !current[key] && knownMiss(compared, r.ConnectionID, data) &&
+			!unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
+			missed = append(missed, r)
+		}
 		previous[key] = r
 	}
 	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
@@ -636,6 +642,11 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 	}
 	for _, r := range returned {
 		if err := returnConfirmation(ctx, tx, r); err != nil {
+			return nil, err
+		}
+	}
+	for _, r := range missed {
+		if err := settleMiss(ctx, tx, server, compared, catalog(), r, at); err != nil {
 			return nil, err
 		}
 	}
@@ -755,6 +766,120 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 		earlier.MarkConfirmed(at.UTC())
 	}
 	return earlier, true
+}
+
+// DispatchedMisses returns the exact records of a server's misses after a refresh.
+// SaveLibraryCompare settles only records its caller read before the catalogs.
+func (s *Store) DispatchedMisses(ctx context.Context, serverID, connectionID string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT record FROM refresh_confirmations
+	 WHERE server_id = ? AND connection_id = ? AND origin = '' AND state = 'mismatch'`, serverID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	misses := map[string]bool{}
+	for rows.Next() {
+		var record string
+		if err := rows.Scan(&record); err != nil {
+			return nil, err
+		}
+		misses[record] = true
+	}
+	return misses, rows.Err()
+}
+
+func knownMiss(compared []CompareSource, connectionID, record string) bool {
+	return slices.ContainsFunc(compared, func(s CompareSource) bool { return s.Connection.ID == connectionID && s.Misses[record] })
+}
+
+func settleMiss(ctx context.Context, tx *sql.Tx, server Connection, compared []CompareSource, catalog ConfirmationCatalog, r RefreshConfirmation, at time.Time) error {
+	var target, encoded string
+	err := tx.QueryRowContext(ctx, `SELECT revision,absent FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`,
+		r.ConnectionID, r.Folder, r.TitleID).Scan(&target, &encoded)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	var absent []string
+	if encoded != "" {
+		if err := json.Unmarshal([]byte(encoded), &absent); err != nil {
+			return err
+		}
+	}
+	found, ok := r.foundBy(server, compared, catalog, absent)
+	if !ok {
+		return nil
+	}
+	if r.TargetRevision != target {
+		found.TargetRevision = "compare"
+	}
+	found.MarkConfirmed(at.UTC())
+	return returnConfirmation(ctx, tx, found)
+}
+
+func (r RefreshConfirmation) foundBy(server Connection, compared []CompareSource, catalog ConfirmationCatalog, absent []string) (RefreshConfirmation, bool) {
+	if len(r.Expected) == 0 || r.inconclusive(server) {
+		return r, false
+	}
+	earlier, found := r, r
+	earlier.TargetRevision = ""
+	found.Earlier, found.Origin, found.Difference = &earlier, "compare", ""
+	found.FirstSentAt, found.RetryAt, found.DailyScanAfter = time.Time{}, time.Time{}, time.Time{}
+	found.Title.Files, found.Expected, found.Seen = currentFiles(compared, r), nil, nil
+	for _, file := range found.Title.Files {
+		if !withinFolder(file.Path, r.Folder) {
+			continue
+		}
+		name := server.Mapping.Apply(file.Path)
+		library := server.VideoLibrary(name)
+		expected := slices.ContainsFunc(r.Expected, func(f ArrFile) bool { return path.Clean(f.Path) == path.Clean(file.Path) })
+		if library == "" && !expected {
+			continue
+		}
+		size, exists := catalog.Sizes[CatalogPath{LibraryID: library, Path: name}]
+		if evidence.Compare(file.Size, size, exists) != evidence.Match {
+			return r, false
+		}
+		found.LibraryID = library
+		found.Expected = append(found.Expected, file)
+		found.Seen = append(found.Seen, ArrFile{Path: name, Size: size})
+	}
+	old := slices.Concat(r.Absent, absent)
+	remaining, covered := catalog.remaining(server, old, found.Seen)
+	if len(found.Expected) == 0 || !covered || len(remaining) > 0 {
+		return r, false
+	}
+	found.Absent = slices.DeleteFunc(old, func(name string) bool {
+		return slices.ContainsFunc(found.Expected, func(f ArrFile) bool { return withinFolder(f.Path, name) })
+	})
+	slices.Sort(found.Absent)
+	found.Absent = slices.Compact(found.Absent)
+	found.carryConfirmedFiles(earlier)
+	return found, true
+}
+
+func (r RefreshConfirmation) inconclusive(server Connection) bool {
+	expected, absent := slices.Clone(r.Expected), slices.Clone(r.Absent)
+	for i := range expected {
+		expected[i].Path = server.Mapping.Apply(expected[i].Path)
+	}
+	for i := range absent {
+		absent[i] = server.Mapping.Apply(absent[i])
+	}
+	return r.Observation(server).Check(expected, absent) == evidence.Unknown
+}
+
+func currentFiles(compared []CompareSource, r RefreshConfirmation) []ArrFile {
+	for _, source := range compared {
+		if source.Connection.ID != r.ConnectionID {
+			continue
+		}
+		for _, title := range source.Titles {
+			if title.ID == r.TitleID && !title.Removed {
+				return title.Files
+			}
+		}
+	}
+	return nil
 }
 
 // remaining returns the files still listed at or under the old paths, apart

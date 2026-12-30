@@ -798,8 +798,8 @@ function upstreamRequests(instance) {
 function fixture() {
   const instance = requireInstance()
   const [mode, folder = ""] = args
-  if (!["quiet-held", "libraries", "recent-tv", "managed-title", "managed-title-cleanup", "digest-native-links", "album-import", "token-rotation", "plex-watch", "play-libraries", "tautulli", "title-watch", "watching", "people"].includes(mode))
-    fail("usage: fixture quiet-held <folder> | libraries [empty] | recent-tv | managed-title | managed-title-cleanup | digest-native-links | album-import | token-rotation | plex-watch | play-libraries | tautulli | title-watch | watching | people")
+  if (!["quiet-held", "libraries", "recent-tv", "managed-title", "managed-title-cleanup", "digest-native-links", "missed-refresh", "album-import", "token-rotation", "plex-watch", "play-libraries", "tautulli", "title-watch", "watching", "people"].includes(mode))
+    fail("usage: fixture quiet-held <folder> | libraries [empty] | recent-tv | managed-title | managed-title-cleanup | digest-native-links | missed-refresh | album-import | token-rotation | plex-watch | play-libraries | tautulli | title-watch | watching | people")
   if (!instance.seeded) fail("fixture modes build on the seed; start without --empty")
   execFileSync("go", ["test", "./web/e2e", "-run", "^TestUIFixture$", "-count=1"], {
     cwd: ROOT,

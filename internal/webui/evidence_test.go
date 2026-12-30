@@ -186,6 +186,8 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 			miss := store.RefreshConfirmation{Origin: "compare", ServerID: f.server.ID, ServerRevision: f.server.Revision, ConnectionID: f.source.ID, TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files[1:], Difference: store.ProvenMissing, State: store.ConfirmationMismatch}
 			save := func(when time.Time, obs []store.RefreshConfirmation, files ...store.LibraryFile) {
 				t.Helper()
+				source.Misses, err = f.db.DispatchedMisses(ctx, f.server.ID, f.source.ID)
+				require.NoError(t, err)
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, f.server, []store.CompareSource{source}, files, obs, false, when, "", nil, ""))
 			}
 			save(at.Add(-time.Hour), []store.RefreshConfirmation{miss}, first)
@@ -205,7 +207,11 @@ func TestCurrentPlexComparisonDoesNotRewriteSentEvidence(t *testing.T) {
 			fresh := title
 			fresh.Files = []store.ArrFile{{Path: "/Media/Test//one.mkv", Size: 12}, title.Files[1]}
 			source.Titles = []store.ArrTitle{fresh}
+			if tc.seen > 0 {
+				first.Size = 0
+			}
 			save(at.Add(3*time.Minute), nil, first, second)
+			first.Size = 12
 			if tc.seen == 0 {
 				check("Confirmed")
 				source.Before = source.Titles

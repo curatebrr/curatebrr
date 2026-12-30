@@ -51,7 +51,9 @@ func (f compareFixture) save(t *testing.T, server store.Connection, titles []sto
 	t.Helper()
 	before, err := f.db.ArrTitles(t.Context(), f.source.ID)
 	require.NoError(t, err)
-	return f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{{Connection: f.source, Before: before, Titles: titles}}, files, observations, first, at, at.Format(time.DateOnly), summary, eventID)
+	misses, err := f.db.DispatchedMisses(t.Context(), server.ID, f.source.ID)
+	require.NoError(t, err)
+	return f.db.SaveLibraryCompare(t.Context(), server, []store.CompareSource{{Connection: f.source, Before: before, Misses: misses, Titles: titles}}, files, observations, first, at, at.Format(time.DateOnly), summary, eventID)
 }
 
 func TestSaveLibraryCompareRollsBackIncompleteSnapshot(t *testing.T) {
