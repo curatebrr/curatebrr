@@ -3584,6 +3584,7 @@ test.each([true, false])("reconnect catches up on streams across a save (save ch
 test.each([
   { name: "no save" },
   { name: "a successful save", status: 200 },
+  { name: "navigation before the save succeeds", status: 200, navigate: true },
   { name: "a conflict", status: 409, error: "Settings changed elsewhere" },
   { name: "an outage", status: 503, error: "Could not load group settings" },
   { name: "a longer outage", status: 503, error: "Could not load group settings", unavailable: true },
