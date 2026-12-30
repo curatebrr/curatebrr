@@ -239,7 +239,13 @@ export async function readGroups(client: QueryClient, body?: string) {
     try {
       result = await check.request
     } catch (error) {
-      if (check.saving && check === latestRead && installed !== sequence && !isUnauthorized(error)) startRead(client)
+      if (check !== latestRead) continue
+      if (installed === sequence) return "superseded"
+      if (!check.saving) {
+        if (isUnauthorized(error)) throw error
+        return
+      }
+      if (!isUnauthorized(error)) startRead(client)
     }
   }
   return result

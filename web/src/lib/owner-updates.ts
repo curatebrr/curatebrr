@@ -28,6 +28,7 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
   useLayoutEffect(() => {
     let source: EventSource | undefined
     let suspended = false
+    let waitingForSettings = false
     let fallback: number | undefined
     const groups = () => client.getQueryData<GroupResponse>(groupKey)
     function refresh(event: "message" | "streams", first = false) {
@@ -52,14 +53,13 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       let opened = false
       let greeting = false
       let checking: ReturnType<typeof sync> | undefined
-      // A groups event can supersede a reconnect check. Only the newest
-      // check can release held events and refresh the current screen.
       async function catchUp() {
         const check = sync()
         checking = check
         const result = await check
         if (source !== feed || checking !== check) return
         checking = undefined
+        waitingForSettings = !result
         if (result === "unchanged" || result === "superseded") {
           refresh("streams")
           refresh("message")
@@ -93,14 +93,17 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       }
       feed.addEventListener("groups", () => {
         if (source !== feed) return
-        if (checking) void catchUp()
+        if (checking || waitingForSettings) void catchUp()
         else void sync()
       })
-      feed.addEventListener("streams", () => {
-        if (source === feed && !checking) refresh("streams")
-      })
+      function update(event: "streams" | "message") {
+        if (source !== feed || checking) return
+        if (waitingForSettings) void catchUp()
+        else refresh(event)
+      }
+      feed.addEventListener("streams", () => update("streams"))
       feed.onmessage = () => {
-        if (source === feed && !greeting && !checking) refresh("message")
+        if (!greeting) update("message")
         greeting = false
       }
     }
@@ -108,8 +111,10 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       if (suspended) return
       const result = await sync()
       if (!result || suspended) return
-      // A save broadcast can follow the same version on the event stream.
-      if (!saved && result === "unchanged") void client.refetchQueries({ type: "active", stale: true })
+      if ((!saved || waitingForSettings) && result === "unchanged") {
+        void client.refetchQueries({ type: "active", stale: true })
+      }
+      waitingForSettings = false
       connect()
     }
     const hide = () => {

@@ -61,7 +61,7 @@ Run `fixture watching` on a fresh seed. Open Connections through a loopback prox
 1. Hold the reconnect response to `GET /api/groups`. Change a different source and hold **Save changes** at the proxy.
 2. Start or stop a Silo stream as in [Playing](watching.md). Wait for the `streams` event, release the settings response, then forward the save. Expect HTTP 409. Repeat without the second tab and with the proxy unavailable for the save only. Expect HTTP 503.
 3. Check for one PUT and no stream reads until current settings arrive. Expect one `GET /api/streams` and the new count without a reload. Check the error and **Reload** before closing the dialog. Repeat at 1440, 1280, 768 and 390 pixels.
-4. Run `pnpm --dir web exec vitest run src/components/workspace.test.tsx -t "Playing catches up"` for both failures, normal reconnect, successful save and zero stream reads when the new settings pause Playback.
+4. Run `pnpm --dir web exec vitest run src/components/workspace.test.tsx -t "Playing catches up"` for both failures, navigation during the save, a longer outage through the next groups event, normal reconnect, successful save and zero stream reads when the new settings pause Playback.
 
 ## Gotchas
 
