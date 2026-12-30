@@ -44,7 +44,7 @@ The separate `model/Destinations.tla` checks which servers a coalesced folder st
 | `AdvanceConfirmation` or `ResetMismatch` queues a separate retry of the current target | `ReserveRetry` |
 | `pendingTargets` checks `PendingReceipt` and older video target receipts before holding or sending. `ClaimHeldRefresh` recovers a saved answer for the current server | `Due`, `Restart` |
 | `RefreshTargets` identifies a held retry and `recheck` distinguishes it from the original receipt | `RetryDue`, `Due` |
-| `catalogMismatch` rechecks a manual attempt based on the catalog. `retireUnsentHeld` restores the receipt if no other delivery is due | `CatalogResolved`, `Complete` |
+| `catalogMismatch` rechecks a manual attempt based on the catalog. `retireUnsentHeld` restores the receipt if no other delivery is due. While a list is empty the attempt stays held, as it does while the server is unavailable | `CatalogResolved`, `Complete` |
 | `RecordRefreshSent`, `RecordRetrySent` and `RecordUIRefreshSent` credit the observed destination and attempt | `Accept`, `CreditAnswer` |
 | `HoldPendingRefresh`, `CompleteRefresh`, `CompleteHeldRefresh`, deferred rename fallback on the original hold | `Complete`, `KeepReceipt` |
 | Process restart drops outstanding HTTP calls and keeps committed evidence | `Restart` |
@@ -209,7 +209,7 @@ The models include pauses before a send, during an outstanding call and across a
 
 Sync commit: `root`
 
-Sync fingerprint: b44779ad9aa4a2a6f45429fc9391f81a905064db53d2e779da9c7b3f68c1c793
+Sync fingerprint: 84a41de1e4b00acbd76eebe0e96a45be43ad5415df3a896485ffa7c9f7b28ba6
 
 The history check resolves `root` to the initial commit. After a later maintenance sweep, replace it with the full commit SHA you verified.
 

@@ -249,6 +249,9 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 		return err
 	}
 	answers := NewCompareAnswers(server, sources, files)
+	if err := answers.readBefore(ctx, tx); err != nil {
+		return err
+	}
 	generations := map[string]int64{}
 	for _, source := range sources {
 		c := source.Connection
@@ -323,7 +326,7 @@ func (s *Store) SaveLibraryCompare(ctx context.Context, server Connection, sourc
 	// disappeared or were adopted by an arr. Keep still-unknown targets and
 	// their in-flight passes; retire only assertions this compare disproves.
 	rows, err := tx.QueryContext(ctx, `SELECT t.folder,t.title_id,t.compare_record,EXISTS (SELECT 1 FROM refresh_confirmations r
-	 WHERE r.server_id = t.connection_id AND r.connection_id = t.connection_id AND r.folder = t.folder AND r.title_id = t.title_id AND r.target_revision = t.revision AND r.state IN ('confirmed','deleted'))
+	 WHERE r.server_id = t.connection_id AND r.connection_id = t.connection_id AND r.folder = t.folder AND r.title_id = t.title_id AND r.target_revision = t.revision AND r.state IN ('confirmed','deleted','sent'))
 	 FROM refresh_targets t WHERE t.connection_id = ? AND t.compare_record <> ''`, server.ID)
 	if err != nil {
 		return err

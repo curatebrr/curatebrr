@@ -146,11 +146,7 @@ func (f *listing) gaps(t *testing.T) []store.CompareGap {
 	last, err := f.db.LibraryCompare(t.Context(), f.server.ID)
 	require.NoError(t, err)
 	require.Equal(t, f.now.UTC(), last.CompletedAt)
-	gaps := slices.Clone(last.Gaps)
-	for i := range gaps {
-		gaps[i].AnsweredAt = time.Time{}
-	}
-	return gaps
+	return last.Gaps
 }
 
 func listedTitle(kind string, id int64, name string) store.ArrTitle {
@@ -383,9 +379,10 @@ func TestFoldersOfAnUnusedArrStayItsOwn(t *testing.T) {
 
 // A repaired difference needs no files from an emptied library.
 func TestSettledDifferencesDoNotKeepAnEmptiedLibraryOpen(t *testing.T) {
-	for _, settled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("settled %t", settled), func(t *testing.T) {
+	for _, state := range []store.ConfirmationState{store.ConfirmationPending, store.ConfirmationConfirmed, store.ConfirmationSent} {
+		t.Run(string(state), func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				settled := state != store.ConfirmationPending
 				one, stray := listedTitle("radarr", 1, "One"), listedTitle("radarr", 9, "Stray")
 				f := newListing(t, "silo", false, []store.ArrTitle{one}, nil)
 				f.put("movies", one)
@@ -398,9 +395,10 @@ func TestSettledDifferencesDoNotKeepAnEmptiedLibraryOpen(t *testing.T) {
 				targets, err := f.db.RefreshTargets(t.Context(), f.server, stray.Path, nil)
 				require.NoError(t, err)
 				require.Len(t, targets, 1)
-				if settled {
+				if state == store.ConfirmationConfirmed {
 					targets[0].MarkConfirmed(f.now)
 				}
+				targets[0].State = state
 				require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.now, false))
 				require.NoError(t, f.db.CompleteHeldRefresh(t.Context(), f.server, *held))
 
@@ -477,26 +475,62 @@ func TestEmptyLibraryKeepsDifferencesOfChangedFiles(t *testing.T) {
 	}
 }
 
-// A season the arr no longer has leaves no difference to wait for.
-func TestEmptyLibraryDropsDifferencesOfRemovedFiles(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		show, other := listedTitle("sonarr", 1, "Show"), listedTitle("sonarr", 2, "Other")
-		kept := store.ArrFile{Path: show.Path + "/Season 2/1.mkv", Size: 10}
-		both := show
-		both.Files = append(slices.Clone(show.Files), kept)
-		f := newListing(t, "silo", false, nil, []store.ArrTitle{both, other})
-		f.put("tv", other)
-		f.compare(t)
-		require.Len(t, f.saved(t, "tv", f.sonarr).Rows, 2)
+// A file the arr no longer has leaves no difference to wait for, whatever else
+// the show still has. A file in a new folder of the show may still be missing.
+func TestEmptyLibraryFollowsTheFilesOfAShow(t *testing.T) {
+	for _, kind := range []string{"silo", "plex"} {
+		for _, tc := range []struct {
+			name            string
+			before, arrived []string // The show's other files at each normal comparison.
+			listed          []string
+			after           []string // All the show has once the library lists nothing.
+			want            []string
+		}{
+			{"removed beside a listed file of its season", []string{"Season 1/2.mkv"}, nil, []string{"Season 1/2.mkv"}, []string{"Season 1/2.mkv"}, nil},
+			{"removed beside a missing season", []string{"Season 2/1.mkv"}, nil, nil, []string{"Season 2/1.mkv"}, []string{"Season 2"}},
+			{"removed after another file arrived", nil, []string{"Season 1/2.mkv"}, []string{"Season 1/2.mkv"}, []string{"Season 1/2.mkv"}, nil},
+			{"season folder renamed", []string{"Season 2/1.mkv"}, nil, []string{"Season 2/1.mkv"}, []string{"Season 2/1.mkv", "S01/1.mkv"}, []string{"Season 1"}},
+		} {
+			t.Run(kind+"/"+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					show, other := listedTitle("sonarr", 1, "Show"), listedTitle("sonarr", 2, "Other")
+					missing := show.Files[0]
+					with := func(names []string, files ...store.ArrFile) store.ArrTitle {
+						title := show
+						for _, name := range names {
+							files = append(files, store.ArrFile{Path: show.Path + "/" + name, Size: 20})
+						}
+						title.Files = files
+						return title
+					}
+					f := newListing(t, kind, false, nil, []store.ArrTitle{with(tc.before, missing), other})
+					f.put("tv", other)
+					f.compare(t)
+					for i, name := range tc.listed {
+						file := with([]string{name})
+						file.Name = fmt.Sprint("Listed ", i)
+						f.put("tv", file)
+					}
+					f.series[0] = with(append(slices.Clone(tc.before), tc.arrived...), missing)
+					f.compare(t)
+					require.Contains(t, rowFolders(f.saved(t, "tv", f.sonarr).Rows), path.Dir(missing.Path))
+					want := make([]string, 0, len(tc.want))
+					for _, season := range tc.want {
+						want = append(want, show.Path+"/"+season)
+					}
 
-		show.Files = []store.ArrFile{kept}
-		f.series = []store.ArrTitle{show, other}
-		f.cards["tv"] = nil
-		f.compare(t)
-		got := f.saved(t, "tv", f.sonarr)
-		require.Len(t, got.Rows, 1)
-		require.Equal(t, show.Path+"/Season 2", got.Rows[0].Folder)
-	})
+					f.series[0] = with(tc.after)
+					f.cards["tv"] = nil
+					for range 2 {
+						f.compare(t)
+						require.ElementsMatch(t, want, rowFolders(f.saved(t, "tv", f.sonarr).Rows))
+						require.Empty(t, f.saved(t, "tv", f.sonarr).Pending)
+						require.Empty(t, f.saved(t, "tv", f.sonarr).Held)
+					}
+				})
+			})
+		}
+	}
 }
 
 // A library or arr that never listed a file is no fault. Its first files are
@@ -539,11 +573,7 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 				if late == "arr" {
 					differences = []string{two.Path, three.Path, resized.Path}
 				}
-				recorded := make([]string, 0, len(got.Rows))
-				for _, row := range got.Rows {
-					recorded = append(recorded, row.Folder)
-				}
-				require.ElementsMatch(t, differences, recorded, "the first files leave their differences on record")
+				require.ElementsMatch(t, differences, rowFolders(got.Rows), "the first files leave their differences on record")
 				f.movies = append(f.movies, four)
 				f.compare(t)
 				got = f.saved(t, "movies", f.radarr)
@@ -552,6 +582,61 @@ func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
 			})
 		})
 	}
+}
+
+// An arr's own inventory arrives before its first comparison. That is no earlier
+// comparison, so its first files are still recorded without refreshes.
+func TestFirstFilesAfterAnEmptyFirstComparisonAreStateOnly(t *testing.T) {
+	for _, server := range []string{"silo", "plex"} {
+		for _, second := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/second arr %t", server, second), func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					one, two, missing, later := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 3, "Missing"), listedTitle("radarr", 4, "Later")
+					stored, all := []store.ArrTitle{two, missing}, []store.ArrTitle{two, missing, later}
+					first := stored
+					if second {
+						first = []store.ArrTitle{one}
+					}
+					f := newListing(t, server, false, first, nil)
+					list := func(titles ...store.ArrTitle) { f.movies = titles }
+					arr := f.radarr
+					f.put("movies", one, two)
+					if second {
+						f.compare(t)
+						var err error
+						arr, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second.test"}, "radarr-key")
+						require.NoError(t, err)
+						require.NoError(t, f.db.SaveArrPoll(t.Context(), arr, f.now, nil, stored, true))
+						list = func(titles ...store.ArrTitle) { f.extra["second.test"] = titles }
+					}
+					before := f.saved(t, "movies", arr)
+					list()
+					for range 2 {
+						f.compare(t)
+						require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: arr.ID, Expected: true})
+					}
+					list(stored...)
+					f.compare(t)
+					got := f.saved(t, "movies", arr)
+					require.Equal(t, before.Pending, got.Pending)
+					require.Equal(t, before.Held, got.Held)
+					require.Contains(t, rowFolders(got.Rows), missing.Path)
+
+					list(all...)
+					f.compare(t)
+					require.Equal(t, []string{later.Path}, f.saved(t, "movies", arr).Pending)
+				})
+			})
+		}
+	}
+}
+
+func rowFolders(rows []store.RefreshConfirmation) []string {
+	folders := make([]string, 0, len(rows))
+	for _, row := range rows {
+		folders = append(folders, row.Folder)
+	}
+	return folders
 }
 
 // An arr's first import queues its own refresh, which a comparison leaves alone.

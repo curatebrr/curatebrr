@@ -4,7 +4,6 @@ package dispatch_test
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -237,12 +236,6 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 		{"comparison changed before reservation", store.ConfirmationConfirmed, 0, 0, "stale"},
 		{"comparison expired", store.ConfirmationConfirmed, 0, 0, "expired"},
 		{"changed to report only", store.ConfirmationMismatch, 123, 0, "report only"},
-		{"library then lists nothing", store.ConfirmationConfirmed, 0, 0, "library emptied"},
-		{"arr then lists nothing", store.ConfirmationMismatch, 123, 0, "arr emptied"},
-		{"library lists nothing the next day", store.ConfirmationConfirmed, 0, 0, "expired, library emptied"},
-		{"arr lists nothing the next day", store.ConfirmationMismatch, 123, 0, "expired, arr emptied"},
-		{"file returned before library lists nothing", store.ConfirmationConfirmed, 0, 0, "resolved, library emptied"},
-		{"file returned before arr lists nothing", store.ConfirmationMismatch, 123, 0, "resolved, arr emptied"},
 		{"newer comparison reopens positive confirmation", store.ConfirmationConfirmed, 123, 123, "reopened"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -315,14 +308,6 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				} else {
 					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: fresh, TitleID: fresh.ID, Folder: fresh.Path, Expected: fresh.Files, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
 				}
-				if !first && strings.HasSuffix(tc.outcome, "emptied") {
-					differences = nil
-					if strings.HasSuffix(tc.outcome, "arr emptied") {
-						source.Titles = nil
-					} else {
-						files = nil
-					}
-				}
 				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, files, differences, first, f.now, "", nil, ""))
 			}
 			compare(true, false)
@@ -362,13 +347,7 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 			if tc.outcome == "shared retry" {
 				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(sibling)))
 			}
-			switch {
-			case strings.HasPrefix(tc.outcome, "expired, "):
-				f.now = f.now.Add(24 * time.Hour)
-			case strings.HasPrefix(tc.outcome, "resolved, "):
-				compare(true, true)
-			}
-			compare(false, strings.HasPrefix(tc.outcome, "resolved") || shared)
+			compare(false, tc.outcome == "resolved" || shared)
 			switch tc.outcome {
 			case "expired":
 				f.now = f.now.Add(24 * time.Hour)
@@ -419,7 +398,7 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 						require.Equal(t, store.ConfirmationConfirmed, row.State)
 					}
 				}
-			case "send", "library emptied", "arr emptied":
+			case "send":
 				require.Equal(t, 2, f.refreshCount())
 				row := f.records(t)[0]
 				require.Equal(t, store.ConfirmationConfirmed, row.State)
@@ -431,6 +410,121 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				require.Equal(t, original, f.records(t))
 			}
 		})
+	}
+}
+
+// An empty list can neither renew nor settle the difference behind a waiting
+// Plex Retry, whatever the other side lists meanwhile and however long it lasts.
+func TestManualPlexRetryWaitsForAUsableComparison(t *testing.T) {
+	type answer struct {
+		arrEmpty, plexEmpty, found bool
+		later                      time.Duration
+	}
+	const day = 24 * time.Hour
+	for _, tc := range []struct {
+		name    string
+		answers []answer
+	}{
+		{"library empty", []answer{{plexEmpty: true}, {plexEmpty: true}}},
+		{"arr empty", []answer{{arrEmpty: true}, {arrEmpty: true}}},
+		{"arr empty and file returned", []answer{{arrEmpty: true, found: true}, {arrEmpty: true, found: true}}},
+		{"file returned before arr is empty", []answer{{found: true}, {arrEmpty: true}}},
+		{"both sides in turn over days", []answer{{plexEmpty: true, later: day}, {arrEmpty: true, later: day}, {plexEmpty: true, later: day}}},
+	} {
+		for _, end := range []string{"still missing", "found", "file replaced", "library deselected", "report only", "folder imported"} {
+			t.Run(tc.name+"/"+end, func(t *testing.T) {
+				ctx := t.Context()
+				f := newAcceptanceFixture(t, "plex", time.Hour)
+				movie := f.title()
+				unmeasured := movie
+				unmeasured.Files = []store.ArrFile{{Path: movie.Files[0].Path}}
+				f.save(t, 1, "downloadFolderImported", unmeasured, map[string]any{"data": map[string]string{"importedPath": movie.Files[0].Path}})
+				f.dispatch(t)
+				due, err := f.db.PendingConfirmations(ctx)
+				require.NoError(t, err)
+				require.Len(t, due, 1)
+				old := due[0]
+				old.State, old.FinishedAt, old.Seen = store.ConfirmationConfirmed, f.now, []store.ArrFile{{Path: fileRoot + "/movie.mkv"}}
+				changed, err := f.db.AdvanceConfirmation(ctx, due[0], old)
+				require.NoError(t, err)
+				require.True(t, changed)
+				original := f.records(t)
+				server, err := f.db.Connection(ctx, old.ServerID)
+				require.NoError(t, err)
+				compare := func(a answer, titles ...store.ArrTitle) {
+					t.Helper()
+					f.now = f.now.Add(5*time.Minute + a.later)
+					before, err := f.db.ArrTitles(ctx, f.source.ID)
+					require.NoError(t, err)
+					source := store.CompareSource{Connection: f.source, Before: before, Titles: titles}
+					files := []store.LibraryFile{otherFile}
+					if a.found {
+						files = append(files, store.LibraryFile{LibraryID: "movies", Path: fileRoot + "/movie.mkv", Size: 123})
+					}
+					if a.arrEmpty {
+						source.Titles = nil
+					}
+					if a.plexEmpty {
+						files = nil
+					}
+					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, files, nil, true, f.now, "", nil, ""))
+				}
+				waiting := func() bool {
+					t.Helper()
+					held, err := f.db.HeldRefreshes(ctx)
+					require.NoError(t, err)
+					return len(held) == 1
+				}
+				compare(answer{}, movie)
+				quiet := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), nil, dispatch.WithClock(f.db.RequestTime))
+				require.NoError(t, quiet.RefreshNow(ctx, server.ID, store.UIRefreshTitleID(old)))
+				for _, a := range tc.answers {
+					compare(a, movie)
+					if !a.arrEmpty && !a.plexEmpty {
+						continue
+					}
+					f.newService()
+					require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+					require.True(t, waiting())
+					require.Equal(t, 1, f.refreshCount(), "only the import")
+				}
+
+				switch end {
+				case "still missing":
+					compare(answer{}, movie)
+				case "found":
+					compare(answer{found: true}, movie)
+				case "file replaced":
+					replaced := movie
+					replaced.Files = []store.ArrFile{{Path: movie.Path + "/other.mkv", Size: 7}}
+					compare(answer{plexEmpty: true}, replaced)
+				case "library deselected":
+					server.Libraries = append(server.Libraries, store.Library{ID: "other", Type: "movie", Paths: []string{"/media/Other"}})
+					server.SelectedLibraries = []string{"other"}
+					_, err := f.db.UpdateConnection(ctx, server, nil)
+					require.NoError(t, err)
+				case "report only":
+					settings, err := f.db.GroupSettings(ctx)
+					require.NoError(t, err)
+					settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+					require.NoError(t, f.db.SaveGroupSettings(ctx, settings, settings.Settings))
+				case "folder imported":
+					extra := store.ArrTitle{ID: 77, Name: "Extra", Key: movie.Path + "/extra", Path: movie.Path, Files: []store.ArrFile{{Path: movie.Path + "/extra.mkv", Size: 5}}}
+					f.save(t, 2, "downloadFolderImported", extra, map[string]any{"data": map[string]string{"importedPath": extra.Files[0].Path}})
+					f.dispatch(t)
+				}
+				require.NoError(t, f.service.SendHeldNow(ctx, server.ID))
+				require.False(t, waiting())
+				if end == "still missing" || end == "folder imported" {
+					require.Equal(t, 2, f.refreshCount())
+					return
+				}
+				require.Equal(t, 1, f.refreshCount())
+				if end != "library deselected" {
+					require.Equal(t, original, f.records(t))
+				}
+			})
+		}
 	}
 }
 

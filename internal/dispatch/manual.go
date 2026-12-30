@@ -83,9 +83,9 @@ func (s *Service) RefreshNow(ctx context.Context, serverID, titleID string) erro
 }
 
 // catalogMismatch is checked at both reservation and delivery. A delayed
-// manual attempt cannot send once its only evidence has expired or resolved. A
-// catalog that listed no files did neither, so it is reported as empty.
-func catalogMismatch(ctx context.Context, db manualStore, rt store.Runtime, server store.Connection, row store.RefreshConfirmation) (at time.Time, empty bool, err error) {
+// manual attempt cannot send once its only evidence has expired or resolved. It
+// waits while the newest comparison had an empty list and could not judge it.
+func catalogMismatch(ctx context.Context, db manualStore, rt store.Runtime, server store.Connection, row store.RefreshConfirmation) (at time.Time, wait bool, err error) {
 	if row.Origin != "" || server.Kind != "plex" || !rt.CompareWrites() ||
 		!rt.Option(groups.Refreshes, groups.Retries) || !rt.Option(groups.Refreshes, groups.Confirmation) ||
 		!rt.Allows(groups.Refreshes, row.ConnectionID) || !rt.Allows(groups.Refreshes, server.ID) {
