@@ -17,6 +17,9 @@ import (
 	"github.com/curatebrr/curatebrr/internal/store/storetest"
 )
 
+// otherFile keeps the movies library from answering with nothing.
+var otherFile = store.LibraryFile{LibraryID: "movies", Path: "/media/Movies/Other/other.mkv", Size: 20}
+
 func TestPlexPassEvidenceAndDiscord(t *testing.T) {
 	for _, tc := range []struct {
 		name                       string
@@ -298,10 +301,10 @@ func TestManualPlexRetryFollowsCurrentCatalogAcrossRestart(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{fresh}}
-				var files []store.LibraryFile
+				files := []store.LibraryFile{otherFile}
 				var differences []store.RefreshConfirmation
 				if found {
-					files = []store.LibraryFile{{LibraryID: "movies", Path: name, Size: 123}}
+					files = append(files, store.LibraryFile{LibraryID: "movies", Path: name, Size: 123})
 				} else {
 					differences = []store.RefreshConfirmation{{ServerID: server.ID, ServerRevision: server.Revision, LibraryID: "movies", ConnectionID: f.source.ID, SourceKind: f.source.Kind, Title: fresh, TitleID: fresh.ID, Folder: fresh.Path, Expected: fresh.Files, State: store.ConfirmationMismatch, Origin: "compare", TargetRevision: "compare", Difference: store.ProvenMissing, FinishedAt: f.now}}
 				}
@@ -458,7 +461,7 @@ func TestPlexCatalogRetrySharesFolderWithComparison(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				sources := []store.CompareSource{{Connection: f.source, Before: before, Titles: []store.ArrTitle{movie}}}
-				var files []store.LibraryFile
+				files := []store.LibraryFile{otherFile}
 				var differences []store.RefreshConfirmation
 				missing := func(c store.Connection, title store.ArrTitle) store.RefreshConfirmation {
 					return store.RefreshConfirmation{ServerID: server.ID, ServerRevision: server.Revision, ConnectionID: c.ID, SourceKind: "radarr", LibraryID: "movies", TitleID: title.ID, Title: title, Folder: title.Path, Expected: title.Files, State: store.ConfirmationMismatch, Difference: store.ProvenMissing, Origin: "compare", TargetRevision: "compare", FinishedAt: f.now}
@@ -810,7 +813,7 @@ func TestReplacementPreservesSiblingReceipt(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, missing, false, f.now, "", nil, ""))
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, []store.LibraryFile{otherFile}, missing, false, f.now, "", nil, ""))
 			}
 			compare(silo)
 			miss := store.RefreshConfirmation{ServerID: plex.ID, ServerRevision: plex.Revision, ConnectionID: f.source.ID, SourceKind: f.source.Kind,
@@ -885,7 +888,7 @@ func TestMismatchAfterRejectedImport(t *testing.T) {
 				before, err := f.db.ArrTitles(ctx, f.source.ID)
 				require.NoError(t, err)
 				source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, diffs, first, f.now, "", nil, ""))
+				require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, []store.LibraryFile{otherFile}, diffs, first, f.now, "", nil, ""))
 			}
 			if change == "held after rejection" {
 				save(2)
@@ -1119,7 +1122,7 @@ func TestComparisonPreservesFirstConfirmation(t *testing.T) {
 					before, err := f.db.ArrTitles(ctx, f.source.ID)
 					require.NoError(t, err)
 					source := store.CompareSource{Connection: f.source, Before: before, Titles: []store.ArrTitle{title}}
-					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, nil, diffs, mode == "first", f.now, "", nil, ""))
+					require.NoError(t, f.db.SaveLibraryCompare(ctx, server, []store.CompareSource{source}, []store.LibraryFile{otherFile}, diffs, mode == "first", f.now, "", nil, ""))
 				}
 				missing := func() {
 					t.Helper()

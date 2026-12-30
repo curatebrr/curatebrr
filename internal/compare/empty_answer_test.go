@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+
+package compare
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"path"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/rs/zerolog"
+	"github.com/stretchr/testify/require"
+
+	"github.com/curatebrr/curatebrr/internal/dispatch"
+	"github.com/curatebrr/curatebrr/internal/groups"
+	"github.com/curatebrr/curatebrr/internal/store"
+)
+
+// listing answers for one media server and any number of arrs.
+type listing struct {
+	*compareFixture
+	service *Service
+	extra   map[string][]store.ArrTitle // More Radarrs by host.
+	during  func()                      // Runs once while the media server answers.
+}
+
+func newListing(t *testing.T, kind string, reportOnly bool, movies, series []store.ArrTitle) *listing {
+	t.Helper()
+	f := &listing{compareFixture: newCompareFixture(t, movies, series, map[string][]string{}, map[string]store.ArrFile{}), extra: map[string][]store.ArrTitle{}}
+	if kind == "plex" {
+		var err error
+		f.server, err = f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: kind, Name: "Plex", URL: "http://plex.test", Mapping: f.server.Mapping,
+			Libraries: []store.Library{
+				{ID: "movies", Type: "movie", Paths: []string{"/media/Movies"}},
+				{ID: "tv", Type: "show", Paths: []string{"/media/TV"}},
+			}, SelectedLibraries: []string{"movies", "tv"}}, "plex-key")
+		require.NoError(t, err)
+	}
+	if reportOnly {
+		settings, err := f.db.GroupSettings(t.Context())
+		require.NoError(t, err)
+		settings.Settings.Groups[groups.Refreshes].Options[groups.ReportOnly] = true
+		require.NoError(t, f.db.SaveGroupSettings(t.Context(), settings, settings.Settings))
+	}
+	f.service = f.compareFixture.service()
+	f.service.transport = f
+	return f
+}
+
+func (f *listing) RoundTrip(r *http.Request) (*http.Response, error) {
+	if during := f.during; during != nil && (r.URL.Host == "silo.test" || r.URL.Host == "plex.test") {
+		f.during = nil
+		during()
+	}
+	if titles, ok := f.extra[r.URL.Host]; ok {
+		movies := f.movies
+		f.movies = titles
+		defer func() { f.movies = movies }()
+		r.URL.Host = "radarr.test"
+	}
+	if r.URL.Host != "plex.test" {
+		return f.compareFixture.RoundTrip(r)
+	}
+	require.Equal(f.t, http.MethodGet, r.Method)
+	items := []any{}
+	for _, id := range f.cards[path.Base(path.Dir(r.URL.Path))] {
+		items = append(items, map[string]any{"ratingKey": id, "Media": []any{map[string]any{"Part": []any{map[string]any{"file": f.files[id].Path, "size": f.files[id].Size}}}}})
+	}
+	value := map[string]any{"MediaContainer": map[string]any{"size": len(items), "Metadata": items}}
+	body, err := json.Marshal(value)
+	require.NoError(f.t, err)
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(string(body))), Request: r}, nil
+}
+
+// put lists a title's file on the media server.
+func (f *listing) put(library string, titles ...store.ArrTitle) {
+	for _, title := range titles {
+		id := library + "-" + title.Name
+		f.files[id] = store.ArrFile{Path: f.server.Mapping.Apply(title.Files[0].Path), Size: title.Files[0].Size}
+		f.cards[library] = append(f.cards[library], id)
+	}
+}
+
+func (f *listing) compare(t *testing.T) {
+	t.Helper()
+	f.now = f.now.Add(time.Hour)
+	require.NoError(t, f.service.Server(t.Context(), f.server.ID))
+	require.Zero(t, f.refreshes)
+}
+
+// saved is everything the comparison left for one library's folders.
+type saved struct {
+	Pending, Held []string
+	Rows          []store.RefreshConfirmation
+	Files         []store.LibraryFile
+	Titles        []store.ArrTitle
+}
+
+func (f *listing) saved(t *testing.T, library string, arr store.Connection) saved {
+	t.Helper()
+	root := map[string]string{"movies": "/Movies/", "tv": "/TV/"}[library]
+	var s saved
+	pending, err := f.db.PendingRefreshes(t.Context())
+	require.NoError(t, err)
+	for _, row := range pending {
+		if strings.Contains(row.Folder, root) {
+			s.Pending = append(s.Pending, row.Folder)
+		}
+	}
+	held, err := f.db.HeldRefreshes(t.Context())
+	require.NoError(t, err)
+	for _, row := range held {
+		if strings.Contains(row.Folder, root) {
+			s.Held = append(s.Held, row.Folder)
+		}
+	}
+	rows, err := f.db.RefreshConfirmations(t.Context())
+	require.NoError(t, err)
+	for _, row := range rows {
+		if strings.Contains(row.Folder, root) {
+			s.Rows = append(s.Rows, row)
+		}
+	}
+	files, err := f.db.LibraryFiles(t.Context(), f.server.ID)
+	require.NoError(t, err)
+	for _, file := range files {
+		if file.LibraryID == library {
+			file.ObservedAt = time.Time{}
+			s.Files = append(s.Files, file)
+		}
+	}
+	s.Titles, err = f.db.ArrTitles(t.Context(), arr.ID)
+	require.NoError(t, err)
+	return s
+}
+
+func (f *listing) gaps(t *testing.T) []store.CompareGap {
+	t.Helper()
+	last, err := f.db.LibraryCompare(t.Context(), f.server.ID)
+	require.NoError(t, err)
+	require.Equal(t, f.now.UTC(), last.CompletedAt)
+	return last.Gaps
+}
+
+func listedTitle(kind string, id int64, name string) store.ArrTitle {
+	if kind == "radarr" {
+		return compareMovie(id, "/arr/Movies/"+name, "file.mkv", 10)
+	}
+	folder := "/arr/TV/" + name
+	return store.ArrTitle{ID: id, Key: folder, Name: name, Path: folder, Files: []store.ArrFile{{Path: folder + "/Season 1/1.mkv", Size: 10}}}
+}
+
+func withoutFiles(titles []store.ArrTitle) []store.ArrTitle {
+	bare := make([]store.ArrTitle, 0, len(titles))
+	for _, title := range titles {
+		title.Files = nil
+		bare = append(bare, title)
+	}
+	return bare
+}
+
+func TestEmptyAnswerChangesNothing(t *testing.T) {
+	for _, server := range []string{"silo", "plex"} {
+		for _, kind := range []string{"radarr", "sonarr"} {
+			for _, reportOnly := range []bool{false, true} {
+				for _, empty := range []string{"library", "arr", "arr titles without files"} {
+					name := strings.Join([]string{server, kind, map[bool]string{false: "normal", true: "report only"}[reportOnly], empty}, "/")
+					t.Run(name, func(t *testing.T) {
+						synctest.Test(t, func(t *testing.T) { emptyAnswer(t, server, kind, reportOnly, empty) })
+					})
+				}
+			}
+		}
+	}
+}
+
+func emptyAnswer(t *testing.T, server, kind string, reportOnly bool, empty string) {
+	t.Helper()
+	other, library, otherLibrary := "sonarr", "movies", "tv"
+	if kind == "sonarr" {
+		other, library, otherLibrary = "radarr", "tv", "movies"
+	}
+	title := func(id int64, name string) store.ArrTitle { return listedTitle(kind, id, name) }
+	one, two, open, late, stray, last := title(1, "One"), title(2, "Two"), title(3, "Open"), title(4, "Late"), title(5, "Stray"), title(6, "Last")
+	same, changed := listedTitle(other, 1, "Same"), listedTitle(other, 2, "Changed")
+	titles, others := []store.ArrTitle{one, two, open}, []store.ArrTitle{same, changed}
+	movies, series := titles, others
+	if kind == "sonarr" {
+		movies, series = others, titles
+	}
+	f := newListing(t, server, reportOnly, movies, series)
+	list, arr, otherArr := &f.movies, f.radarr, f.sonarr
+	if kind == "sonarr" {
+		list, arr, otherArr = &f.series, f.sonarr, f.radarr
+	}
+	f.put(library, one, two)
+	f.put(otherLibrary, same, changed)
+	f.compare(t)
+	*list = append(*list, late)
+	f.put(library, stray)
+	f.compare(t)
+	require.Empty(t, f.gaps(t))
+	before := f.saved(t, library, arr)
+	require.Len(t, before.Files, 3)
+	if reportOnly {
+		require.Len(t, before.Rows, 3)
+	} else {
+		require.Len(t, before.Pending, 1)
+		require.Len(t, before.Held, 1)
+		require.Len(t, before.Rows, 1)
+	}
+
+	full, cards := *list, f.cards[library]
+	f.cards[otherLibrary] = f.cards[otherLibrary][:1]
+	gap := store.CompareGap{ConnectionID: arr.ID, ListedBefore: true}
+	switch empty {
+	case "library":
+		f.cards[library] = nil
+		gap = store.CompareGap{ConnectionID: f.server.ID, LibraryID: library, ListedBefore: true}
+	case "arr":
+		*list = nil
+	default:
+		*list = withoutFiles(full)
+	}
+	for range 2 {
+		f.compare(t)
+		require.Equal(t, before, f.saved(t, library, arr), "an empty answer proves nothing")
+		require.Equal(t, []store.CompareGap{gap}, f.gaps(t))
+		elsewhere := f.saved(t, otherLibrary, otherArr)
+		if reportOnly {
+			require.Len(t, elsewhere.Rows, 1, "the other library is still compared")
+		} else {
+			require.Len(t, elsewhere.Pending, 1, "the other library is still compared")
+		}
+	}
+
+	full = append(full, last)
+	*list, f.cards[library] = full, cards
+	f.compare(t)
+	require.Empty(t, f.gaps(t))
+	after := f.saved(t, library, arr)
+	require.Len(t, after.Titles, len(before.Titles)+1)
+	if reportOnly {
+		require.Empty(t, after.Pending)
+		require.Empty(t, after.Held)
+		require.Len(t, after.Rows, 4, "a normal answer still reports a real difference")
+	} else {
+		require.Len(t, after.Pending, 2, "a normal answer still queues a real difference")
+		require.Equal(t, before.Held, after.Held)
+		require.Equal(t, before.Rows, after.Rows)
+	}
+}
+
+// Each arr answers for itself, even beside another arr of its kind.
+func TestEmptyArrBesideAnotherOfItsKind(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		one, two, stray := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 9, "Stray")
+		third := listedTitle("radarr", 1, "Third")
+		f := newListing(t, "silo", false, []store.ArrTitle{one, two}, nil)
+		second, err := f.db.CreateConnection(t.Context(), store.Connection{Uses: &groups.Uses{Refreshes: true}, Kind: "radarr", URL: "http://second.test"}, "radarr-key")
+		require.NoError(t, err)
+		f.extra["second.test"] = []store.ArrTitle{third}
+		require.NoError(t, f.db.SaveArrPoll(t.Context(), second, f.now, nil, f.extra["second.test"], true))
+		f.put("movies", one, two, third)
+		f.compare(t)
+
+		full := f.movies
+		f.movies = nil
+		f.cards["movies"] = []string{"movies-One", "movies-Two"}
+		f.put("movies", stray)
+		f.compare(t)
+		got := f.saved(t, "movies", f.radarr)
+		require.Equal(t, []string{third.Path}, got.Pending, "the other Radarr is still compared")
+		require.Empty(t, got.Held, "no list shows whether the empty Radarr has this file")
+		require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.radarr.ID, ListedBefore: true})
+
+		f.movies = full
+		f.compare(t)
+		got = f.saved(t, "movies", f.radarr)
+		require.Equal(t, []string{third.Path}, got.Pending)
+		require.Equal(t, []string{stray.Path}, got.Held, "both Radarrs answered, so the file is unknown to them")
+	})
+}
+
+// A library or arr that never listed a file is no fault. Its first files are
+// recorded like a first comparison, and later differences are repaired.
+func TestFirstFilesAfterEmptyAnswersAreStateOnly(t *testing.T) {
+	for _, late := range []string{"library", "arr"} {
+		t.Run(late, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				one, two, three := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 3, "Three")
+				var movies []store.ArrTitle
+				if late == "library" {
+					movies = []store.ArrTitle{one, two}
+				}
+				f := newListing(t, "silo", false, movies, nil)
+				if late == "arr" {
+					f.put("movies", one, two)
+				}
+				for range 2 {
+					f.compare(t)
+					for _, gap := range f.gaps(t) {
+						require.False(t, gap.ListedBefore)
+					}
+					got := f.saved(t, "movies", f.radarr)
+					require.Empty(t, got.Pending)
+					require.Empty(t, got.Held)
+					require.Empty(t, got.Rows)
+				}
+				if late == "library" {
+					f.put("movies", one)
+				} else {
+					f.movies = []store.ArrTitle{one}
+				}
+				f.compare(t)
+				got := f.saved(t, "movies", f.radarr)
+				require.Empty(t, got.Pending)
+				require.Empty(t, got.Held)
+				require.Len(t, got.Rows, 1, "the first files leave one difference on record")
+				f.movies = append(f.movies, three)
+				f.compare(t)
+				got = f.saved(t, "movies", f.radarr)
+				require.Equal(t, []string{three.Path}, got.Pending)
+				require.Empty(t, got.Held)
+			})
+		})
+	}
+}
+
+// The owner removed every movie. Radarr's own removals say so, which ends the
+// notice without anyone listing a file again.
+func TestRemovalsExplainEmptyLists(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		one, two := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two")
+		f := newListing(t, "silo", false, []store.ArrTitle{one, two}, nil)
+		f.put("movies", one, two)
+		f.compare(t)
+		f.cards["movies"] = nil
+		f.compare(t)
+		require.Contains(t, f.gaps(t), store.CompareGap{ConnectionID: f.server.ID, LibraryID: "movies", ListedBefore: true})
+
+		events := make([]store.ArrEvent, 0, 2)
+		for i, title := range []store.ArrTitle{one, two} {
+			events = append(events, store.ArrEvent{Type: "movieFileDeleted", Date: f.now, TitleID: title.ID, TitleKey: title.Key, HistoryID: int64(i + 1), Payload: []byte(`{"data":{"deletedPath":"` + title.Files[0].Path + `"}}`)})
+		}
+		require.NoError(t, f.db.SaveArrPoll(t.Context(), f.radarr, f.now, events, withoutFiles(f.movies), false))
+		removals := f.saved(t, "movies", f.radarr).Pending
+		require.Len(t, removals, 2, "each removal still queues its refresh")
+		f.movies = nil
+		f.compare(t)
+		require.ElementsMatch(t, []store.CompareGap{{ConnectionID: f.radarr.ID}, {ConnectionID: f.sonarr.ID}, {ConnectionID: f.server.ID, LibraryID: "movies"}, {ConnectionID: f.server.ID, LibraryID: "tv"}}, f.gaps(t))
+		got := f.saved(t, "movies", f.radarr)
+		require.Equal(t, removals, got.Pending)
+		require.Empty(t, got.Files, "nothing needs the last list any more")
+	})
+}
+
+// accepting is a media server that takes every refresh.
+type accepting struct{}
+
+func (*accepting) Available(context.Context, store.Connection) (bool, error)    { return true, nil }
+func (*accepting) RecordRefresh(context.Context, store.Connection, error) error { return nil }
+func (*accepting) RoundTrip(r *http.Request) (*http.Response, error) {
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader("{}")), Request: r}, nil
+}
+
+// Work that lands while an empty answer is being read keeps its own result.
+func TestEmptyAnswerOverlapsOtherWork(t *testing.T) {
+	for _, empty := range []string{"library", "arr", "arr titles without files"} {
+		for _, work := range []string{"confirmation pass", "import", "retry"} {
+			t.Run(work+"/"+empty, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					one, two, open := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Two"), listedTitle("radarr", 3, "Open")
+					f := newListing(t, "silo", false, []store.ArrTitle{one, two, open}, nil)
+					f.put("movies", one, two)
+					f.compare(t)
+					imported := func(id int64) {
+						event := store.ArrEvent{Type: "downloadFolderImported", Date: f.now, TitleID: one.ID, TitleKey: one.Key, HistoryID: id, Payload: []byte(`{"data":{"importedPath":"` + one.Files[0].Path + `"}}`)}
+						require.NoError(t, f.db.SaveArrPoll(t.Context(), f.radarr, f.now, []store.ArrEvent{event}, []store.ArrTitle{one, two, open}, false))
+					}
+					var landed saved
+					switch work {
+					case "confirmation pass":
+						imported(1)
+						pending, err := f.db.PendingRefreshFolder(t.Context(), one.Path)
+						require.NoError(t, err)
+						targets, err := f.db.RefreshTargets(t.Context(), f.server, one.Path, pending)
+						require.NoError(t, err)
+						require.NoError(t, f.db.RecordRefreshSent(t.Context(), f.server, targets, f.now, false))
+						require.NoError(t, f.db.CompleteRefresh(t.Context(), pending, []store.Connection{f.server}))
+						f.during = func() {
+							due, err := f.db.PendingConfirmations(t.Context())
+							require.NoError(t, err)
+							require.Len(t, due, 1)
+							next := due[0]
+							next.Seen = []store.ArrFile{{Path: "/media/Movies/One/file.mkv", Size: 10}}
+							next.MarkConfirmed(f.now)
+							changed, err := f.db.AdvanceConfirmation(t.Context(), due[0], next)
+							require.NoError(t, err)
+							require.True(t, changed)
+						}
+					case "import":
+						f.during = func() {
+							one.Files[0].Size = 11
+							imported(1)
+						}
+					case "retry":
+						f.during = func() {
+							rows, err := f.db.RefreshConfirmations(t.Context())
+							require.NoError(t, err)
+							require.Len(t, rows, 1)
+							media := dispatch.New(f.db, 24*time.Hour, zerolog.Nop(), &accepting{}, dispatch.WithClock(f.db.RequestTime), dispatch.WithAvailability(&accepting{}))
+							require.NoError(t, media.RefreshNow(t.Context(), f.server.ID, store.UIRefreshTitleID(rows[0])))
+						}
+					}
+					act := f.during
+					f.during = func() { act(); landed = f.saved(t, "movies", f.radarr) }
+					switch empty {
+					case "library":
+						f.cards["movies"] = nil
+					case "arr":
+						f.movies = nil
+					default:
+						f.movies = withoutFiles(f.movies)
+					}
+					f.now = f.now.Add(time.Hour)
+					err := f.service.Server(t.Context(), f.server.ID)
+					if work == "import" {
+						require.ErrorIs(t, err, store.ErrArrPollStale)
+						require.Len(t, landed.Pending, 1)
+					} else {
+						require.NoError(t, err)
+					}
+					require.NotEmpty(t, landed.Rows)
+					require.Equal(t, landed, f.saved(t, "movies", f.radarr))
+					f.compare(t)
+					require.Equal(t, landed, f.saved(t, "movies", f.radarr))
+				})
+			})
+		}
+	}
+}

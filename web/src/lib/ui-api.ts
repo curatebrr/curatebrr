@@ -81,6 +81,9 @@ function createMismatchesSchema() {
       })
     ),
     lastCompare: z.string().nullable(),
+    unanswered: z.array(
+      z.object({ connectionId: z.string(), name: z.string(), kind: z.string(), library: z.string().optional() })
+    ),
   })
 }
 const serversSchema = z.lazy(createServersSchema)
@@ -114,6 +117,7 @@ function createServersSchema() {
 export type Activity = z.infer<typeof activitySchema>
 export type MediaServer = z.infer<typeof serversSchema>["items"][number]
 export type Mismatch = z.infer<typeof mismatchesSchema>["items"][number]
+export type UnansweredList = z.infer<typeof mismatchesSchema>["unanswered"][number]
 
 export class APIRequestError extends Error {
   /** The HTTP status curatebrr answered with; unset when it did not answer. */

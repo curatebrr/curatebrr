@@ -4,6 +4,7 @@
 export default async function ({ page, capture, navigate, api, upstream, assert, until }) {
   const title = "Existing movie"
   const file = "/server/library/Movies/Existing/current.mkv"
+  const other = "/server/library/Movies/Other/other.mkv"
   const { settings, version, kinds } = (await api("GET", "/api/groups")).json
   settings.groups.refreshes.options.comparison = settings.groups.refreshes.options.reportOnly = true
   assert.equal((await api("PUT", "/api/groups", { settings, version })).status, 200, "Report only is saved")
@@ -12,20 +13,29 @@ export default async function ({ page, capture, navigate, api, upstream, assert,
   assert.equal(kinds[movies.id], "radarr")
   upstream.route("GET /radarr/api/v3/movie", 200, [
     { id: 9001, tmdbId: 70001, title, path: "/server/library/Movies/Existing", hasFile: true, movieFile: { path: file, size: 42 } },
+    { id: 9002, tmdbId: 70002, title: "Other movie", path: "/server/library/Movies/Other", hasFile: true, movieFile: { path: other, size: 7 } },
   ])
+  upstream.route("GET /silo/api/v2/catalog/items/movie-tmdb-70002", 200, {
+    content_id: "movie-tmdb-70002",
+    type: "movie",
+    tmdb_id: "70002",
+    versions: [{ file_path: other, file_size: 7 }],
+  })
+  const plexOther = { ratingKey: "verify-other-key", type: "movie", guid: "plex://movie/verify-other", Guid: [{ id: "tmdb://70002" }], Media: [{ Part: [{ file: other, size: 7 }] }] }
+  // Other movie stays listed, as an empty list would prove nothing.
   const catalogs = {
     outage: () => {
       upstream.route("GET /silo/api/v2/catalog", 503, {})
       upstream.route("GET /plex-video/library/sections/movies/all", 503, {})
     },
     missing: () => {
-      upstream.route("GET /silo/api/v2/catalog", 200, { items: [], page: { has_more: false } })
+      upstream.route("GET /silo/api/v2/catalog", 200, { items: [{ content_id: "movie-tmdb-70002" }], page: { has_more: false } })
       upstream.route("GET /plex-video/library/sections/movies/all", 200, {
-        MediaContainer: { size: 0, totalSize: 0, offset: 0, Metadata: [] },
+        MediaContainer: { size: 1, totalSize: 1, offset: 0, Metadata: [plexOther] },
       })
     },
     present: () => {
-      upstream.route("GET /silo/api/v2/catalog", 200, { items: [{ content_id: "movie-tmdb-70001" }], page: { has_more: false } })
+      upstream.route("GET /silo/api/v2/catalog", 200, { items: [{ content_id: "movie-tmdb-70001" }, { content_id: "movie-tmdb-70002" }], page: { has_more: false } })
       upstream.route("GET /silo/api/v2/catalog/items/movie-tmdb-70001", 200, {
         content_id: "movie-tmdb-70001",
         type: "movie",
@@ -34,10 +44,10 @@ export default async function ({ page, capture, navigate, api, upstream, assert,
       })
       upstream.route("GET /plex-video/library/sections/movies/all", 200, {
         MediaContainer: {
-          size: 1,
-          totalSize: 1,
+          size: 2,
+          totalSize: 2,
           offset: 0,
-          Metadata: [{ ratingKey: "verify-video-key", type: "movie", guid: "plex://movie/verify-video", Guid: [{ id: "tmdb://70001" }], Media: [{ Part: [{ file, size: 42 }] }] }],
+          Metadata: [{ ratingKey: "verify-video-key", type: "movie", guid: "plex://movie/verify-video", Guid: [{ id: "tmdb://70001" }], Media: [{ Part: [{ file, size: 42 }] }] }, plexOther],
         },
       })
     },

@@ -121,7 +121,7 @@ function serveAuth({
     if (path === "/api/streams") return json({ items: [], servers: [], count: 0 })
     if (path === "/api/connections") return json([])
     if (path === "/api/servers") return json({ items: [] })
-    if (path === "/api/mismatches") return json({ items: [], lastCompare: null })
+    if (path === "/api/mismatches") return json({ items: [], lastCompare: null, unanswered: [] })
     if (path === "/api/auth/me")
       return ownerStatus === 200 ? json({ username: "owner", apiKeySet }) : json({ error: "Unavailable" }, ownerStatus)
     if (path === "/api/auth/api-key") {

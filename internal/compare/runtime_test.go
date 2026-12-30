@@ -16,7 +16,7 @@ import (
 func TestReportOnlyReconcilesWithoutSchedulingOrNotifying(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		f := newCompareFixture(t, nil, nil, nil, nil)
+		f := newCompareFixture(t, []store.ArrTitle{otherMovie}, nil, map[string][]string{"movies": {"other"}}, map[string]store.ArrFile{"other": otherFile})
 		settings, err := f.db.GroupSettings(ctx)
 		require.NoError(t, err)
 		opts := settings.Settings.Groups[groups.Refreshes].Options
@@ -36,7 +36,7 @@ func TestReportOnlyReconcilesWithoutSchedulingOrNotifying(t *testing.T) {
 		require.NotNil(t, previous)
 		require.NotContains(t, previous.Sources, f.sonarr.ID)
 		f.now = f.now.Add(24 * time.Hour)
-		f.movies = []store.ArrTitle{compareMovie(1, "/arr/Movies/Missing", "missing.mkv", 123)}
+		f.movies = append(f.movies, compareMovie(1, "/arr/Movies/Missing", "missing.mkv", 123))
 		require.NoError(t, service.Tick(ctx))
 		rows, err := f.db.RefreshConfirmations(ctx)
 		require.NoError(t, err)

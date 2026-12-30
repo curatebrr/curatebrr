@@ -40,6 +40,7 @@ func seed(t testing.TB, file, statement string) {
 // the queue recorded which albums it owes.
 func DowngradeTo57(t testing.TB, file string) {
 	t.Helper()
+	seed(t, file, `DROP TABLE library_compare_gaps; DELETE FROM schema_migrations WHERE version > 58`)
 	seed(t, file, `ALTER TABLE refresh_pending DROP COLUMN destination_albums;
 		ALTER TABLE refresh_held DROP COLUMN music_albums;
 		DELETE FROM schema_migrations WHERE version > 57`)

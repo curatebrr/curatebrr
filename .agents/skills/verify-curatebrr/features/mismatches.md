@@ -10,6 +10,7 @@ Mismatches lists titles whose file on a media server still differs from the arr 
 - `mm-refresh` refreshes the folder on Silo and Plex or the changed files on Jellyfin and Emby. The dialog closes on success.
 - `mm-check-now` reads the server catalog through its API, stores the compare time and sends no refresh.
 - `mm-found` takes a refreshed title out of Mismatches once a comparison finds every current file at its exact path and size and none of its old paths. Activity shows Confirmed, the event log keeps the miss, and no refresh is sent. An outage, a missing file or another size changes nothing.
+- `mm-empty-answer` names each selected library or arr that listed no files at the last check although it had before. Their titles keep their last results and no refresh is queued. A library or arr that never listed a file shows no notice. The notice ends once the list has files again, the arr has removed the titles or the library is deselected.
 - `mm-report-only` lists a confirmed file that later disappears from the server. The event log keeps the earlier Confirmed entry, an outage changes nothing, and the title returns to Confirmed once a comparison matches again. Report only sends no refresh at any point.
 
 ## How to get to it (user POV)
@@ -33,6 +34,7 @@ Preconditions:
 - **Report only.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive report-only-miss`. It ends `PASSED report-only-miss` with six captures. Existing movie goes from Confirmed to Mismatch and back on Silo and Plex Video, stays Confirmed through a 503 from both catalogs, and the stub records no write to a media server or arr. Discord receives only the first-run summaries.
 - **Found file.** On a fresh instance run `node $V fixture missed-refresh`, then `node $V drive mismatch-found`. It ends `PASSED mismatch-found` with five captures. Existing movie stays listed for Silo and Plex Video through a 503, an empty catalog and a wrong size, then leaves Mismatches when both catalogs list it. The stub records no scan or refresh.
 - **File gone from both sides.** On a fresh instance run `node $V fixture digest-native-links`, then `node $V drive confirmed-gone`. It ends `PASSED confirmed-gone` with five captures. Existing movie stays Confirmed for Silo and Plex Video through a 503 and an empty catalog, shows Unknown once neither side lists its file, and is Confirmed again when both do. Its event log keeps Confirmed, Mismatches never lists it and the stub records no scan or refresh.
+- **Empty answer.** Run `node $V start --quiet-period 5s`, `node $V fixture digest-native-links`, then `node $V drive empty-answer`. It ends `PASSED empty-answer` with six captures. While Silo and Plex Video list no movies, then while Radarr lists no titles or titles without files, Existing movie stays Confirmed, Mismatches names the empty lists and the stub records no scan or refresh. With every list back, the notice leaves and only New movie is refreshed.
 - **Proof.** The drive's `report.json` lists the two scans (403 then 202) and the catalog reads in `upstreamRequests`.
 
 ## Gotchas

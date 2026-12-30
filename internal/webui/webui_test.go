@@ -282,6 +282,38 @@ func TestActivityRenameShowsMismatchAfterOldFolderConfirmed(t *testing.T) {
 	}
 }
 
+func TestMismatchesNameListsWithoutFiles(t *testing.T) {
+	f := setup(t, "radarr")
+	title := store.ArrTitle{ID: 1, Key: "/Media/One", Name: "One", Path: "/Media/One", Files: []store.ArrFile{{Path: "/Media/One/one.mkv", Size: 10}}}
+	file := store.LibraryFile{LibraryID: "library", Path: title.Files[0].Path, Size: 10}
+	type list struct{ Name, Kind, Library string }
+	check := func(titles []store.ArrTitle, files []store.LibraryFile, want ...list) {
+		t.Helper()
+		f.at = f.at.Add(time.Hour)
+		before, err := f.db.ArrTitles(t.Context(), f.source.ID)
+		require.NoError(t, err)
+		require.NoError(t, f.db.SaveLibraryCompare(t.Context(), f.server, []store.CompareSource{{Connection: f.source, Before: before, Titles: titles}}, files, nil, false, f.at, "", nil, ""))
+		var result struct{ Unanswered []list }
+		f.get(t, "/mismatches", &result)
+		require.NotNil(t, result.Unanswered)
+		require.ElementsMatch(t, want, result.Unanswered)
+	}
+	titles, files := []store.ArrTitle{title}, []store.LibraryFile{file}
+	check(nil, nil)
+	check(titles, files)
+	check(titles, nil, list{"Plex", "plex", "Library"})
+	check(nil, files, list{"radarr", "radarr", ""})
+	check(nil, nil, list{"Plex", "plex", "Library"}, list{"radarr", "radarr", ""})
+	check(titles, files)
+	check(titles, nil, list{"Plex", "plex", "Library"})
+	f.server.SelectedLibraries = nil
+	_, err := f.db.UpdateConnection(t.Context(), f.server, nil)
+	require.NoError(t, err)
+	var result struct{ Unanswered []list }
+	f.get(t, "/mismatches", &result)
+	require.Empty(t, result.Unanswered, "a deselected library is no longer compared")
+}
+
 func TestMismatchUnknownToArrHasNoArrKind(t *testing.T) {
 	f := setup(t, "radarr")
 	observation := store.RefreshConfirmation{

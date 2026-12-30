@@ -397,19 +397,19 @@ func catalogAgreement(source store.Connection, title store.ArrTitle, scope *stor
 		}
 		generation, ok := snapshot.Sources[source.ID]
 		wantedFiles := files
-		if title.Removed || !ok || generation != source.ArrGeneration {
+		if title.Removed || !ok || generation != source.ArrGeneration || !snapshot.Answered(source.ID, "") {
 			wantedFiles = nil
 		}
 		agreeing := map[string]evidence.Result{}
 		var matches map[store.ArrFile]string
-		if entry.hasCurrentCatalog(source, catalog.now) && slices.ContainsFunc(info.MediaServers, func(row requestServer) bool {
+		if entry.hasCurrentCatalog(source, "", catalog.now) && slices.ContainsFunc(info.MediaServers, func(row requestServer) bool {
 			return row.ConnectionID == server.ID && row.Status == "unknown"
 		}) {
 			matches = make(map[store.ArrFile]string)
 		}
 		for _, wanted := range wantedFiles {
 			key, eligible := entry.mappedFile(wanted, entry.connection.Libraries)
-			if !eligible {
+			if _, saved := entry.catalog.Sizes[key]; !eligible || !saved && !snapshot.Answered("", key.LibraryID) {
 				continue
 			}
 			previous, visited := agreeing[key.LibraryID]
@@ -444,11 +444,14 @@ func catalogAgreement(source store.Connection, title store.ArrTitle, scope *stor
 		for _, library := range identityLibraries {
 			if slices.Contains(server.SelectedLibraries, library) && statuses[library] == "" {
 				statuses[library] = requestServerPresent
+				if !snapshot.Answered("", library) {
+					statuses[library] = "unknown"
+				}
 			}
 		}
 		libraries := slices.Sorted(maps.Keys(statuses))
 		for _, library := range libraries {
-			identityMatched := slices.Contains(identityLibraries, library)
+			identityMatched := slices.Contains(identityLibraries, library) && snapshot.Answered("", library)
 			if i := slices.IndexFunc(info.MediaServers, func(evidence requestServer) bool {
 				return evidence.ConnectionID == server.ID && (evidence.LibraryID == "" || evidence.LibraryID == library)
 			}); i >= 0 {

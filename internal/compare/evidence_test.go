@@ -48,9 +48,9 @@ func TestComparisonRequiresTwoPositiveSizes(t *testing.T) {
 func TestInconclusiveCompareKeepsOpenDifference(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		f := newCompareFixture(t, []store.ArrTitle{compareMovie(3, "/arr/Movies/Differs", "movie.mkv", 300)}, nil,
-			map[string][]string{"movies": {"movie"}},
-			map[string]store.ArrFile{"movie": {Path: "/media/Movies/Differs/movie.mkv", Size: 299}})
+		f := newCompareFixture(t, []store.ArrTitle{compareMovie(3, "/arr/Movies/Differs", "movie.mkv", 300), otherMovie}, nil,
+			map[string][]string{"movies": {"movie", "other"}},
+			map[string]store.ArrFile{"movie": {Path: "/media/Movies/Differs/movie.mkv", Size: 299}, "other": otherFile})
 		s := f.service()
 		require.NoError(t, s.Tick(ctx))
 		original, err := f.db.RefreshConfirmations(ctx)
@@ -80,7 +80,7 @@ func TestInconclusiveCompareKeepsOpenDifference(t *testing.T) {
 		require.ErrorIs(t, err, store.ErrNotMismatch)
 		require.Empty(t, check(310), "matching evidence resolves the backlog")
 		require.Empty(t, check(0), "inconclusive evidence creates no new work")
-		f.cards["movies"] = nil
+		f.cards["movies"] = []string{"other"}
 		require.NoError(t, s.RequestNow())
 		require.NoError(t, s.Tick(ctx))
 		pending, err := f.db.PendingRefreshes(ctx)
