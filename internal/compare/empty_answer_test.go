@@ -475,6 +475,35 @@ func TestEmptyLibraryKeepsDifferencesOfChangedFiles(t *testing.T) {
 	}
 }
 
+// An arr can still list a file without its size. That settles no difference.
+func TestEmptyLibraryKeepsDifferencesOfUnmeasuredFiles(t *testing.T) {
+	for _, empty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("empty %t", empty), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				one, resized := listedTitle("radarr", 1, "One"), listedTitle("radarr", 2, "Resized")
+				f := newListing(t, "silo", false, []store.ArrTitle{one, resized}, nil)
+				listed := resized
+				listed.Files = []store.ArrFile{{Path: resized.Files[0].Path, Size: 20}}
+				f.put("movies", one, listed)
+				f.compare(t)
+				require.Equal(t, []string{resized.Path}, rowFolders(f.saved(t, "movies", f.radarr).Rows))
+
+				resized.Files = []store.ArrFile{{Path: resized.Files[0].Path}}
+				f.movies = []store.ArrTitle{one, resized}
+				if empty {
+					f.cards["movies"] = nil
+				}
+				for range 2 {
+					f.compare(t)
+					got := f.saved(t, "movies", f.radarr)
+					require.Equal(t, []string{resized.Path}, rowFolders(got.Rows))
+					require.Empty(t, got.Pending)
+				}
+			})
+		})
+	}
+}
+
 // A file the arr no longer has leaves no difference to wait for, whatever else
 // the show still has. A file in a new folder of the show may still be missing.
 func TestEmptyLibraryFollowsTheFilesOfAShow(t *testing.T) {

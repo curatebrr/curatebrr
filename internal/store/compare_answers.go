@@ -126,16 +126,23 @@ func (a CompareAnswers) undecided(r RefreshConfirmation) bool {
 	if !slices.ContainsFunc(r.Expected, silent) {
 		return false
 	}
+	expected, known := map[string]bool{}, make(map[ArrFile]bool, len(r.Title.Files))
+	for _, f := range r.Expected {
+		expected[path.Clean(f.Path)] = true
+	}
+	for _, f := range r.Title.Files {
+		known[f] = true
+	}
 	// The difference ends unless the arr still has its file, or a newer one that
 	// the library did not list.
 	return slices.ContainsFunc(currentFiles(a.sources, r), func(f ArrFile) bool {
 		if !silent(f) {
 			return false
 		}
-		if slices.Contains(r.Expected, f) {
+		if expected[path.Clean(f.Path)] {
 			return true
 		}
-		if slices.Contains(r.Title.Files, f) {
+		if known[f] {
 			return false
 		}
 		size, listed := a.before[CatalogPath{LibraryID: a.library(f), Path: path.Clean(a.server.Mapping.Apply(f.Path))}]
