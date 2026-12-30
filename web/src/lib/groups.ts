@@ -225,9 +225,9 @@ export function groupSequence() {
   return sequence
 }
 
-const missedUpdates = new WeakSet<QueryClient>()
+const pendingUpdates = new WeakMap<QueryClient, "saving" | "recovering">()
 export function waitingForGroups(client: QueryClient) {
-  return missedUpdates.has(client)
+  return pendingUpdates.has(client)
 }
 
 let latestRead: { request: ReturnType<typeof fetchGroups>; saving: boolean }
@@ -244,12 +244,13 @@ export async function readGroups(client: QueryClient, body?: string) {
   })
   while (!result && check !== latestRead) {
     check = latestRead
-    if (check.saving) missedUpdates.add(client)
+    if (check.saving) pendingUpdates.set(client, "saving")
     try {
       result = await check.request
     } catch (error) {
+      if (check.saving && installed !== sequence && !isUnauthorized(error)) pendingUpdates.set(client, "recovering")
       if (check !== latestRead) continue
-      if (installed === sequence) return "recovered"
+      if (installed === sequence) return "superseded"
       if (!check.saving) {
         if (isUnauthorized(error)) throw error
         return
@@ -264,7 +265,7 @@ async function fetchGroups(
   client: QueryClient,
   body?: string
 ): Promise<"changed" | "unchanged" | "recovered" | "superseded" | undefined> {
-  const recovering = waitingForGroups(client)
+  const recovering = pendingUpdates.get(client) === "recovering"
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -290,9 +291,10 @@ async function fetchGroups(
 export function installGroups(client: QueryClient, data: GroupResponse) {
   installed = ++sequence
   const old = client.getQueryData<GroupResponse>(groupKey)
-  const missed = missedUpdates.delete(client)
+  const pending = pendingUpdates.get(client)
+  pendingUpdates.delete(client)
   if (old && readinessKey(old) === readinessKey(data)) {
-    if (!missed) return "unchanged"
+    if (pending !== "recovering") return "unchanged"
     const streams = liveQueries(data, "streams")
     const messages = liveQueries(data, "message")
     void client.invalidateQueries({ predicate: q => streams(q.queryKey) || messages(q.queryKey) })
