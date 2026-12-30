@@ -3580,3 +3580,65 @@ test.each([true, false])("reconnect catches up on streams across a save (save ch
   expect(reads()).toBe(before + 1)
   expect(sources).toHaveLength(1)
 })
+
+test.each([
+  { name: "no save" },
+  { name: "a successful save", status: 200 },
+  { name: "a conflict", status: 409, error: "Settings changed elsewhere" },
+  { name: "an outage", status: 503, error: "Could not load group settings" },
+  { name: "Playback paused elsewhere", status: 409, error: "Settings changed elsewhere", paused: true },
+])("Playing catches up on reconnect with $name", async ({ status, error, paused }) => {
+  const sources = mockLiveUpdates()
+  const pending: (() => void)[] = []
+  let reconnecting = false
+  const { requests } = serve(async (path, init) => {
+    if (path === "/api/connections") return []
+    if (!reconnecting) return
+    if (path === "/api/streams") return { items: [], servers: [], count: 1 }
+    if (path !== "/api/groups") return
+    if (init?.method === "PUT") {
+      await new Promise<void>(resolve => pending.push(resolve))
+      if (error) return new Response(null, { status })
+    } else if (!pending.length) {
+      await new Promise<void>(resolve => pending.push(resolve))
+    } else if (paused) {
+      const current = structuredClone(workspaceGroups)
+      current.resolved.groups.playback.state = "off"
+      return Response.json(current, { headers: { "Curatebrr-Sources": browserSources } })
+    }
+  }, "/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Manage groups" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  const feed = sources[0]
+  const streams = () => requests.filter(r => r.path === "/api/streams").length
+  await act(async () => {
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  const before = streams()
+  reconnecting = true
+  await act(async () => {
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  if (status) await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Save changes" })))
+  await act(async () => {
+    feed.dispatchEvent(new Event("streams"))
+    pending[0]()
+  })
+  if (status) {
+    expect(streams()).toBe(before)
+    await act(async () => pending[1]())
+  }
+  if (error) {
+    expect((await dialog.findByRole("alert")).textContent).toContain(error)
+    expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+  }
+  expect(requests.filter(r => r.method === "PUT")).toHaveLength(status ? 1 : 0)
+  expect(streams() - before).toBe(paused ? 0 : 1)
+  if (status === 200) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  else fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
+  if (paused) expect(screen.queryByRole("link", { name: /^Playing/ })).toBeNull()
+  else await screen.findByRole("link", { name: "Playing, 1 stream now" })
+})
