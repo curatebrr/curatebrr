@@ -25,6 +25,15 @@ const (
 
 func confirmed(t *testing.T, kind string) *confirmedTitle {
 	t.Helper()
+	return delivered(t, kind, func(r *store.RefreshConfirmation, at time.Time) {
+		r.Seen = r.Title.Files
+		r.MarkConfirmed(at)
+	})
+}
+
+// delivered records a refresh for the title's two files and its last pass.
+func delivered(t *testing.T, kind string, pass func(*store.RefreshConfirmation, time.Time)) *confirmedTitle {
+	t.Helper()
 	ctx := t.Context()
 	f := &confirmedTitle{fixture: setup(t, "radarr")}
 	f.at = f.db.RequestTime()
@@ -44,8 +53,7 @@ func confirmed(t *testing.T, kind string) *confirmedTitle {
 	targets, err := f.db.RefreshTargets(ctx, f.server, f.title.Path, pending)
 	require.NoError(t, err)
 	require.Len(t, targets, 1)
-	targets[0].Seen = f.title.Files
-	targets[0].MarkConfirmed(f.at.Add(time.Minute).UTC())
+	pass(&targets[0], f.at.Add(time.Minute).UTC())
 	require.NoError(t, f.db.RecordRefreshSent(ctx, f.server, targets, f.at, false))
 	require.NoError(t, f.db.CompleteRefresh(ctx, pending, []store.Connection{f.server}))
 	return f
