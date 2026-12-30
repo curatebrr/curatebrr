@@ -3662,6 +3662,7 @@ test.each([
     }
     expect(streams()).toBe(before)
     await act(async () => router.navigate({ to: "/activity" }))
+    expect(streams()).toBe(before + 1)
     await act(async () => pending[2]())
     if (retry) await act(async () => pending[4]())
   }

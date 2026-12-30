@@ -221,6 +221,7 @@ export function readinessKey(data: GroupResponse) {
 
 let sequence = 0
 let installed = 0
+let lastRecovery = 0
 export function groupSequence() {
   return sequence
 }
@@ -244,7 +245,7 @@ export async function readGroups(client: QueryClient, body?: string) {
   })
   while (!result && check !== latestRead) {
     check = latestRead
-    if (check.saving) pendingUpdates.set(client, "saving")
+    if (check.saving && !waitingForGroups(client)) pendingUpdates.set(client, "saving")
     try {
       result = await check.request
     } catch (error) {
@@ -265,7 +266,6 @@ async function fetchGroups(
   client: QueryClient,
   body?: string
 ): Promise<"changed" | "unchanged" | "recovered" | "superseded" | undefined> {
-  const recovering = pendingUpdates.get(client) === "recovering"
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -285,7 +285,7 @@ async function fetchGroups(
   } catch (error) {
     if (body || started === sequence) throw error
   }
-  if (installed === sequence) return recovering ? "recovered" : "superseded"
+  if (installed === sequence) return lastRecovery > started ? "recovered" : "superseded"
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
@@ -293,6 +293,7 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
   const old = client.getQueryData<GroupResponse>(groupKey)
   const pending = pendingUpdates.get(client)
   pendingUpdates.delete(client)
+  if (pending === "recovering") lastRecovery = installed
   if (old && readinessKey(old) === readinessKey(data)) {
     if (pending !== "recovering") return "unchanged"
     const streams = liveQueries(data, "streams")
