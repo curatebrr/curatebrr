@@ -240,7 +240,7 @@ const receiptColumns = `f.record, CASE WHEN h.server_id IS NOT NULL THEN f.state
 const receiptJoin = `
      LEFT JOIN refresh_confirmations f ON f.server_id=? AND f.server_revision=?
        AND f.connection_id=t.connection_id AND f.folder=t.folder AND f.title_id=t.title_id
-       AND f.target_revision=t.revision
+       AND f.target_revision IN (t.revision, '` + retiredRevision + `' || t.revision)
      LEFT JOIN refresh_held h ON h.server_id=f.server_id AND h.folder=t.folder`
 
 // Start with the configured arrs. CROSS JOIN keeps SQLite on the
@@ -511,7 +511,7 @@ func (s *Store) RecordRefreshSent(ctx context.Context, server Connection, record
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		if targetRevision == r.TargetRevision && serverRevision == r.ServerRevision {
+		if strings.TrimPrefix(targetRevision, retiredRevision) == r.TargetRevision && serverRevision == r.ServerRevision {
 			// A reserved retry starts a pass over the files captured for
 			// this delivery. The original receipt only describes the click.
 			if state != ConfirmationPending && !r.cancelled(state, previous) {
