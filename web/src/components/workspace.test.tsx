@@ -3580,3 +3580,174 @@ test.each([true, false])("reconnect catches up on streams across a save (save ch
   expect(reads()).toBe(before + 1)
   expect(sources).toHaveLength(1)
 })
+
+test.each([200, 503])("a successful save during reconnect gets HTTP %i reading current settings", async status => {
+  const sources = mockLiveUpdates()
+  const pending: (() => void)[] = []
+  let hold = false
+  const { requests } = serve(async path => {
+    if (path === "/api/connections") return []
+    if (path !== "/api/groups" || !hold) return
+    if (pending.length < 3) await new Promise<void>(resolve => pending.push(resolve))
+    else if (status === 503) return new Response(null, { status })
+  }, "/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Manage groups" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  const feed = sources[0]
+  hold = true
+  await act(async () => {
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Save changes" })))
+  await act(async () => pending[0]())
+  await act(async () => {
+    feed.dispatchEvent(new Event("groups"))
+  })
+  await act(async () => pending[1]())
+  await act(async () => pending[2]())
+  if (status === 503) {
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load group settings")
+    expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+  } else await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(requests.filter(r => r.method === "PUT")).toHaveLength(1)
+})
+
+test.each([
+  { name: "no save" },
+  { name: "a successful save", status: 200 },
+  { name: "navigation before the save succeeds", status: 200, navigate: true },
+  { name: "a conflict", status: 409, error: "Settings changed elsewhere" },
+  { name: "an outage", status: 503, error: "Could not load group settings" },
+  { name: "a longer outage", status: 503, error: "Could not load group settings", unavailable: true },
+  { name: "overlapping settings reads", status: 409, error: "Settings changed elsewhere", overlap: true },
+  { name: "events during an outage", status: 409, error: "Settings changed elsewhere", events: true },
+  { name: "a pause during an outage", status: 503, error: "Could not load group settings", events: true, paused: true },
+  { name: "navigation after an outage", status: 503, unavailable: true, navigate: true },
+  { name: "navigation before the save fails", status: 409, navigate: true },
+  { name: "a groups event before failure and navigation", status: 409, navigate: true, lateRead: true },
+  { name: "a manual retry before navigation", status: 503, navigate: true, lateRead: true, retry: true },
+  {
+    name: "a new stream after navigation recovers settings",
+    status: 409,
+    navigate: true,
+    lateRead: true,
+    newStream: true,
+  },
+  { name: "Playback paused elsewhere", status: 409, error: "Settings changed elsewhere", paused: true },
+])("Playing catches up on reconnect with $name", async scenario => {
+  const { status, error, paused, unavailable, navigate, events, overlap, lateRead, retry } = scenario
+  const sources = mockLiveUpdates()
+  const pending: (() => void)[] = []
+  let reconnecting = false
+  let count = 1
+  let outage = unavailable || events || overlap
+  const { requests, router } = serve(async (path, init) => {
+    if (path === "/api/connections") return []
+    if (!reconnecting) return
+    if (path === "/api/streams") return { items: [], servers: [], count }
+    if (path !== "/api/groups") return
+    if (init?.method === "PUT") {
+      await new Promise<void>(resolve => pending.push(resolve))
+      if (status !== 200) return new Response(null, { status })
+    } else if (!pending.length || lateRead) {
+      await new Promise<void>(resolve => pending.push(resolve))
+    } else if (outage) {
+      if (overlap && pending.length === 2) await new Promise<void>(resolve => pending.push(resolve))
+      return new Response(null, { status: 503 })
+    } else if (paused) {
+      const current = structuredClone(workspaceGroups)
+      current.resolved.groups.playback.state = "off"
+      return Response.json(current, { headers: { "Curatebrr-Sources": browserSources } })
+    }
+  }, "/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Manage groups" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  const feed = sources[0]
+  const streams = () => requests.filter(r => r.path === "/api/streams").length
+  await act(async () => {
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  const before = streams()
+  reconnecting = true
+  await act(async () => {
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  if (status) await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Save changes" })))
+  await act(async () => {
+    feed.dispatchEvent(new Event("streams"))
+    pending[0]()
+  })
+  if (status) {
+    expect(streams()).toBe(before)
+    if (lateRead && !retry)
+      await act(async () => {
+        feed.dispatchEvent(new Event("groups"))
+      })
+    if (navigate && !outage && !lateRead) await act(async () => router.navigate({ to: "/activity" }))
+    await act(async () => pending[1]())
+  }
+  if (lateRead) {
+    await dialog.findByRole("alert")
+    expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+    if (retry) {
+      await act(async () => {
+        window.dispatchEvent(new Event("online"))
+      })
+      await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Save changes" })))
+      await act(async () => pending[3]())
+    }
+    expect(streams()).toBe(before)
+    await act(async () => router.navigate({ to: "/activity" }))
+    expect(streams()).toBe(before + 1)
+    if (scenario.newStream) {
+      count = 2
+      await act(async () => {
+        feed.dispatchEvent(new Event("streams"))
+      })
+      await screen.findByRole("link", { name: "Playing, 2 streams now" })
+    }
+    await act(async () => pending[2]())
+    if (retry) await act(async () => pending[4]())
+  }
+  if (outage) {
+    await dialog.findByRole("alert")
+    if (overlap) {
+      await act(async () => {
+        feed.dispatchEvent(new Event("groups"))
+      })
+      await act(async () => pending[2]())
+      expect(screen.getByRole("dialog")).toBeTruthy()
+    }
+    if (events) {
+      await act(async () => feed.onmessage?.())
+      await act(async () => {
+        feed.dispatchEvent(new Event("streams"))
+      })
+      expect(screen.getByRole("dialog")).toBeTruthy()
+      expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+    }
+    expect(streams()).toBe(before)
+    outage = false
+    if (navigate) await act(async () => router.navigate({ to: "/activity" }))
+    else
+      await act(async () => {
+        feed.dispatchEvent(new Event(events ? "streams" : "groups"))
+      })
+  }
+  if (error) {
+    expect((await dialog.findByRole("alert")).textContent).toContain(error)
+    expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+  }
+  expect(requests.filter(r => r.method === "PUT")).toHaveLength(retry ? 2 : status ? 1 : 0)
+  expect(streams() - before).toBe(paused ? 0 : scenario.newStream ? 2 : 1)
+  if (status === 200 || navigate) await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  else fireEvent.click(dialog.getByRole("button", { name: "Cancel" }))
+  if (paused) expect(screen.queryByRole("link", { name: /^Playing/ })).toBeNull()
+  else
+    await screen.findByRole("link", { name: scenario.newStream ? "Playing, 2 streams now" : "Playing, 1 stream now" })
+})

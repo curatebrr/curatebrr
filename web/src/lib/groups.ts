@@ -2,7 +2,7 @@ import { hashKey, type QueryClient } from "@tanstack/react-query"
 import { createContext, useContext } from "react"
 import { z } from "zod"
 import { appBase, appPath } from "@/lib/app-path"
-import { AuthRequestError } from "@/lib/auth-error"
+import { AuthRequestError, isUnauthorized } from "@/lib/auth-error"
 import { sourceUpdate } from "@/lib/outside-sources"
 
 const group = z.enum(["requests", "playback", "refreshes"])
@@ -225,20 +225,43 @@ export function groupSequence() {
   return sequence
 }
 
-let latestRead: ReturnType<typeof fetchGroups>
+const lastRecovery = new WeakMap<QueryClient, number>()
+export function groupRecovery(client: QueryClient) {
+  return lastRecovery.get(client) ?? 0
+}
+
+const pendingUpdates = new WeakMap<QueryClient, "saving" | "recovering">()
+export function waitingForGroups(client: QueryClient) {
+  return pendingUpdates.has(client)
+}
+
+let latestRead: { request: ReturnType<typeof fetchGroups>; saving: boolean }
 function startRead(client: QueryClient, body?: string) {
-  latestRead = fetchGroups(client, body)
+  latestRead = { request: fetchGroups(client, body), saving: !!body }
   return latestRead
 }
 
 export async function readGroups(client: QueryClient, body?: string) {
-  // A reconnect can lose its turn to a save. Wait for the newer result
-  // before releasing held events, without starting a competing read.
   let check = startRead(client, body)
-  let result = await check
+  let result = await check.request.catch(error => {
+    if (body || !waitingForGroups(client) || isUnauthorized(error)) throw error
+    return undefined
+  })
   while (!result && check !== latestRead) {
     check = latestRead
-    result = await check.catch(() => undefined)
+    if (check.saving && !waitingForGroups(client)) pendingUpdates.set(client, "saving")
+    try {
+      result = await check.request
+    } catch (error) {
+      if (check.saving && installed !== sequence && !isUnauthorized(error)) pendingUpdates.set(client, "recovering")
+      if (check !== latestRead) continue
+      if (installed === sequence) return "superseded"
+      if (!check.saving) {
+        if (isUnauthorized(error)) throw error
+        return
+      }
+      if (!isUnauthorized(error)) startRead(client)
+    }
   }
   return result
 }
@@ -246,7 +269,7 @@ export async function readGroups(client: QueryClient, body?: string) {
 async function fetchGroups(
   client: QueryClient,
   body?: string
-): Promise<"changed" | "unchanged" | "superseded" | undefined> {
+): Promise<"changed" | "unchanged" | "recovered" | "superseded" | undefined> {
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -266,15 +289,22 @@ async function fetchGroups(
   } catch (error) {
     if (body || started === sequence) throw error
   }
-  // Navigation can install newer settings during a tab return. Resume only
-  // once the latest settings are known, never on a still-pending read.
   if (installed === sequence) return "superseded"
 }
 
 export function installGroups(client: QueryClient, data: GroupResponse) {
   installed = ++sequence
   const old = client.getQueryData<GroupResponse>(groupKey)
-  if (old && readinessKey(old) === readinessKey(data)) return "unchanged"
+  const pending = pendingUpdates.get(client)
+  pendingUpdates.delete(client)
+  if (pending === "recovering") lastRecovery.set(client, installed)
+  if (old && readinessKey(old) === readinessKey(data)) {
+    if (pending !== "recovering") return "unchanged"
+    const streams = liveQueries(data, "streams")
+    const messages = liveQueries(data, "message")
+    void client.invalidateQueries({ predicate: q => streams(q.queryKey) || messages(q.queryKey) })
+    return "recovered"
+  }
   if (old)
     client.removeQueries({
       predicate: q => q.queryKey[0] !== "auth" && q.queryKey[0] !== "groups" && q.queryKey[1] !== "connections",
@@ -284,13 +314,12 @@ export function installGroups(client: QueryClient, data: GroupResponse) {
 }
 
 export async function refreshGroups(client: QueryClient): Promise<string | undefined> {
-  // A concurrent event can supersede the read after a connection write.
-  // Recheck if its settings are still pending. Never repeat the write.
-  if (!(await startRead(client))) return refreshGroups(client)
+  if (!(await startRead(client).request)) return refreshGroups(client)
   notify()
   return client.getQueryData<GroupResponse>(groupKey)?.version
 }
 export async function saveGroups(settings: Settings, version: string, client: QueryClient) {
-  await readGroups(client, JSON.stringify({ settings, version }))
+  const result = await readGroups(client, JSON.stringify({ settings, version }))
+  if (!result) throw new Error("Could not load group settings.")
   notify()
 }

@@ -43,6 +43,21 @@ test("a late read cannot undo a newer owner view even when the newer view was un
   expect(outsideSources().allows("tmdbImages")).toBe(false)
 })
 
+test("a waiting settings reader receives its own error when the recovery read is unauthorized", async () => {
+  const client = new QueryClient()
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response(false))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: 401 }))
+  vi.stubGlobal("fetch", fetch)
+  const reading = readGroups(client)
+  const saving = readGroups(client, JSON.stringify({ settings: radarr(false).settings, version: "saved" }))
+  await expect(saving).rejects.toThrow("Settings changed elsewhere")
+  await expect(reading).rejects.toMatchObject({ status: 401 })
+  expect(fetch.mock.calls.map(([, init]) => init.method ?? "GET")).toEqual(["GET", "PUT", "GET"])
+})
+
 test("a group response cannot reopen artwork after a newer catalog response disabled it", async () => {
   const client = new QueryClient()
   let finish!: (response: Response) => void

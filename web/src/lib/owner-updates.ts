@@ -4,7 +4,9 @@ import { appPath } from "@/lib/app-path"
 import {
   features,
   groupKey,
+  groupRecovery,
   liveQueries,
+  waitingForGroups,
   watchGroups,
   type GroupResponse,
   type WorkspaceScreen,
@@ -51,15 +53,15 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       fallback = window.setTimeout(() => setReady(true), 400)
       let opened = false
       let greeting = false
-      let checking: ReturnType<typeof sync> | undefined
-      // A groups event can supersede a reconnect check. Only the newest
-      // check can release held events and refresh the current screen.
+      let checking: { recovery: number } | undefined
+      const catchingUp = () => checking && checking.recovery === groupRecovery(client)
       async function catchUp() {
-        const check = sync()
+        const check = { recovery: groupRecovery(client) }
         checking = check
-        const result = await check
+        const result = await sync()
         if (source !== feed || checking !== check) return
         checking = undefined
+        if (check.recovery !== groupRecovery(client)) return
         if (result === "unchanged" || result === "superseded") {
           refresh("streams")
           refresh("message")
@@ -93,14 +95,17 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       }
       feed.addEventListener("groups", () => {
         if (source !== feed) return
-        if (checking) void catchUp()
+        if (catchingUp()) void catchUp()
         else void sync()
       })
-      feed.addEventListener("streams", () => {
-        if (source === feed && !checking) refresh("streams")
-      })
+      function update(event: "streams" | "message") {
+        if (source !== feed || catchingUp()) return
+        if (waitingForGroups(client)) void catchUp()
+        else refresh(event)
+      }
+      feed.addEventListener("streams", () => update("streams"))
       feed.onmessage = () => {
-        if (source === feed && !greeting && !checking) refresh("message")
+        if (!greeting) update("message")
         greeting = false
       }
     }
@@ -108,7 +113,6 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       if (suspended) return
       const result = await sync()
       if (!result || suspended) return
-      // A save broadcast can follow the same version on the event stream.
       if (!saved && result === "unchanged") void client.refetchQueries({ type: "active", stale: true })
       connect()
     }
