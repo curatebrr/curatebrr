@@ -3,6 +3,7 @@ import { createMemoryHistory, RouterProvider } from "@tanstack/react-router"
 import { act, fireEvent, render, screen, within, waitFor } from "@testing-library/react"
 import { afterEach, expect, test, vi } from "vitest"
 import { createAppRouter } from "@/router"
+import { ownerGroups } from "@/test/groups"
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -192,6 +193,93 @@ test("requester sign-out releases private reads before resetting the cache", asy
       .getAll()
       .filter(query => query.queryKey.includes("alex"))
   ).toEqual([])
+})
+
+test.each(["alex", "blair"])("a session for %s that returns during sign-out opens only their requests", async name => {
+  const { calls, client, revisit } = await visit("pending")
+  fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" })
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  const serve = window.fetch
+  const checks: ((username: string) => void)[] = []
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+    if (path !== "/auth/status") return serve(path, init)
+    return new Promise<Response>(resolve => {
+      checks.push(username =>
+        resolve(
+          Response.json({
+            authenticated: true,
+            setupRequired: false,
+            requester: { username, movies: true, tv: false },
+          })
+        )
+      )
+    })
+  })
+  const answer = (check: number, username: string) =>
+    act(async () => {
+      checks[check](username)
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+  revisit(false)
+  await waitFor(() => expect(checks).toHaveLength(1))
+  fireEvent.click(screen.getByRole("button", { name: "Sign out" }))
+  await waitFor(() => expect(checks).toHaveLength(2))
+  calls.length = 0
+  await answer(0, "alex")
+  expect(document.body.textContent).toBe("Closing session…")
+  await answer(1, name)
+  expect(document.body.textContent).toBe("Closing session…")
+  expect(calls).toEqual([])
+  await answer(2, name)
+  await screen.findByRole("heading", { name: "Discover" })
+  expect(screen.getByRole("banner").textContent).toContain(name)
+  expect(checks).toHaveLength(3)
+  const cached = JSON.stringify(
+    client
+      .getQueryCache()
+      .getAll()
+      .map(query => [query.queryKey, query.state.data])
+  )
+  if (name !== "alex") expect(document.body.textContent + cached).not.toContain("alex")
+})
+
+test("a requester session that returns when the owner signs out opens no owner screen", async () => {
+  const calls: string[] = []
+  let owner = true
+  vi.stubGlobal("fetch", async (input: string) => {
+    const path = input.split("?")[0]
+    calls.push(path)
+    if (path === "/auth/status")
+      return Response.json({
+        authenticated: true,
+        setupRequired: false,
+        ...(owner ? { groups: ownerGroups() } : { requester: { username: "blair", movies: true, tv: false } }),
+      })
+    if (path === "/api/auth/me") return Response.json({ username: "the-owner" })
+    if (path === "/api/auth/sign-out") {
+      owner = false
+      return new Response(null, { status: 204 })
+    }
+    if (path === "/api/household/screens")
+      return Response.json({ paused: false, discover: false, downloads: false, movies: true, tv: false })
+    if (path === "/api/household/requests") return Response.json([])
+    return Response.json({}, { status: 503 })
+  })
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const router = createAppRouter(createMemoryHistory({ initialEntries: ["/account"] }), client)
+  render(
+    <QueryClientProvider client={client}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>
+  )
+  await screen.findByText("Signed in as the-owner.")
+  fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0])
+  await screen.findByRole("navigation", { name: "Household navigation" })
+  expect(router.state.location.href).toBe("/household")
+  expect(document.body.textContent).toContain("blair")
+  expect(document.body.textContent).not.toContain("the-owner")
+  const after = calls.slice(calls.indexOf("/api/auth/sign-out") + 1)
+  expect(after.filter(path => !path.startsWith("/api/household/") && path !== "/auth/status")).toEqual([])
 })
 
 test("returning to paused household requests checks the session and private screens only", async () => {

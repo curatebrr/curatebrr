@@ -44,9 +44,9 @@ export const authStatusOptions = queryOptions({
   queryKey: ["auth", "status"],
   queryFn: async () => {
     // Several route loads can share one request, including loads after a groups refresh.
-    const started = groupSequence()
+    const started = { groupSequence: groupSequence(), sessionSequence: sequence }
     const status = statusSchema.parse(await (await request("/auth/status")).json())
-    return { ...status, groupSequence: started }
+    return { ...status, ...started }
   },
   staleTime: 0,
   retry: false,
@@ -81,6 +81,13 @@ export type RequesterSession = NonNullable<z.infer<typeof statusSchema>["request
 let sessionChannel: BroadcastChannel | undefined
 
 const sessionChanges = new EventTarget()
+let sequence = 0
+export const sessionSequence = () => sequence
+
+function changeSession() {
+  sequence++
+  sessionChanges.dispatchEvent(new Event("change"))
+}
 
 export function onSessionChange(release: () => void) {
   sessionChanges.addEventListener("change", release)
@@ -88,13 +95,13 @@ export function onSessionChange(release: () => void) {
 }
 
 export function announceSessionChange() {
-  sessionChanges.dispatchEvent(new Event("change"))
+  changeSession()
   sessionChannel?.postMessage("changed")
 }
 
 export function watchSessionChanges(reset: () => void) {
   const changed = () => {
-    sessionChanges.dispatchEvent(new Event("change"))
+    changeSession()
     reset()
   }
   if (window.BroadcastChannel) {

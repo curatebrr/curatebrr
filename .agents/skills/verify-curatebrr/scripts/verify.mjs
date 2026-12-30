@@ -895,9 +895,11 @@ async function drive() {
     const capture = async (label, expected, locator, mask = []) => {
       const file = path.join(evidence, `${String(report.captures.length + 1).padStart(2, "0")}-${label}.png`)
       await (locator ? locator.screenshot({ path: file, mask }) : page.screenshot({ path: file, fullPage: true, mask }))
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > innerWidth)
-      if (overflow) report.warnings.push(`${label}: horizontal overflow at ${page.viewportSize().width}px`)
-      report.captures.push({ file: path.relative(ROOT, file), viewport: page.viewportSize(), expected })
+      const shown = locator ? locator.page() : page
+      const viewport = shown.viewportSize()
+      const overflow = await shown.evaluate(() => document.documentElement.scrollWidth > innerWidth)
+      if (overflow) report.warnings.push(`${label}: horizontal overflow at ${viewport.width}px`)
+      report.captures.push({ file: path.relative(ROOT, file), viewport, expected })
     }
     const navigate = async label => {
       const phone = page.viewportSize().width < 651

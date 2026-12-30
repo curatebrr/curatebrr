@@ -195,6 +195,7 @@ If an earlier `start` or instance died (crash, killed terminal, interrupted seed
 - `journeys/routing.mjs` checks saved routes and collection previews. Use a fresh `start --tmdb` for each run. Repeat with `MISSING_SEQUEL_POSTER=1 node "$V" drive routing` to exercise the poster fallback.
 - For worker shutdown run `node "$V" start --quiet-period 400ms`, then `doctor`, `fixture managed-title`, `drive shutdown`, `doctor` and `stop`. Check SIGTERM and two restarts with pending work, a held retry, active playback and open events.
 - `journeys/setup-and-session.mjs` checks incomplete, disabled and unavailable pages, and the return path after a session expires, at three widths on a fresh seed.
+- `journeys/sign-out.mjs` checks where signing out ends at three widths: sign-in, an outage, and a session for the same or a different person that returns while the page says Closing session.
 - `journeys/runtime.mjs` checks group and option gates, per-connection choices and a clean restart after a mid-call pause.
 - `journeys/mismatches-refresh.mjs`: rejected refresh, one targeted Silo scan, read-only Check now.
 - `journeys/report-only-miss.mjs`: a confirmed file that disappears and returns in Report only, with no refresh sent; run `fixture digest-native-links` first on a fresh seed.

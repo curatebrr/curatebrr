@@ -36,7 +36,7 @@ import { flushSync } from "react-dom"
 import { useOwnerUpdates, watchOwnerGroups } from "@/lib/owner-updates"
 import { Workspace } from "@/components/workspace"
 import { AuthLayout } from "@/components/auth-layout"
-import { authStatusOptions, onSessionChange, signInReturnTo } from "@/lib/auth"
+import { authStatusOptions, onSessionChange, sessionSequence, signInReturnTo } from "@/lib/auth"
 import { isUnauthorized } from "@/lib/auth-error"
 import { useSessionExpired } from "@/lib/ui-hooks"
 import { appBase, appPath } from "@/lib/app-path"
@@ -57,10 +57,11 @@ const rootRoute = createRootRouteWithContext<{
   beforeLoad: async ({ context, location }) => {
     const read = context.readStatus()
     const status = await read.status
+    const session = status.sessionSequence
     if (status.authenticated && status.requester) {
       if (location.pathname !== "/household" || location.searchStr || location.hash)
         throw redirect({ to: "/household", replace: true, search: {}, hash: "" })
-      return { requester: status.requester }
+      return { session, requester: status.requester }
     }
     if (status.authenticated && location.pathname === "/household") throw redirect({ to: "/", replace: true })
     if (status.setupRequired && location.pathname !== "/setup") throw redirect({ to: "/setup", replace: true })
@@ -77,7 +78,7 @@ const rootRoute = createRootRouteWithContext<{
     const access = features(groups)
     if (groups && !groups.setupPending && location.pathname === "/" && !location.searchStr && access.landing !== "/")
       throw redirect({ to: access.landing, replace: true })
-    return { startup: read.startup, groups }
+    return { session, startup: read.startup, groups }
   },
   pendingComponent: () => createElement(AuthLayout, { title: "Checking sign-in", description: "Please wait." }),
   errorComponent: ({ error }) =>
@@ -100,11 +101,12 @@ const Household = lazy(async () => ({ default: (await import("@/components/house
 const closingSession = createElement("div", { className: "boot", role: "status" }, "Closing session…")
 
 function SignedInView({ children }: { children?: ReactNode }) {
-  const [leaving, setLeaving] = useState(false)
+  const checked = rootRoute.useRouteContext({ select: context => ("session" in context ? context.session : undefined) })
+  const [session, setSession] = useState(sessionSequence)
   const signingIn = useRouterState({ select: state => state.location.pathname === "/sign-in" })
   // Disconnect the feed and query observers before a local or cross-tab session change clears the cache.
-  useLayoutEffect(() => onSessionChange(() => flushSync(() => setLeaving(true))), [])
-  return leaving || signingIn ? closingSession : children
+  useLayoutEffect(() => onSessionChange(() => flushSync(() => setSession(sessionSequence()))), [])
+  return checked !== session || signingIn ? closingSession : children
 }
 
 function HouseholdPage() {
