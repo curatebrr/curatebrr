@@ -3581,6 +3581,39 @@ test.each([true, false])("reconnect catches up on streams across a save (save ch
   expect(sources).toHaveLength(1)
 })
 
+test.each([200, 503])("a successful save during reconnect gets HTTP %i reading current settings", async status => {
+  const sources = mockLiveUpdates()
+  const pending: (() => void)[] = []
+  let hold = false
+  const { requests } = serve(async path => {
+    if (path === "/api/connections") return []
+    if (path !== "/api/groups" || !hold) return
+    if (pending.length < 3) await new Promise<void>(resolve => pending.push(resolve))
+    else if (status === 503) return new Response(null, { status })
+  }, "/connections")
+  fireEvent.click(await screen.findByRole("button", { name: "Manage groups" }))
+  const dialog = within(await screen.findByRole("dialog"))
+  const feed = sources[0]
+  hold = true
+  await act(async () => {
+    feed.onerror?.()
+    feed.onopen?.()
+    feed.onmessage?.()
+  })
+  await act(async () => fireEvent.click(dialog.getByRole("button", { name: "Save changes" })))
+  await act(async () => pending[0]())
+  await act(async () => {
+    feed.dispatchEvent(new Event("groups"))
+  })
+  await act(async () => pending[1]())
+  await act(async () => pending[2]())
+  if (status === 503) {
+    expect((await screen.findByRole("alert")).textContent).toContain("Could not load group settings")
+    expect(dialog.getByRole("button", { name: "Reload" })).toBeTruthy()
+  } else await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+  expect(requests.filter(r => r.method === "PUT")).toHaveLength(1)
+})
+
 test.each([
   { name: "no save" },
   { name: "a successful save", status: 200 },
