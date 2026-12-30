@@ -80,6 +80,12 @@ func TestComparisonClearsEachFoundSeason(t *testing.T) {
 }
 
 func TestComparisonKeepsMissNewerThanItsRead(t *testing.T) {
+	for name, passStart := range map[string]time.Duration{"earlier pass": -time.Second, "simultaneous pass": 0, "later pass": time.Second} {
+		t.Run(name, func(t *testing.T) { keepsNewerMiss(t, passStart) })
+	}
+}
+
+func keepsNewerMiss(t *testing.T, passStart time.Duration) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		movie := compareMovie(1, "/arr/Movies/One", "one.mkv", 10)
@@ -101,9 +107,8 @@ func TestComparisonKeepsMissNewerThanItsRead(t *testing.T) {
 		service.transport = rateLimitTransport(func(r *http.Request) (*http.Response, error) {
 			read = read || r.URL.Path == "/api/v2/catalog/items/one"
 			if read && !missed && r.URL.Query().Get("library_id") == "tv" {
-				f.now = f.now.Add(time.Second)
 				next := passes[0]
-				next.State, next.Difference, next.FinishedAt = store.ConfirmationMismatch, store.ProvenMissing, f.now.UTC()
+				next.State, next.Difference, next.FinishedAt = store.ConfirmationMismatch, store.ProvenMissing, f.now.Add(passStart).UTC()
 				saved, err := f.db.AdvanceConfirmation(ctx, passes[0], next)
 				require.NoError(t, err)
 				require.True(t, saved)

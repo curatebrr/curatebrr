@@ -36,8 +36,8 @@ type CompareSource struct {
 	// Before is the stored inventory captured before the live catalog read.
 	// A concurrent ingestion write invalidates this comparison.
 	Before []ArrTitle
-	// StartedAt precedes every read of this comparison. A later miss is newer.
-	StartedAt time.Time
+	// Misses are the DispatchedMisses captured before the live reads.
+	Misses map[string]bool
 	// Inconclusive maps current arr files to server paths by title for unresolved sizes.
 	Inconclusive map[int64]map[ArrFile]string
 }
@@ -626,7 +626,7 @@ func compareConfirmations(ctx context.Context, tx *sql.Tx, server Connection, co
 				r = *r.Earlier
 			}
 		}
-		if r.Origin == "" && state == ConfirmationMismatch && !r.Superseded && !current[key] &&
+		if r.Origin == "" && state == ConfirmationMismatch && !r.Superseded && !current[key] && knownMiss(compared, r.ConnectionID, data) &&
 			!unavailableCompareTitle(sources, r.ConnectionID, r.TitleID, r.Folder) {
 			missed = append(missed, r)
 		}
@@ -768,6 +768,30 @@ func (r RefreshConfirmation) settleConfirmation(server Connection, catalog Confi
 	return earlier, true
 }
 
+// DispatchedMisses returns the exact records of a server's misses after a refresh.
+// SaveLibraryCompare settles only records its caller read before the catalogs.
+func (s *Store) DispatchedMisses(ctx context.Context, serverID, connectionID string) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT record FROM refresh_confirmations
+	 WHERE server_id = ? AND connection_id = ? AND origin = '' AND state = 'mismatch'`, serverID, connectionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	misses := map[string]bool{}
+	for rows.Next() {
+		var record string
+		if err := rows.Scan(&record); err != nil {
+			return nil, err
+		}
+		misses[record] = true
+	}
+	return misses, rows.Err()
+}
+
+func knownMiss(compared []CompareSource, connectionID, record string) bool {
+	return slices.ContainsFunc(compared, func(s CompareSource) bool { return s.Connection.ID == connectionID && s.Misses[record] })
+}
+
 func settleMiss(ctx context.Context, tx *sql.Tx, server Connection, compared []CompareSource, catalog ConfirmationCatalog, r RefreshConfirmation, at time.Time) error {
 	var target, encoded string
 	err := tx.QueryRowContext(ctx, `SELECT revision,absent FROM refresh_targets WHERE connection_id = ? AND folder = ? AND title_id = ?`,
@@ -846,7 +870,7 @@ func (r RefreshConfirmation) inconclusive(server Connection) bool {
 
 func currentFiles(compared []CompareSource, r RefreshConfirmation) []ArrFile {
 	for _, source := range compared {
-		if source.Connection.ID != r.ConnectionID || r.FinishedAt.After(source.StartedAt) {
+		if source.Connection.ID != r.ConnectionID {
 			continue
 		}
 		for _, title := range source.Titles {

@@ -302,13 +302,17 @@ func (s *Service) server(ctx context.Context, serverID string, scheduled bool) e
 		if err != nil {
 			return err
 		}
+		misses, err := s.db.DispatchedMisses(ctx, server.ID, source.ID)
+		if err != nil {
+			return err
+		}
 		// CurrentTitles uses the same arr adapter, with the compare window guard.
 		reader := arr.New(s.db, s.log, transport)
 		titles, err := reader.CurrentTitles(ctx, source)
 		if err != nil {
 			return err
 		}
-		sources = append(sources, store.CompareSource{Connection: source, Titles: titles, Before: before, StartedAt: now})
+		sources = append(sources, store.CompareSource{Connection: source, Titles: titles, Before: before, Misses: misses})
 		if previous != nil {
 			generation, ok := previous.Sources[source.ID]
 			if !ok || generation != source.ArrGeneration {
