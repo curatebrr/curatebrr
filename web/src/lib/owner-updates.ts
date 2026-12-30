@@ -5,6 +5,7 @@ import {
   features,
   groupKey,
   liveQueries,
+  waitingForGroups,
   watchGroups,
   type GroupResponse,
   type WorkspaceScreen,
@@ -28,7 +29,6 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
   useLayoutEffect(() => {
     let source: EventSource | undefined
     let suspended = false
-    let waitingForSettings = false
     let fallback: number | undefined
     const groups = () => client.getQueryData<GroupResponse>(groupKey)
     function refresh(event: "message" | "streams", first = false) {
@@ -59,7 +59,6 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
         const result = await check
         if (source !== feed || checking !== check) return
         checking = undefined
-        waitingForSettings = !result
         if (result === "unchanged" || result === "superseded") {
           refresh("streams")
           refresh("message")
@@ -93,12 +92,12 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       }
       feed.addEventListener("groups", () => {
         if (source !== feed) return
-        if (checking || waitingForSettings) void catchUp()
+        if (checking) void catchUp()
         else void sync()
       })
       function update(event: "streams" | "message") {
         if (source !== feed || checking) return
-        if (waitingForSettings) void catchUp()
+        if (waitingForGroups(client)) void catchUp()
         else refresh(event)
       }
       feed.addEventListener("streams", () => update("streams"))
@@ -111,10 +110,7 @@ export function useOwnerUpdates(enabled: boolean, screen: WorkspaceScreen, sync:
       if (suspended) return
       const result = await sync()
       if (!result || suspended) return
-      if ((!saved || waitingForSettings) && result === "unchanged") {
-        void client.refetchQueries({ type: "active", stale: true })
-      }
-      waitingForSettings = false
+      if (!saved && result === "unchanged") void client.refetchQueries({ type: "active", stale: true })
       connect()
     }
     const hide = () => {

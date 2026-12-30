@@ -225,6 +225,11 @@ export function groupSequence() {
   return sequence
 }
 
+const missedUpdates = new WeakSet<QueryClient>()
+export function waitingForGroups(client: QueryClient) {
+  return missedUpdates.has(client)
+}
+
 let latestRead: { request: ReturnType<typeof fetchGroups>; saving: boolean }
 function startRead(client: QueryClient, body?: string) {
   latestRead = { request: fetchGroups(client, body), saving: !!body }
@@ -233,7 +238,10 @@ function startRead(client: QueryClient, body?: string) {
 
 export async function readGroups(client: QueryClient, body?: string) {
   let check = startRead(client, body)
-  let result = await check.request
+  let result = await check.request.catch(error => {
+    if (body || !waitingForGroups(client) || isUnauthorized(error)) throw error
+    return undefined
+  })
   while (!result && check !== latestRead) {
     check = latestRead
     try {
@@ -243,6 +251,7 @@ export async function readGroups(client: QueryClient, body?: string) {
       if (installed === sequence) return "superseded"
       if (!check.saving) {
         if (isUnauthorized(error)) throw error
+        missedUpdates.add(client)
         return
       }
       if (!isUnauthorized(error)) startRead(client)
@@ -254,7 +263,7 @@ export async function readGroups(client: QueryClient, body?: string) {
 async function fetchGroups(
   client: QueryClient,
   body?: string
-): Promise<"changed" | "unchanged" | "superseded" | undefined> {
+): Promise<"changed" | "unchanged" | "recovered" | "superseded" | undefined> {
   const started = ++sequence
   const update = sourceUpdate()
   try {
@@ -280,7 +289,14 @@ async function fetchGroups(
 export function installGroups(client: QueryClient, data: GroupResponse) {
   installed = ++sequence
   const old = client.getQueryData<GroupResponse>(groupKey)
-  if (old && readinessKey(old) === readinessKey(data)) return "unchanged"
+  const missed = missedUpdates.delete(client)
+  if (old && readinessKey(old) === readinessKey(data)) {
+    if (!missed) return "unchanged"
+    const streams = liveQueries(data, "streams")
+    const messages = liveQueries(data, "message")
+    void client.invalidateQueries({ predicate: q => streams(q.queryKey) || messages(q.queryKey) })
+    return "recovered"
+  }
   if (old)
     client.removeQueries({
       predicate: q => q.queryKey[0] !== "auth" && q.queryKey[0] !== "groups" && q.queryKey[1] !== "connections",
